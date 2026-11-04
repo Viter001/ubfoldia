@@ -6,7 +6,7 @@ Electron + React + 自有作品模型的本地创作工具。当前为 **0.1.0 �
 
 ## 直接试用
 
-1. 将 `release/ubfoldia-0.1.0-win32-x64.zip` 完整解压到普通应用目录（例如 `E:/Apps`），再打开其中的 `Ubfoldia.exe`，保留同目录其他文件。本机 2026-10-30 已验证的试用副本位于 `E:/Test/Ubfoldia/Ubfoldia.exe`；后续新版统一放这里并删除旧版。
+1. 将 `release/ubfoldia-0.1.0-win32-x64.zip` 完整解压到普通应用目录（例如 `E:/Apps`），再打开其中的 `Ubfoldia.exe`，保留同目录其他文件。本机固定试用入口位于 `E:/Test/Ubfoldia/Ubfoldia.exe`；只在完成交付验证后更新此入口。
 2. 点击“打开”，选择同目录 `示例工程/林间来信/project.json`。
 3. 双击页面卡片编辑图片、文字、图层和声音；返回流程配置出口；点击“从头预览”。
 4. 新建工程时选择名称、画布尺寸和空文件夹。导入的素材会复制到工程 `assets/`；搬移作品时复制整个工程文件夹。
@@ -67,7 +67,7 @@ npm run package
 
 ## 状态与边界
 
-Windows x64 应用包已生成；功能证据、环境限制和未完成验收项见本地验收记录（不提交远程仓库）。2026-10-29 已定位工作区低完整性标签造成的启动问题；同一程序部署到普通目录后，默认 GPU/沙箱的真实 Electron 编辑和分支预览回归通过。此前“需关闭沙箱才能自动化”的记录是受影响目录下的历史结果，不再作为交付方式。真实系统 DPI 与用户体验仍待人工验收。
+当前使用流程／页面双工作区；后续受控面板方案见 [产品规划](docs/product-roadmap.md#workspace)，尚未实现。Windows x64 开发预览包可在普通目录运行；自动检查、桌面验证与人工验收各有独立范围，不能据部分流程通过推定整个产品已验收。完整证据和剩余项保存在本地验收记录。
 
 本版不包含视频、隐藏数值/条件系统、云同步、作品独立网页或游戏发布。源码已推送到公开 GitHub 仓库 [Viter001/ubfoldia](https://github.com/Viter001/ubfoldia)（原名 picture-book-studio）；未上传安装包或创建 Release。仓库当前无 LICENSE 文件，版权仍归作者保留。
 
@@ -78,6 +78,6 @@ Windows x64 应用包已生成；功能证据、环境限制和未完成验收�
 - [外部 Agent 工具说明](docs/agent-tools.md)
 - [GitHub Issues](https://github.com/Viter001/ubfoldia/issues)：同步当前待裁决、反馈和待办。
 
-项目协作约定、决策全文、反馈详情、开发/讨论记录、实施计划、验收证据和截图属于本地管理记录，已加入 `.gitignore`，不提交到 GitHub。当前未关闭事项以 GitHub Issues 为准。DSH 已提供接入步骤，尚无已安装或连接成功的实测记录；见 [DSH 接入](docs/agent-tools.md#dsh)。
+项目协作约定、决策全文、反馈详情、开发/讨论记录、实施计划、验收证据和截图属于本地管理记录，已加入 `.gitignore`，不提交到 GitHub。本地维护以 Q／FB 主记录为准；GitHub Issues 是对外同步入口，尚未同步的事项可能不在远程清单中。DSH 已提供接入步骤，尚无已安装或连接成功的实测记录；见 [DSH 接入](docs/agent-tools.md#dsh)。
 
-原绘本 `E:/code saving/INTERACTIVE-NARRATIVE-SYSTEM/` 只作参考，本次未修改。项目使用已安装的 project-change-delivery 技能，代码与记录通过公开 GitHub 仓库管理。
+原绘本 `E:/code saving/INTERACTIVE-NARRATIVE-SYSTEM/` 仅为参考来源；本项目任务不包含对它的修改授权。公开仓库保存代码和产品说明，本地协作记录按上述规则管理。
