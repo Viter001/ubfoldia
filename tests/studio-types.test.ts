@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { ImportResultValue, State, StudioBridge, StudioResult } from '../src/shared/studio.ts';
+import type {
+  ImportFolderResultValue,
+  ImportResultValue,
+  State,
+  StudioBridge,
+  StudioResult,
+} from '../src/shared/studio.ts';
 import type { useStudioSession } from '../src/ui/useStudioSession.ts';
 
 declare const bridge: StudioBridge;
@@ -23,6 +29,7 @@ async function studioContract() {
     name: '页面',
   });
   const imported: StudioResult<'import'> = await bridge.invoke('import');
+  const importedFolder: StudioResult<'import-folder'> = await bridge.invoke('import-folder');
 
   const stateFromHook: State | null = await invoke('state');
   const commandFromHook: State | null = await invoke('command', {
@@ -30,6 +37,7 @@ async function studioContract() {
     name: '页面',
   });
   const importFromHook: ImportResultValue | null = await invoke('import');
+  const importFolderFromHook: ImportFolderResultValue | null = await invoke('import-folder');
 
   if (commandResult.ok) {
     const state: State = commandResult.value;
@@ -59,9 +67,11 @@ async function studioContract() {
   void stateResult;
   void created;
   void imported;
+  void importedFolder;
   void stateFromHook;
   void commandFromHook;
   void importFromHook;
+  void importFolderFromHook;
 }
 void studioContract;
 

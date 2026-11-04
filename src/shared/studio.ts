@@ -34,6 +34,7 @@ export type RecentPathPayload = string | { path?: string };
 
 export type ImportResult = {
   path: string;
+  relativePath?: string;
   ok: boolean;
   assetId?: string;
   error?: string;
@@ -41,6 +42,13 @@ export type ImportResult = {
 
 export type ImportResultValue = {
   results: ImportResult[];
+};
+
+export type ImportFolderResultValue = {
+  folder: string;
+  results: ImportResult[];
+  /** Files skipped because they are unsupported, hidden, or symlinks. */
+  skipped: number;
 };
 
 /**
@@ -60,6 +68,7 @@ export type StudioRequests = {
   redo: { payload: void; result: State };
   save: { payload: void; result: State };
   import: { payload: void; result: ImportResultValue | null };
+  'import-folder': { payload: void; result: ImportFolderResultValue | null };
   approve: { payload: void; result: State };
 };
 

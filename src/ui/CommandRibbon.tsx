@@ -26,6 +26,7 @@ export type CommandRibbonProps = {
   onAddText: () => void;
   onAddImage: () => void;
   onImport: () => void;
+  onImportFolder: () => void;
   onPreview: (id: string | null) => void;
   onShowFlow: () => void;
   onShowPage: () => void;
@@ -60,6 +61,7 @@ export function CommandRibbon({
   onAddText,
   onAddImage,
   onImport,
+  onImportFolder,
   onPreview,
   onShowFlow,
   onShowPage,
@@ -252,6 +254,9 @@ export function CommandRibbon({
                 <button type="button" onClick={onImport}>
                   导入素材
                 </button>
+                <button type="button" onClick={onImportFolder}>
+                  导入文件夹
+                </button>
               </RibbonGroup>
               <small className="muted">
                 {mode === 'flow' ? '编排故事的路径与节奏' : '编辑页面中的内容与图层'}
@@ -271,6 +276,9 @@ export function CommandRibbon({
               <RibbonGroup title="素材">
                 <button type="button" onClick={onImport}>
                   导入素材
+                </button>
+                <button type="button" onClick={onImportFolder}>
+                  导入文件夹
                 </button>
               </RibbonGroup>
               <RibbonGroup title="页面">

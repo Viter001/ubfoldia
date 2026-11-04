@@ -789,6 +789,10 @@ small {
 .asset-item small {
   font-size: 10px;
 }
+.asset-item .asset-path {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
 .asset-item button {
   font-size: 11px;
   padding: 6px;

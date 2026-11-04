@@ -1,7 +1,7 @@
-import { copyFile, mkdir, readFile, realpath, stat } from 'node:fs/promises';
-import { basename, extname, isAbsolute, join, relative } from 'node:path';
+import { copyFile, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Asset } from '../core/project';
-import type { ImportResult } from '../shared/studio';
+import type { ImportFolderResultValue, ImportResult } from '../shared/studio';
 import type { ProjectSession } from './session';
 
 export type MediaDecoder = {
@@ -26,7 +26,7 @@ const MEDIA_TYPES: Record<string, string> = {
 export class AssetService {
   constructor(private readonly deps: { session: ProjectSession; decoder: MediaDecoder }) {}
 
-  async importFile(source: string): Promise<Asset> {
+  async importFile(source: string, relativePath?: string): Promise<Asset> {
     const root = this.deps.session.projectRoot;
     const sourceReal = await realpath(source),
       info = await stat(sourceReal);
@@ -68,6 +68,7 @@ export class AssetService {
       kind: mime.startsWith('image') ? 'image' : 'audio',
       path: '',
       mime,
+      ...(relativePath ? { relativePath } : {}),
       ...meta,
     };
     asset.path = `assets/${asset.id}${ext}`;
@@ -80,17 +81,78 @@ export class AssetService {
     return asset;
   }
 
-  async importMany(paths: string[]): Promise<ImportResult[]> {
+  private async importPaths(
+    files: Array<{ path: string; relativePath?: string }>,
+  ): Promise<ImportResult[]> {
     const results: ImportResult[] = [];
-    for (const path of paths) {
+    for (const file of files) {
       try {
-        const asset = await this.importFile(path);
+        const asset = await this.importFile(file.path, file.relativePath);
         this.deps.session.active().execute({ type: 'asset.add', asset });
-        results.push({ path, assetId: asset.id, ok: true });
+        results.push({
+          path: file.path,
+          ...(file.relativePath ? { relativePath: file.relativePath } : {}),
+          assetId: asset.id,
+          ok: true,
+        });
       } catch (error) {
-        results.push({ path, ok: false, error: String(error) });
+        results.push({
+          path: file.path,
+          ...(file.relativePath ? { relativePath: file.relativePath } : {}),
+          ok: false,
+          error: String(error),
+        });
       }
     }
     return results;
+  }
+
+  /**
+   * Recursively imports supported files from a user-selected folder. Hidden
+   * directories and symlinks are skipped, unsupported files are counted, and
+   * every candidate is reported independently so a bad file cannot abort the
+   * batch. Assets always get a fresh generated path, so duplicate names never
+   * overwrite each other.
+   */
+  async importFolder(folder: string): Promise<ImportFolderResultValue> {
+    const root = await realpath(folder);
+    const info = await stat(root);
+    if (!info.isDirectory()) throw Error('请选择一个素材文件夹');
+    const files: Array<{ path: string; relativePath: string }> = [];
+    let skipped = 0;
+    const walk = async (directory: string): Promise<void> => {
+      const entries = await readdir(directory, { withFileTypes: true });
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) {
+          skipped++;
+          continue;
+        }
+        if (entry.isDirectory()) {
+          if (entry.name.startsWith('.')) skipped++;
+          else await walk(join(directory, entry.name));
+          continue;
+        }
+        if (!entry.isFile() || !MEDIA_TYPES[extname(entry.name).toLowerCase()]) {
+          skipped++;
+          continue;
+        }
+        const path = join(directory, entry.name);
+        files.push({
+          path,
+          relativePath: relative(root, path).split(sep).join('/'),
+        });
+      }
+    };
+    await walk(root);
+    return {
+      folder: root,
+      results: await this.importPaths(files),
+      skipped,
+    };
+  }
+
+  async importMany(paths: string[]): Promise<ImportResult[]> {
+    return this.importPaths(paths.map((path) => ({ path })));
   }
 }

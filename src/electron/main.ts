@@ -173,6 +173,13 @@ else {
                 { name: '所有文件', extensions: ['*'] },
               ],
             }),
+          pickImportDirectory: async () =>
+            (
+              await pick({
+                title: '导入素材文件夹',
+                properties: ['openDirectory'],
+              })
+            )?.[0] ?? null,
           pickApprovedDirectory: async () =>
             (
               await pick({

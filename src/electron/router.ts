@@ -20,6 +20,7 @@ export type StudioDialogs = {
   pickNewProjectDirectory(): Promise<string | null>;
   pickProjectFile(): Promise<string | null>;
   pickImportFiles(): Promise<string[] | null>;
+  pickImportDirectory(): Promise<string | null>;
   pickApprovedDirectory(): Promise<string | null>;
 };
 
@@ -30,7 +31,7 @@ export type LeaveGate = {
 export type StudioRouterDeps = {
   session: ProjectSession;
   recent: RecentProjectsService;
-  assets: Pick<AssetService, 'importMany'>;
+  assets: Pick<AssetService, 'importMany' | 'importFolder'>;
   agent: Pick<AgentService, 'reset'>;
   leave: LeaveGate;
   dialogs: StudioDialogs;
@@ -152,6 +153,14 @@ export class StudioRouter {
         const results = await this.deps.assets.importMany(paths);
         await this.deps.publish();
         return { results };
+      }
+      case 'import-folder': {
+        this.deps.session.active();
+        const folder = await this.deps.dialogs.pickImportDirectory();
+        if (!folder) return null;
+        const result = await this.deps.assets.importFolder(folder);
+        await this.deps.publish();
+        return result;
       }
       case 'approve': {
         this.deps.session.active();

@@ -160,6 +160,16 @@ export function App() {
       dispatch({ type: 'library-tab', tab: 'assets' });
     }
   }
+  async function importAssetFolder() {
+    const result = await invoke('import-folder');
+    if (!result) return;
+    const failures = result.results.filter((item) => !item.ok);
+    const succeeded = result.results.length - failures.length;
+    setMessage(
+      `文件夹导入成功 ${succeeded} 个${failures.length ? '；失败 ' + failures.map((item) => (item.relativePath || item.path) + '：' + item.error).join('；') : ''}${result.skipped ? `；跳过 ${result.skipped} 个不支持或隐藏项` : ''}`,
+    );
+    dispatch({ type: 'library-tab', tab: 'assets' });
+  }
   async function start(id: string | null) {
     if (!project || !id) return;
     audition.stop();
@@ -290,6 +300,7 @@ export function App() {
             onAddText={addText}
             onAddImage={addImage}
             onImport={importAssets}
+            onImportFolder={importAssetFolder}
             onPreview={start}
             onShowFlow={showFlow}
             onShowPage={() => {
@@ -353,6 +364,7 @@ export function App() {
                 onSelectLayer={(id) => dispatch({ type: 'select-layer', layerId: id })}
                 onAddLayer={addLayer}
                 onImport={importAssets}
+                onImportFolder={importAssetFolder}
                 onPlay={audition.play}
                 onStop={audition.stop}
                 onCommand={command}

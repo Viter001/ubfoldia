@@ -48,6 +48,8 @@ const asset = z
     kind: z.enum(['image', 'audio']),
     path: z.string().regex(/^assets\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|mp3|wav|m4a)$/),
     mime: z.string(),
+    /** Folder-relative path captured by folder import; optional for old projects. */
+    relativePath: z.string().min(1).max(2000).optional(),
     width: number.positive().optional(),
     height: number.positive().optional(),
     duration: number.nonnegative().optional(),

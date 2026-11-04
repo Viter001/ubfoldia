@@ -53,6 +53,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     pickNewProjectDirectory: async () => null,
     pickProjectFile: async () => null,
     pickImportFiles: async () => null,
+    pickImportDirectory: async () => null,
     pickApprovedDirectory: async () => null,
   };
   const router = new StudioRouter({ session, recent, assets, agent, leave, dialogs, publish });

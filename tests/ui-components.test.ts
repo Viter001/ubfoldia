@@ -43,6 +43,7 @@ function ribbon(
       onAddText: noop,
       onAddImage: noop,
       onImport: noop,
+      onImportFolder: noop,
       onPreview: noop,
       onShowFlow: noop,
       onShowPage: noop,
@@ -108,7 +109,7 @@ test('the ribbon keeps tab ids, group labels and the original file controls', ()
   assert.match(start, /id="command-ribbon"/);
   assert.match(start, /aria-label="开始命令"/);
   assert.match(start, /role="group" aria-label="编辑历史"/);
-  for (const name of ['撤销', '重做', '＋ 新增页面', '导入素材'])
+  for (const name of ['撤销', '重做', '＋ 新增页面', '导入素材', '导入文件夹'])
     assert.ok(start.includes(name), name);
   assert.equal(start.includes('预览当前页'), false, '开始 has no duplicate preview group');
   assert.match(start, /流程工作区/);
@@ -177,6 +178,7 @@ test('page workspace and inspector keep their stable classes and controls', () =
       onSelectLayer: noop,
       onAddLayer: noop,
       onImport: noop,
+      onImportFolder: noop,
       onPlay: noop,
       onStop: noop,
       onCommand: noop,

@@ -103,6 +103,30 @@ try {
   );
   assert.equal(imported.results.filter((x) => x.ok).length, 6);
   assert.equal(imported.results.filter((x) => !x.ok).length, 2);
+
+  // Folder import walks nested directories, keeps relative paths, and reports
+  // unsupported files without aborting successful imports.
+  const folderInput = join(run, 'folder-input');
+  await mkdir(join(folderInput, 'nested'), { recursive: true });
+  await cp(join(inputDir, 'sample.png'), join(folderInput, 'cover.png'));
+  await cp(join(inputDir, 'sample.png'), join(folderInput, 'nested', 'cover.png'));
+  await writeFile(join(folderInput, 'notes.txt'), 'ignored');
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+  }, folderInput);
+  const folderImported = await invoke('import-folder');
+  assert.equal(folderImported.results.filter((x) => x.ok).length, 2);
+  assert.equal(folderImported.skipped, 1);
+  assert.deepEqual(folderImported.results.map((x) => x.relativePath).sort(), [
+    'cover.png',
+    'nested/cover.png',
+  ]);
+  const folderAssets = (await invoke('state')).project.assets.filter(
+    (asset) => asset.relativePath === 'cover.png' || asset.relativePath === 'nested/cover.png',
+  );
+  assert.equal(folderAssets.length, 2);
+  assert.equal(new Set(folderAssets.map((asset) => asset.path)).size, 2);
+
   await app.evaluate(({ dialog }, path) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
   }, inputDir);
@@ -172,7 +196,7 @@ try {
     6,
   );
   console.log(
-    'PASS: actual Electron import PNG/JPEG/WebP/WAV/MP3/M4A, corrupt/unsupported rejection, real MCP transport six tools, retry/stale/undo, snapshot isolation. This is SDK integration, NOT a real agent-host acceptance.',
+    'PASS: actual Electron import PNG/JPEG/WebP/WAV/MP3/M4A, nested folder import with skipped-file reporting, corrupt/unsupported rejection, real MCP transport six tools, retry/stale/undo, snapshot isolation. This is SDK integration, NOT a real agent-host acceptance.',
   );
   await writeFile(
     join(run, 'results.json'),

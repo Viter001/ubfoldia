@@ -14,6 +14,7 @@ export function AssetLibrary({
   onSelectLayer,
   onAddLayer,
   onImport,
+  onImportFolder,
   onPlay,
   onStop,
   onCommand,
@@ -27,6 +28,7 @@ export function AssetLibrary({
   onSelectLayer: (layerId: string) => void;
   onAddLayer: (kind: 'text' | 'image', assetId?: string) => void;
   onImport: () => void;
+  onImportFolder: () => void;
   onPlay: (assetId: string) => void;
   onStop: () => void;
   onCommand: (command: Command) => void;
@@ -95,6 +97,9 @@ export function AssetLibrary({
           <button className="full" onClick={onImport}>
             ＋ 导入图片与音频
           </button>
+          <button className="full" onClick={onImportFolder}>
+            ＋ 导入素材文件夹
+          </button>
           <div className="asset-list">
             {project.assets.map((asset) => (
               <div className="asset-item" key={asset.id}>
@@ -103,7 +108,8 @@ export function AssetLibrary({
                 ) : (
                   <div className="audio-icon">♫</div>
                 )}
-                <strong title={asset.name}>{asset.name}</strong>
+                <strong title={asset.relativePath || asset.name}>{asset.name}</strong>
+                {asset.relativePath && <small className="asset-path">{asset.relativePath}</small>}
                 <small>
                   {missing.includes(asset.id)
                     ? '⚠ 素材缺失'
