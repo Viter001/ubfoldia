@@ -157,7 +157,7 @@ try {
   assert.equal(await page.getByRole('button', { name: '预览选项', exact: true }).count(), 1);
 
   // Active command tab toggles its ribbon; another tab switches and opens.
-  const insertTab = page.getByRole('tab', { name: '插入', exact: true });
+  const insertTab = page.locator('.command-tabs').getByRole('tab', { name: '插入', exact: true });
   await insertTab.click();
   assert.equal(await page.locator('#command-ribbon').isVisible(), true);
   assert.equal(await insertTab.getAttribute('aria-expanded'), 'true');
@@ -197,7 +197,7 @@ try {
     视图: ['工作区', '画布'],
   };
   for (const [tab, labels] of Object.entries(expected)) {
-    await page.getByRole('tab', { name: tab, exact: true }).click();
+    await page.locator('.command-tabs').getByRole('tab', { name: tab, exact: true }).click();
     const info = await groups();
     assert.equal(info.toolbarLabel, tab + '命令');
     assert.ok(info.nested, tab + ' groups live inside the scrollable command-tools toolbar');
@@ -220,7 +220,7 @@ try {
 
   // 5. Existing buttons keep their names in the grouped 文件/开始/插入/视图 tabs.
   async function buttonNames(tab) {
-    await page.getByRole('tab', { name: tab, exact: true }).click();
+    await page.locator('.command-tabs').getByRole('tab', { name: tab, exact: true }).click();
     return (await page.locator('#command-ribbon button').allInnerTexts()).map((text) =>
       text.replace(/\s+/g, ' ').trim(),
     );
@@ -271,7 +271,7 @@ try {
     '页面开始 has no duplicate preview',
   );
 
-  await page.getByRole('tab', { name: '转场', exact: true }).click();
+  await page.locator('.command-tabs').getByRole('tab', { name: '转场', exact: true }).click();
   const transitionSelect = page.locator('.ribbon-group[aria-label="页面转场"] select');
   assert.equal(await transitionSelect.inputValue(), 'fade', 'sample page starts with fade');
   await transitionSelect.selectOption('none');
@@ -297,7 +297,7 @@ try {
   );
 
   // 8. 动画: layer selection hint, then patchLayer on the real effect model.
-  await page.getByRole('tab', { name: '动画', exact: true }).click();
+  await page.locator('.command-tabs').getByRole('tab', { name: '动画', exact: true }).click();
   assert.ok(
     (await page.getByText('请先选择图层', { exact: true }).count()) >= 1,
     'animation asks for a layer before enabling controls',

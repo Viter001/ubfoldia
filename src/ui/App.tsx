@@ -1,3 +1,5 @@
+import { WorkspaceFrame } from './WorkspaceFrame';
+import { useWorkspaceLayout } from './useWorkspaceLayout';
 import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import type { Command, Project } from '../core/project';
 import { Player } from './Scene';
@@ -20,20 +22,14 @@ import type { NewProjectInput } from './api';
 import { applyTheme, loadTheme, themeById, type ThemeId } from './themes';
 
 export function App() {
+  const flowLayout = useWorkspaceLayout('flow');
+  const pageLayout = useWorkspaceLayout('page');
   const { state, setState, error, message, setError, setMessage, clearBanner, invoke } =
     useStudioSession();
   const [interaction, dispatch] = useReducer(interactionReducer, initialInteraction);
   const [theme, setTheme] = useState<ThemeId>(() => loadTheme());
-  const {
-    mode,
-    pageId,
-    selectedPageIds,
-    layerId,
-    edgeId,
-    commandGroup,
-    libraryTab,
-    viewportEpoch,
-  } = interaction;
+  const { mode, pageId, selectedPageIds, layerId, edgeId, commandGroup, viewportEpoch } =
+    interaction;
   const project = state.project;
   const page = project?.pages.find((candidate) => candidate.id === pageId);
   const selectedPages =
@@ -147,7 +143,7 @@ export function App() {
   }
   function addImage() {
     if (!page) return;
-    dispatch({ type: 'library-tab', tab: 'assets' });
+    pageLayout.patch({ leftTab: 'assets', leftCollapsed: false });
     dispatch({ type: 'mode', mode: 'page' });
   }
   async function importAssets() {
@@ -157,7 +153,7 @@ export function App() {
       setMessage(
         `导入成功 ${result.results.length - failures.length} 个${failures.length ? '；失败 ' + failures.map((item) => item.path + '：' + item.error).join('；') : ''}`,
       );
-      dispatch({ type: 'library-tab', tab: 'assets' });
+      pageLayout.patch({ leftTab: 'assets', leftCollapsed: false });
     }
   }
   async function importAssetFolder() {
@@ -168,7 +164,7 @@ export function App() {
     setMessage(
       `文件夹导入成功 ${succeeded} 个${failures.length ? '；失败 ' + failures.map((item) => (item.relativePath || item.path) + '：' + item.error).join('；') : ''}${result.skipped ? `；跳过 ${result.skipped} 个不支持或隐藏项` : ''}`,
     );
-    dispatch({ type: 'library-tab', tab: 'assets' });
+    pageLayout.patch({ leftTab: 'assets', leftCollapsed: false });
   }
   async function start(id: string | null) {
     if (!project || !id) return;
@@ -310,7 +306,7 @@ export function App() {
             onArrange={flowView.requestArrange}
           />
           {mode === 'flow' ? (
-            <div className="flow-layout">
+            <WorkspaceFrame mode="flow" {...flowLayout}>
               <FlowWorkspace
                 project={project}
                 selectedPageId={pageId}
@@ -335,6 +331,8 @@ export function App() {
                 onAddPage={addPage}
               />
               <FlowInspector
+                tab={flowLayout.layout.rightTab}
+                onTab={(rightTab) => flowLayout.patch({ rightTab })}
                 project={project}
                 page={page ?? null}
                 selectedPages={selectedPages}
@@ -350,7 +348,7 @@ export function App() {
                 onClearSelection={() => dispatch({ type: 'clear-selection' })}
                 onApprove={() => void invoke('approve')}
               />
-            </div>
+            </WorkspaceFrame>
           ) : (
             page && (
               <PageWorkspace
@@ -358,9 +356,8 @@ export function App() {
                 page={page}
                 layer={layer}
                 selectedLayerId={layerId}
-                tab={libraryTab}
+                workspace={pageLayout}
                 missing={state.missing}
-                onTab={(tab) => dispatch({ type: 'library-tab', tab })}
                 onSelectLayer={(id) => dispatch({ type: 'select-layer', layerId: id })}
                 onAddLayer={addLayer}
                 onImport={importAssets}

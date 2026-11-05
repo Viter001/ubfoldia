@@ -1,3 +1,4 @@
+import { defaults } from '../src/ui/workspaceLayout.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
@@ -172,9 +173,8 @@ test('page workspace and inspector keep their stable classes and controls', () =
       page,
       layer,
       selectedLayerId: layerId,
-      tab: 'layers',
+      workspace: { layout: defaults('page'), patch: noop, reset: noop },
       missing: [],
-      onTab: noop,
       onSelectLayer: noop,
       onAddLayer: noop,
       onImport: noop,
@@ -184,13 +184,13 @@ test('page workspace and inspector keep their stable classes and controls', () =
       onCommand: noop,
     }),
   );
-  assert.match(html, /class="editor-layout"/);
+  assert.match(html, /class="workspace-regions editor-layout"/);
   assert.match(html, /class="library"/);
   assert.match(html, /class="layer-row active"/);
   assert.match(html, /class="editor-canvas"/);
   assert.match(html, /class="inspector"/);
   assert.match(html, /<span>文字内容<\/span>/);
-  assert.match(html, /<span>进场动画<\/span>|进场动画/);
+  assert.match(html, /role="tab"[^>]*>动画/);
   assert.match(html, /删除图层/);
 });
 

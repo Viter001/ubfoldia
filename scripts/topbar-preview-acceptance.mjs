@@ -226,7 +226,7 @@ try {
   await assertFixedPreview(page);
 
   for (const tab of ['文件', '开始', '插入', '转场', '动画', '视图']) {
-    await page.getByRole('tab', { name: tab, exact: true }).click();
+    await page.locator('.command-tabs').getByRole('tab', { name: tab, exact: true }).click();
     await page.locator('#command-ribbon').waitFor();
     await assertFixedPreview(page);
     assert.equal(
@@ -246,7 +246,7 @@ try {
         );
     }
   }
-  await page.getByRole('tab', { name: '开始', exact: true }).click();
+  await page.locator('.command-tabs').getByRole('tab', { name: '开始', exact: true }).click();
 
   // 3. Disabled states are independent: start page vs. selected page.
   const toggle = page.getByRole('button', { name: '预览选项', exact: true });

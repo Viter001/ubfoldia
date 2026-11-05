@@ -1,8 +1,9 @@
+import { WorkspaceFrame } from './WorkspaceFrame';
+import type { useWorkspaceLayout } from './useWorkspaceLayout';
 import type { Command, Layer, Page, Project } from '../core/project';
 import { AssetLibrary } from './AssetLibrary';
 import { PageInspector } from './PageInspector';
 import { Scene } from './Scene';
-import type { LibraryTab } from './interaction';
 
 /** Page editing workspace: library, canvas and property inspector. */
 export function PageWorkspace({
@@ -10,9 +11,8 @@ export function PageWorkspace({
   page,
   layer,
   selectedLayerId,
-  tab,
+  workspace,
   missing,
-  onTab,
   onSelectLayer,
   onAddLayer,
   onImport,
@@ -25,9 +25,8 @@ export function PageWorkspace({
   page: Page;
   layer: Layer | undefined;
   selectedLayerId: string;
-  tab: LibraryTab;
+  workspace: ReturnType<typeof useWorkspaceLayout>;
   missing: string[];
-  onTab: (tab: LibraryTab) => void;
   onSelectLayer: (layerId: string) => void;
   onAddLayer: (kind: 'text' | 'image', assetId?: string) => void;
   onImport: () => void;
@@ -37,14 +36,16 @@ export function PageWorkspace({
   onCommand: (command: Command) => void;
 }) {
   return (
-    <div className="editor-layout">
+    <WorkspaceFrame mode="page" {...workspace}>
       <AssetLibrary
         project={project}
         page={page}
         selectedLayerId={selectedLayerId}
-        tab={tab}
+        tab={workspace.layout.leftTab}
         missing={missing}
-        onTab={onTab}
+        onTab={(tab) => {
+          workspace.patch({ leftTab: tab });
+        }}
         onSelectLayer={onSelectLayer}
         onAddLayer={onAddLayer}
         onImport={onImport}
@@ -74,6 +75,8 @@ export function PageWorkspace({
         <div className="canvas-hint">拖动图层定位 · 右下角调整尺寸 · Ctrl+Z 撤销</div>
       </main>
       <PageInspector
+        tab={workspace.layout.rightTab}
+        onTab={(rightTab) => workspace.patch({ rightTab })}
         project={project}
         page={page}
         layer={layer}
@@ -83,6 +86,6 @@ export function PageWorkspace({
         onStop={onStop}
         onSelectLayer={onSelectLayer}
       />
-    </div>
+    </WorkspaceFrame>
   );
 }

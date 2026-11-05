@@ -1,3 +1,5 @@
+import { useEffect, useRef } from 'react';
+import { PanelTabs } from './WorkspaceFrame';
 import type { Command, Layer, Page, Project } from '../core/project';
 import { DurationField, LayerEffectSelect, TransitionSelect } from './EffectControls';
 import { imageMissing } from './media';
@@ -5,6 +7,8 @@ import { Field } from './RibbonControls';
 
 /** Right inspector for the selected layer, or page properties when none is selected. */
 export function PageInspector({
+  tab,
+  onTab,
   project,
   page,
   layer,
@@ -14,6 +18,8 @@ export function PageInspector({
   onStop,
   onSelectLayer,
 }: {
+  tab?: string;
+  onTab?: (tab: string) => void;
   project: Project;
   page: Page;
   layer: Layer | undefined;
@@ -23,216 +29,261 @@ export function PageInspector({
   onStop: () => void;
   onSelectLayer: (layerId: string) => void;
 }) {
+  const previousLayer = useRef(layer?.id);
+  useEffect(() => {
+    if (previousLayer.current !== layer?.id && onTab) onTab(layer ? 'layer' : 'page');
+    previousLayer.current = layer?.id;
+  }, [layer?.id, onTab]);
+  const active = tab ?? (layer ? 'layer' : 'page');
   return (
     <aside className="inspector">
+      {onTab && (
+        <PanelTabs
+          items={[
+            ['page', '页面'],
+            ['layer', '图层'],
+            ['transition', '转场'],
+            ['animation', '动画'],
+            ['audio', '音频'],
+          ]}
+          value={active}
+          onChange={onTab}
+        />
+      )}
+      {!layer && ['layer', 'animation'].includes(active) && (
+        <p className="empty-note">选择一个图层以编辑属性或动画。</p>
+      )}
       <div className="panel-title">
-        {layer ? '图层属性' : '页面属性'}
-        {layer && <button onClick={() => onSelectLayer('')}>页面</button>}
+        {
+          {
+            page: '页面属性',
+            layer: '图层属性',
+            transition: '页面转场',
+            animation: '进场动画',
+            audio: '页面音频',
+          }[active]
+        }
+        {layer && active === 'layer' && (
+          <button
+            onClick={() => {
+              onSelectLayer('');
+              onTab?.('page');
+            }}
+          >
+            页面
+          </button>
+        )}
       </div>
-      {layer ? (
-        <>
-          <Field
-            label="图层名称"
-            value={layer.name}
-            onChange={(name) =>
-              onCommand({
-                type: 'layer.patch',
-                pageId: page.id,
-                layerId: layer.id,
-                patch: { name },
-              })
-            }
-          />
-          <div className="field-grid">
-            {(['x', 'y', 'width', 'height'] as const).map((key, index) => (
-              <Field
-                key={key}
-                label={['X', 'Y', '宽度', '高度'][index]}
-                type="number"
-                value={Math.round(layer[key])}
-                onChange={(value) =>
-                  onCommand({
-                    type: 'layer.patch',
-                    pageId: page.id,
-                    layerId: layer.id,
-                    patch: { [key]: value },
-                  })
-                }
-              />
-            ))}
-          </div>
-          {layer.type === 'text' ? (
-            <>
-              <label className="field">
-                <span>文字内容</span>
-                <textarea
-                  key={layer.text}
-                  defaultValue={layer.text}
-                  onBlur={(event) =>
+      {layer && (
+        <div hidden={active !== 'layer' && active !== 'animation'}>
+          <div hidden={active !== 'layer'}>
+            <Field
+              label="图层名称"
+              value={layer.name}
+              onChange={(name) =>
+                onCommand({
+                  type: 'layer.patch',
+                  pageId: page.id,
+                  layerId: layer.id,
+                  patch: { name },
+                })
+              }
+            />
+            <div className="field-grid">
+              {(['x', 'y', 'width', 'height'] as const).map((key, index) => (
+                <Field
+                  key={key}
+                  label={['X', 'Y', '宽度', '高度'][index]}
+                  type="number"
+                  value={Math.round(layer[key])}
+                  onChange={(value) =>
                     onCommand({
                       type: 'layer.patch',
                       pageId: page.id,
                       layerId: layer.id,
-                      patch: { text: event.target.value },
+                      patch: { [key]: value },
                     })
                   }
                 />
-              </label>
-              <Field
-                label="字号"
-                type="number"
-                min={1}
-                max={500}
-                value={layer.fontSize}
-                onChange={(fontSize) =>
-                  onCommand({
-                    type: 'layer.patch',
-                    pageId: page.id,
-                    layerId: layer.id,
-                    patch: { fontSize },
-                  })
-                }
-              />
-              <Field
-                label="文字颜色"
-                type="color"
-                value={layer.color}
-                onChange={(color) =>
-                  onCommand({
-                    type: 'layer.patch',
-                    pageId: page.id,
-                    layerId: layer.id,
-                    patch: { color },
-                  })
-                }
-              />
+              ))}
+            </div>
+            {layer.type === 'text' ? (
+              <>
+                <label className="field">
+                  <span>文字内容</span>
+                  <textarea
+                    key={layer.text}
+                    defaultValue={layer.text}
+                    onBlur={(event) =>
+                      onCommand({
+                        type: 'layer.patch',
+                        pageId: page.id,
+                        layerId: layer.id,
+                        patch: { text: event.target.value },
+                      })
+                    }
+                  />
+                </label>
+                <Field
+                  label="字号"
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={layer.fontSize}
+                  onChange={(fontSize) =>
+                    onCommand({
+                      type: 'layer.patch',
+                      pageId: page.id,
+                      layerId: layer.id,
+                      patch: { fontSize },
+                    })
+                  }
+                />
+                <Field
+                  label="文字颜色"
+                  type="color"
+                  value={layer.color}
+                  onChange={(color) =>
+                    onCommand({
+                      type: 'layer.patch',
+                      pageId: page.id,
+                      layerId: layer.id,
+                      patch: { color },
+                    })
+                  }
+                />
+                <label className="field">
+                  <span>对齐</span>
+                  <select
+                    value={layer.align}
+                    onChange={(event) =>
+                      onCommand({
+                        type: 'layer.patch',
+                        pageId: page.id,
+                        layerId: layer.id,
+                        patch: { align: event.target.value as Layer['align'] },
+                      })
+                    }
+                  >
+                    <option value="left">左对齐</option>
+                    <option value="center">居中</option>
+                    <option value="right">右对齐</option>
+                  </select>
+                </label>
+              </>
+            ) : (
               <label className="field">
-                <span>对齐</span>
+                <span>替换图片</span>
                 <select
-                  value={layer.align}
+                  value={layer.assetId ?? ''}
                   onChange={(event) =>
                     onCommand({
                       type: 'layer.patch',
                       pageId: page.id,
                       layerId: layer.id,
-                      patch: { align: event.target.value as Layer['align'] },
+                      patch: { assetId: event.target.value },
                     })
                   }
                 >
-                  <option value="left">左对齐</option>
-                  <option value="center">居中</option>
-                  <option value="right">右对齐</option>
+                  {(!layer.assetId ||
+                    !project.assets.some((asset) => asset.id === layer.assetId)) && (
+                    <option value={layer.assetId ?? ''}>⚠ 当前图片缺失</option>
+                  )}
+                  {project.assets
+                    .filter((asset) => asset.kind === 'image')
+                    .map((asset) => (
+                      <option key={asset.id} value={asset.id}>
+                        {asset.name}
+                      </option>
+                    ))}
                 </select>
               </label>
-            </>
-          ) : (
-            <label className="field">
-              <span>替换图片</span>
-              <select
-                value={layer.assetId ?? ''}
+            )}
+            {layer.type === 'image' && imageMissing(project, layer, missing) && (
+              <p className="help">图片文件缺失或引用失效：从上方图片列表选择其他素材即可替换。</p>
+            )}
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={layer.visible}
                 onChange={(event) =>
                   onCommand({
                     type: 'layer.patch',
                     pageId: page.id,
                     layerId: layer.id,
-                    patch: { assetId: event.target.value },
+                    patch: { visible: event.target.checked },
+                  })
+                }
+              />
+              显示图层
+            </label>
+          </div>
+          <div hidden={active !== 'animation'}>
+            <LayerEffectSelect
+              value={layer.effect.type}
+              onChange={(type) =>
+                onCommand({
+                  type: 'layer.patch',
+                  pageId: page.id,
+                  layerId: layer.id,
+                  patch: { effect: { ...layer.effect, type } },
+                })
+              }
+            />
+            {layer.effect.type === 'fade' && (
+              <DurationField
+                value={layer.effect.duration}
+                onChange={(duration) =>
+                  onCommand({
+                    type: 'layer.patch',
+                    pageId: page.id,
+                    layerId: layer.id,
+                    patch: { effect: { ...layer.effect, duration } },
+                  })
+                }
+              />
+            )}
+          </div>
+          <div hidden={active !== 'layer'}>
+            <div className="row">
+              <button
+                onClick={() =>
+                  onCommand({
+                    type: 'layer.move',
+                    pageId: page.id,
+                    layerId: layer.id,
+                    delta: 1,
                   })
                 }
               >
-                {(!layer.assetId ||
-                  !project.assets.some((asset) => asset.id === layer.assetId)) && (
-                  <option value={layer.assetId ?? ''}>⚠ 当前图片缺失</option>
-                )}
-                {project.assets
-                  .filter((asset) => asset.kind === 'image')
-                  .map((asset) => (
-                    <option key={asset.id} value={asset.id}>
-                      {asset.name}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          )}
-          {layer.type === 'image' && imageMissing(project, layer, missing) && (
-            <p className="help">图片文件缺失或引用失效：从上方图片列表选择其他素材即可替换。</p>
-          )}
-          <label className="checkbox">
-            <input
-              type="checkbox"
-              checked={layer.visible}
-              onChange={(event) =>
-                onCommand({
-                  type: 'layer.patch',
-                  pageId: page.id,
-                  layerId: layer.id,
-                  patch: { visible: event.target.checked },
-                })
-              }
-            />
-            显示图层
-          </label>
-          <div className="section-heading">
-            <strong>进场动画</strong>
-          </div>
-          <LayerEffectSelect
-            value={layer.effect.type}
-            onChange={(type) =>
-              onCommand({
-                type: 'layer.patch',
-                pageId: page.id,
-                layerId: layer.id,
-                patch: { effect: { ...layer.effect, type } },
-              })
-            }
-          />
-          {layer.effect.type === 'fade' && (
-            <DurationField
-              value={layer.effect.duration}
-              onChange={(duration) =>
-                onCommand({
-                  type: 'layer.patch',
-                  pageId: page.id,
-                  layerId: layer.id,
-                  patch: { effect: { ...layer.effect, duration } },
-                })
-              }
-            />
-          )}
-          <div className="row">
+                上移一层
+              </button>
+              <button
+                onClick={() =>
+                  onCommand({
+                    type: 'layer.move',
+                    pageId: page.id,
+                    layerId: layer.id,
+                    delta: -1,
+                  })
+                }
+              >
+                下移一层
+              </button>
+            </div>
             <button
+              className="danger full"
               onClick={() =>
-                onCommand({
-                  type: 'layer.move',
-                  pageId: page.id,
-                  layerId: layer.id,
-                  delta: 1,
-                })
+                onCommand({ type: 'layer.delete', pageId: page.id, layerId: layer.id })
               }
             >
-              上移一层
-            </button>
-            <button
-              onClick={() =>
-                onCommand({
-                  type: 'layer.move',
-                  pageId: page.id,
-                  layerId: layer.id,
-                  delta: -1,
-                })
-              }
-            >
-              下移一层
+              删除图层
             </button>
           </div>
-          <button
-            className="danger full"
-            onClick={() => onCommand({ type: 'layer.delete', pageId: page.id, layerId: layer.id })}
-          >
-            删除图层
-          </button>
-        </>
-      ) : (
-        <>
+        </div>
+      )}
+      <div>
+        <div hidden={active !== 'page'}>
           <Field
             label="页面名称"
             value={page.name}
@@ -246,9 +297,8 @@ export function PageInspector({
               onCommand({ type: 'page.patch', pageId: page.id, patch: { background } })
             }
           />
-          <div className="section-heading">
-            <strong>页面转场</strong>
-          </div>
+        </div>
+        <div hidden={active !== 'transition'}>
           <TransitionSelect
             value={page.transition.type}
             onChange={(type) =>
@@ -271,9 +321,8 @@ export function PageInspector({
               }
             />
           )}
-          <div className="section-heading">
-            <strong>页面音频</strong>
-          </div>
+        </div>
+        <div hidden={active !== 'audio'}>
           {(['music', 'voice'] as const).map((kind) => (
             <div className="audio-track" key={kind}>
               <strong>{kind === 'music' ? '♫ 背景音频' : '♩ 人物配音'}</strong>
@@ -327,8 +376,8 @@ export function PageInspector({
               )}
             </div>
           ))}
-        </>
-      )}
+        </div>
+      </div>
     </aside>
   );
 }

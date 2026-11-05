@@ -1,3 +1,4 @@
+import { PanelTabs } from './WorkspaceFrame';
 import { useState } from 'react';
 import type { Command, Page, Project } from '../core/project';
 import { Field } from './RibbonControls';
@@ -96,6 +97,8 @@ function BatchPageEditor({
 
 /** Page/exit properties shown beside the flow canvas, plus the agent panel. */
 export function FlowInspector({
+  tab = 'page',
+  onTab,
   project,
   page,
   selectedPages,
@@ -109,6 +112,8 @@ export function FlowInspector({
   onClearSelection,
   onApprove,
 }: {
+  tab?: string;
+  onTab?: (tab: string) => void;
   project: Project;
   page: Page | null;
   selectedPages: Page[];
@@ -125,125 +130,137 @@ export function FlowInspector({
   const batch = selectedPages.length > 1;
   return (
     <aside className="inspector">
-      {batch ? (
-        <BatchPageEditor
-          key={selectedPages.map((item) => item.id).join(',')}
-          pages={selectedPages}
-          onCommand={onCommand}
-          onSelectAll={onSelectAll}
-          onClearSelection={onClearSelection}
+      {onTab && (
+        <PanelTabs
+          items={[
+            ['page', '页面与出口'],
+            ['agent', 'Agent'],
+          ]}
+          value={tab}
+          onChange={onTab}
         />
-      ) : (
-        <>
-          <div className="panel-title">{hasEdge ? '连接属性' : '页面与出口'}</div>
-          {page ? (
-            <>
-              <div className="selection-tools">
-                <button type="button" onClick={onSelectAll}>
-                  全选页面
-                </button>
-                <span className="muted">Shift / Ctrl 点击可多选并批量拖动</span>
-              </div>
-              <Field
-                label="页面名称"
-                value={page.name}
-                onChange={(name) =>
-                  onCommand({ type: 'page.patch', pageId: page.id, patch: { name } })
-                }
-              />
-              <div className="row">
-                <button onClick={() => onEditPage(page.id)}>编辑页面 ↗</button>
-                <button
-                  disabled={project.startPageId === page.id}
-                  onClick={() => onCommand({ type: 'start.set', pageId: page.id })}
-                >
-                  {project.startPageId === page.id ? '当前起点' : '设为起点'}
-                </button>
-              </div>
-              <div className="section-heading">
-                <strong>选择出口</strong>
-                <button
-                  onClick={() =>
-                    onCommand({
-                      type: 'exit.add',
-                      pageId: page.id,
-                      label: page.exits.length ? '新的选择' : '继续',
-                      target: null,
-                    })
+      )}
+      <div hidden={!!onTab && tab !== 'page'}>
+        {batch ? (
+          <BatchPageEditor
+            key={selectedPages.map((item) => item.id).join(',')}
+            pages={selectedPages}
+            onCommand={onCommand}
+            onSelectAll={onSelectAll}
+            onClearSelection={onClearSelection}
+          />
+        ) : (
+          <>
+            <div className="panel-title">{hasEdge ? '连接属性' : '页面与出口'}</div>
+            {page ? (
+              <>
+                <div className="selection-tools">
+                  <button type="button" onClick={onSelectAll}>
+                    全选页面
+                  </button>
+                  <span className="muted">Shift / Ctrl 点击可多选并批量拖动</span>
+                </div>
+                <Field
+                  label="页面名称"
+                  value={page.name}
+                  onChange={(name) =>
+                    onCommand({ type: 'page.patch', pageId: page.id, patch: { name } })
                   }
-                >
-                  ＋ 新增
-                </button>
-              </div>
-              <p className="help">
-                每个出口对应一个阅读按钮。拖动卡片右侧圆点连接目标页，也可以在这里选择。
-              </p>
-              {page.exits.map((exit) => (
-                <div
-                  className={`exit-editor ${exit.id === selectedEdgeId ? 'selected' : ''}`}
-                  key={exit.id}
-                >
-                  <Field
-                    label="按钮文字"
-                    value={exit.label}
-                    onChange={(label) =>
-                      onCommand({ type: 'exit.patch', pageId: page.id, exitId: exit.id, label })
-                    }
-                  />
-                  <label className="field">
-                    <span>前往页面</span>
-                    <select
-                      value={exit.target ?? ''}
-                      onChange={(event) =>
-                        onCommand({
-                          type: 'exit.patch',
-                          pageId: page.id,
-                          exitId: exit.id,
-                          target: event.target.value || null,
-                        })
-                      }
-                    >
-                      <option value="">未连接</option>
-                      {project.pages
-                        .filter((candidate) => candidate.id !== page.id)
-                        .map((candidate) => (
-                          <option key={candidate.id} value={candidate.id}>
-                            {candidate.name}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
+                />
+                <div className="row">
+                  <button onClick={() => onEditPage(page.id)}>编辑页面 ↗</button>
                   <button
-                    className="text-danger"
-                    onClick={() =>
-                      onCommand({ type: 'exit.delete', pageId: page.id, exitId: exit.id })
-                    }
+                    disabled={project.startPageId === page.id}
+                    onClick={() => onCommand({ type: 'start.set', pageId: page.id })}
                   >
-                    删除出口
+                    {project.startPageId === page.id ? '当前起点' : '设为起点'}
                   </button>
                 </div>
-              ))}
-              {!page.exits.length && (
-                <div className="empty-note">没有出口，这一页将作为故事终点。</div>
-              )}
-              <button className="danger full" onClick={onDeletePage}>
-                删除页面
-              </button>
-            </>
-          ) : (
-            <>
-              <div className="selection-tools">
-                <button type="button" onClick={onSelectAll}>
-                  全选页面
+                <div className="section-heading">
+                  <strong>选择出口</strong>
+                  <button
+                    onClick={() =>
+                      onCommand({
+                        type: 'exit.add',
+                        pageId: page.id,
+                        label: page.exits.length ? '新的选择' : '继续',
+                        target: null,
+                      })
+                    }
+                  >
+                    ＋ 新增
+                  </button>
+                </div>
+                <p className="help">
+                  每个出口对应一个阅读按钮。拖动卡片右侧圆点连接目标页，也可以在这里选择。
+                </p>
+                {page.exits.map((exit) => (
+                  <div
+                    className={`exit-editor ${exit.id === selectedEdgeId ? 'selected' : ''}`}
+                    key={exit.id}
+                  >
+                    <Field
+                      label="按钮文字"
+                      value={exit.label}
+                      onChange={(label) =>
+                        onCommand({ type: 'exit.patch', pageId: page.id, exitId: exit.id, label })
+                      }
+                    />
+                    <label className="field">
+                      <span>前往页面</span>
+                      <select
+                        value={exit.target ?? ''}
+                        onChange={(event) =>
+                          onCommand({
+                            type: 'exit.patch',
+                            pageId: page.id,
+                            exitId: exit.id,
+                            target: event.target.value || null,
+                          })
+                        }
+                      >
+                        <option value="">未连接</option>
+                        {project.pages
+                          .filter((candidate) => candidate.id !== page.id)
+                          .map((candidate) => (
+                            <option key={candidate.id} value={candidate.id}>
+                              {candidate.name}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                    <button
+                      className="text-danger"
+                      onClick={() =>
+                        onCommand({ type: 'exit.delete', pageId: page.id, exitId: exit.id })
+                      }
+                    >
+                      删除出口
+                    </button>
+                  </div>
+                ))}
+                {!page.exits.length && (
+                  <div className="empty-note">没有出口，这一页将作为故事终点。</div>
+                )}
+                <button className="danger full" onClick={onDeletePage}>
+                  删除页面
                 </button>
-                <span className="muted">选择一张页面卡片后可批量编辑</span>
-              </div>
-              <div className="empty-note">选择一张页面卡片，编辑名称、起点与出口。</div>
-            </>
-          )}
-        </>
-      )}
-      <div className="agent-panel">
+              </>
+            ) : (
+              <>
+                <div className="selection-tools">
+                  <button type="button" onClick={onSelectAll}>
+                    全选页面
+                  </button>
+                  <span className="muted">选择一张页面卡片后可批量编辑</span>
+                </div>
+                <div className="empty-note">选择一张页面卡片，编辑名称、起点与出口。</div>
+              </>
+            )}
+          </>
+        )}
+      </div>
+      <div className="agent-panel" hidden={!!onTab && tab !== 'agent'}>
         <span className="eyebrow">外部 AI 协作</span>
         <p>允许 Agent 从指定文件夹导入素材。工程修改会同步到这里。</p>
         <button onClick={onApprove}>授权素材文件夹</button>

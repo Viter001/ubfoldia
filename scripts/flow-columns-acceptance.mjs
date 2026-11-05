@@ -209,7 +209,7 @@ try {
     `source dot is 20px or larger: ${JSON.stringify(sourceDot)}`,
   );
   assert.match(sourceDot.label ?? '', /出口拖出连线/);
-  await page.getByRole('tab', { name: '视图', exact: true }).click();
+  await page.locator('.command-tabs').getByRole('tab', { name: '视图', exact: true }).click();
   await page.getByRole('button', { name: '适应画布', exact: true }).click();
   await page.waitForTimeout(300);
   const sourceBox = await sourceHandle.boundingBox();
@@ -243,7 +243,7 @@ try {
     sourceExit.target,
     'undo restores the previous connection target',
   );
-  await page.getByRole('tab', { name: '开始', exact: true }).click();
+  await page.locator('.command-tabs').getByRole('tab', { name: '开始', exact: true }).click();
 
   const batchA = fork;
   const batchB = opened.project.pages.find((item) => item.name === '走向山谷');
@@ -359,7 +359,7 @@ try {
   const overlapToggle = page.getByLabel('允许卡片重叠', { exact: true });
   assert.equal(await overlapToggle.isChecked(), false);
   await overlapToggle.check();
-  await page.getByRole('tab', { name: '视图', exact: true }).click();
+  await page.locator('.command-tabs').getByRole('tab', { name: '视图', exact: true }).click();
   await page.getByRole('button', { name: '适应画布', exact: true }).click();
   await page.waitForTimeout(300);
 
@@ -452,11 +452,14 @@ try {
     heightAfter > heightBefore + 20,
     `collapse grows canvas: ${heightBefore} -> ${heightAfter}`,
   );
-  assert.equal(await page.getByRole('tab', { name: '转场', exact: true }).isVisible(), true);
+  assert.equal(
+    await page.locator('.command-tabs').getByRole('tab', { name: '转场', exact: true }).isVisible(),
+    true,
+  );
   assert.equal(await page.getByRole('button', { name: '从头预览', exact: true }).isVisible(), true);
   await screenshot('flow-ribbon-collapsed.png');
 
-  await page.getByRole('tab', { name: '转场', exact: true }).click();
+  await page.locator('.command-tabs').getByRole('tab', { name: '转场', exact: true }).click();
   await page.locator('#command-ribbon .ribbon-group[aria-label="页面转场"]').waitFor();
   assert.equal(
     await page
@@ -467,7 +470,7 @@ try {
 
   await page.getByRole('button', { name: '收起工具区', exact: true }).click();
   await page.getByRole('button', { name: '展开工具区', exact: true }).waitFor();
-  await page.getByRole('tab', { name: '转场', exact: true }).focus();
+  await page.locator('.command-tabs').getByRole('tab', { name: '转场', exact: true }).focus();
   await page.keyboard.press('ArrowRight');
   await page.locator('#command-ribbon .command-tools[aria-label="动画命令"]').waitFor();
   assert.equal(
