@@ -23,12 +23,12 @@
 
 默认 endpoint 是 `%APPDATA%/ubfoldia/agent-endpoint.json`。自定义应用数据目录时，应用和 bridge 共用 `STUDIO_USER_DATA`，或在 bridge 环境中用 `STUDIO_ENDPOINT` 指定 endpoint 文件绝对路径。此文件含本地连接令牌，不要复制进工程、提示词或 Git。
 
-Codex 可用单次 `-c` 覆盖临时配置，不必修改全局配置；实际验收使用此方法。参见 [官方 CLI 文档](https://developers.openai.com/codex/cli/reference/)。可执行验证见 `scripts/agent-host.mjs`，仅针对脚本创建的一次性工程。
+Codex 可用单次 `-c` 覆盖临时配置，不必修改全局配置；验证时可使用此方法。参见 [官方 CLI 文档](https://developers.openai.com/codex/cli/reference/)。可执行验证见 `scripts/agent-host.mjs`，仅针对脚本创建的一次性工程。
 
 <a id="dsh"></a>
 ## DSH 接入准备
 
-2026-10-29 用户询问安装方式，已提供以下步骤。**目前仅为配置说明，未代用户修改 DSH 配置，也未取得 DSH 真实调用成功证据。** 不把此前 Codex 或 SDK 测试算作 DSH 验收。
+状态：以下为配置说明；未代用户修改 DSH 配置，也未取得 DSH 真实调用成功证据。不把此前 Codex 或 SDK 测试算作 DSH 验收。
 
 1. 从普通应用目录启动未视之视，新建空白测试工程并保持窗口开启；如需导入素材，先在界面授权素材文件夹。
 2. 在正在使用的 DSH 配置范围新增一个本地 stdio MCP 服务；下列为单个原生插件条目，不覆盖现有完整配置。不需要另填模型 API Key。
