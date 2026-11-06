@@ -441,12 +441,10 @@ try {
   //    preview stay reachable, and both click and keyboard expand again.
   const canvas = page.locator('.flow-canvas');
   const heightBefore = (await canvas.boundingBox()).height;
-  await page.getByRole('button', { name: '收起工具区', exact: true }).click();
-  await page.getByRole('button', { name: '展开工具区', exact: true }).waitFor();
-  const toggle = page.getByRole('button', { name: '展开工具区', exact: true });
-  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
-  assert.equal(await toggle.getAttribute('aria-controls'), 'command-ribbon');
+  const activeTab = page.locator('.command-tabs [role="tab"][aria-selected="true"]');
+  await activeTab.click();
   assert.equal(await page.locator('#command-ribbon').isVisible(), false, 'tabpanel is hidden');
+  assert.equal(await activeTab.getAttribute('aria-expanded'), 'false');
   const heightAfter = (await canvas.boundingBox()).height;
   assert.ok(
     heightAfter > heightBefore + 20,
@@ -463,25 +461,27 @@ try {
   await page.locator('#command-ribbon .ribbon-group[aria-label="页面转场"]').waitFor();
   assert.equal(
     await page
-      .getByRole('button', { name: '收起工具区', exact: true })
+      .locator('.command-tabs')
+      .getByRole('tab', { name: '转场', exact: true })
       .getAttribute('aria-expanded'),
     'true',
   );
 
-  await page.getByRole('button', { name: '收起工具区', exact: true }).click();
-  await page.getByRole('button', { name: '展开工具区', exact: true }).waitFor();
+  await page.locator('.command-tabs').getByRole('tab', { name: '转场', exact: true }).click();
+  assert.equal(await page.locator('#command-ribbon').isVisible(), false);
   await page.locator('.command-tabs').getByRole('tab', { name: '转场', exact: true }).focus();
   await page.keyboard.press('ArrowRight');
   await page.locator('#command-ribbon .command-tools[aria-label="动画命令"]').waitFor();
   assert.equal(
     await page
-      .getByRole('button', { name: '收起工具区', exact: true })
+      .locator('.command-tabs')
+      .getByRole('tab', { name: '动画', exact: true })
       .getAttribute('aria-expanded'),
     'true',
   );
   await screenshot('flow-ribbon-expanded.png');
 
-  await page.getByRole('button', { name: '收起工具区', exact: true }).click();
+  await page.locator('.command-tabs').getByRole('tab', { name: '动画', exact: true }).click();
   await page.getByRole('button', { name: '从头预览', exact: true }).click();
   await page.locator('.app.player-shell').waitFor();
   await screenshot('flow-preview-while-collapsed.png');

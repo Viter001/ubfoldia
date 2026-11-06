@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { Command, Layer, Page, Project } from '../core/project';
 import { COMMAND_GROUPS, type CommandGroup, type WorkspaceMode } from './interaction';
 import { PreviewMenu } from './PreviewMenu';
@@ -34,6 +34,7 @@ export type CommandRibbonProps = {
   onArrange: () => void;
   /** Initial visual state; production keeps the local state and starts expanded. */
   defaultCollapsed?: boolean;
+  workspaceControls?: ReactNode;
   theme?: ThemeId;
   onTheme?: (theme: ThemeId) => void;
 };
@@ -67,41 +68,31 @@ export function CommandRibbon({
   onShowPage,
   onFit,
   onArrange,
+  workspaceControls,
   defaultCollapsed = false,
   theme,
   onTheme,
 }: CommandRibbonProps) {
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
-  const toggleRef = useRef<HTMLButtonElement>(null);
 
   // Field components commit on blur. Blurring an open ribbon editor before the
   // collapse click prevents a pending edit from being dropped with the panel.
   function blurOpenEditor() {
     const active = document.activeElement;
-    if (
-      active instanceof HTMLElement &&
-      active !== toggleRef.current &&
-      active.closest('#command-ribbon')
-    ) {
+    if (active instanceof HTMLElement && active.closest('#command-ribbon')) {
       active.blur();
     }
   }
 
   function chooseGroup(next: CommandGroup) {
     blurOpenEditor();
-    // Clicking the active tab toggles its ribbon, matching the explicit
-    // collapse button while switching tabs still opens the new group.
+    // Clicking the active tab toggles its ribbon; another tab opens its group.
     if (next === group) {
       setCollapsed((value) => !value);
       return;
     }
     if (collapsed) setCollapsed(false);
     onGroup(next);
-  }
-
-  function toggleCollapsed() {
-    blurOpenEditor();
-    setCollapsed((value) => !value);
   }
 
   return (
@@ -187,17 +178,7 @@ export function CommandRibbon({
             onPreview={onPreview}
           />
           {theme && onTheme && <ThemeMenu theme={theme} onTheme={onTheme} />}
-          <button
-            ref={toggleRef}
-            type="button"
-            className="ribbon-toggle"
-            aria-expanded={!collapsed}
-            aria-controls="command-ribbon"
-            onPointerDown={blurOpenEditor}
-            onClick={toggleCollapsed}
-          >
-            {collapsed ? '展开工具区' : '收起工具区'}
-          </button>
+          {workspaceControls}
         </div>
       </div>
       <div

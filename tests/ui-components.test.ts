@@ -7,6 +7,8 @@ import { CommandService, createProject } from '../src/core/project.ts';
 import { CommandRibbon } from '../src/ui/CommandRibbon.tsx';
 import { PageWorkspace } from '../src/ui/PageWorkspace.tsx';
 import { FlowInspector } from '../src/ui/FlowInspector.tsx';
+import { WorkspaceControls } from '../src/ui/WorkspaceControls.tsx';
+import { WorkspacePanelGroup } from '../src/ui/WorkspacePanelGroup.tsx';
 
 function sample() {
   const service = new CommandService(createProject('界面测试', 1280, 720));
@@ -55,7 +57,7 @@ function ribbon(
   );
 }
 
-test('the workspace toolbar keeps the tablist pure and preview beside the workspace switch', () => {
+test('the workspace toolbar keeps the tablist pure and preview beside the workspace menu', () => {
   const html = ribbon('开始');
   assert.doesNotMatch(html, /class="topbar"/);
   assert.match(html, /<div class="workspace-toolbar">/);
@@ -72,10 +74,8 @@ test('the workspace toolbar keeps the tablist pure and preview beside the worksp
   assert.doesNotMatch(nav, /workspace-context|workspace-switch|preview-control/);
 
   assert.match(html, /<\/nav><div class="workspace-context">/);
-  assert.match(
-    html,
-    /<div class="workspace-actions"><div class="workspace-switch" role="group" aria-label="工作区切换">/,
-  );
+  assert.match(html, /<div class="workspace-actions">/);
+  assert.match(html, /workspace-switch" role="group" aria-label="工作区切换"/);
   assert.match(html, /<div class="preview-control" role="group" aria-label="预览">/);
   assert.match(html, /class="preview-primary" aria-label="从头预览">▶ 预览<\/button>/);
   assert.match(html, /class="preview-toggle" aria-label="预览选项"/);
@@ -83,25 +83,75 @@ test('the workspace toolbar keeps the tablist pure and preview beside the worksp
   assert.equal((html.match(/class="preview-primary"/g) ?? []).length, 1);
 });
 
-test('the ribbon toggle expands and collapses the detailed tabpanel', () => {
-  const expanded = ribbon('开始');
-  assert.match(
-    expanded,
-    /class="ribbon-toggle" aria-expanded="true" aria-controls="command-ribbon">收起工具区<\/button>/,
-  );
-  assert.match(expanded, /id="command-ribbon"[^>]*class="command-ribbon"/);
-  assert.doesNotMatch(expanded, /id="command-ribbon"[^>]*hidden/);
-  assert.match(expanded, /aria-label="预览"/);
-  assert.match(expanded, /role="tab" id="command-tab-开始"/);
+test('the active command tab owns ribbon collapse without a separate toolbar button', () => {
+  const html = ribbon('开始');
+  assert.doesNotMatch(html, /ribbon-toggle|>收起工具区<|>展开工具区</);
+  assert.match(html, /id="command-tab-开始"[^>]*aria-expanded="true"/);
+  assert.match(html, /id="command-ribbon"[^>]*class="command-ribbon"/);
+  assert.doesNotMatch(html, /id="command-ribbon"[^>]*hidden/);
+  assert.match(html, /aria-label="预览"/);
+});
 
-  const collapsed = ribbon('开始', sample().project, null, 'flow', true);
-  assert.match(
-    collapsed,
-    /class="ribbon-toggle" aria-expanded="false" aria-controls="command-ribbon">展开工具区<\/button>/,
+test('the workspace control opens a named dialog and panel groups expose add and collapse menus', () => {
+  const layout = defaults('page');
+  const controller = {
+    layout,
+    patch: noop,
+    reset: noop,
+    presets: [{ id: 'edit', name: '编辑', mode: 'page' as const, layout, builtin: true }],
+    activePresetId: 'edit',
+    modified: false,
+    applyPreset: () => null,
+    savePreset: noop,
+    saveAs: () => null,
+    placePanel: noop,
+    selectPanel: noop,
+    initialMode: 'page' as const,
+    rememberMode: noop,
+  };
+  const controls = renderToStaticMarkup(
+    React.createElement(WorkspaceControls, { workspace: controller, onMode: noop, canEdit: true }),
   );
-  assert.match(collapsed, /id="command-ribbon"[^>]*hidden=""/);
-  assert.match(collapsed, /流程工作区/);
-  assert.match(collapsed, /aria-label="预览"/);
+  assert.match(controls, /aria-label="工作区"/);
+  assert.match(controls, /aria-haspopup="dialog"/);
+  assert.equal(controls.includes('工作区预设'), false, 'preset combobox replaced by a dialog');
+  assert.equal(controls.includes('<select'), false);
+
+  const open = renderToStaticMarkup(
+    React.createElement(WorkspacePanelGroup, {
+      mode: 'page',
+      side: 'left',
+      panels: ['layers', 'assets'],
+      active: 'layers',
+      onSelect: noop,
+      renderPanel: () => null,
+      layout,
+      onPlace: noop,
+      onCollapse: noop,
+    }),
+  );
+  assert.match(open, /data-side="left"/);
+  assert.match(open, /aria-label="向左侧栏添加面板"/);
+  assert.match(open, /aria-label="左侧面板操作"/);
+  assert.match(open, /role="tablist" aria-label="左侧面板"/);
+
+  const rail = renderToStaticMarkup(
+    React.createElement(WorkspacePanelGroup, {
+      mode: 'page',
+      side: 'left',
+      panels: ['layers'],
+      active: 'layers',
+      onSelect: noop,
+      renderPanel: () => null,
+      layout: { ...layout, leftCollapsed: true },
+      onPlace: noop,
+      onCollapse: noop,
+    }),
+  );
+  assert.match(rail, /workspace-panel-rail/);
+  assert.match(rail, /aria-label="展开左侧栏"/);
+  assert.match(rail, /aria-label="向左侧栏添加面板"/);
+  assert.doesNotMatch(rail, /aria-label="左侧面板操作"/);
 });
 
 test('the ribbon keeps tab ids, group labels and the original file controls', () => {
@@ -176,7 +226,7 @@ test('page workspace and inspector keep their stable classes and controls', () =
       workspace: {
         layout: { ...defaults('page'), rightTab: 'layer' },
         patch: noop,
-        reset: noop,
+        placePanel: noop,
         selectPanel: noop,
       },
       missing: [],

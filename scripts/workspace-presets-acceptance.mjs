@@ -17,7 +17,9 @@ async function launch() {
   app = await electron.launch({
     ...(process.env.STUDIO_EXECUTABLE
       ? { executablePath: resolve(process.env.STUDIO_EXECUTABLE) }
-      : {}),
+      : process.env.STUDIO_ELECTRON_RUNTIME
+        ? { executablePath: resolve(process.env.STUDIO_ELECTRON_RUNTIME) }
+        : {}),
     args: [...(process.env.STUDIO_EXECUTABLE ? [] : ['.']), '--project=' + projectDir],
     env,
   });
@@ -41,25 +43,78 @@ async function state() {
 async function stored() {
   return page.evaluate((key) => JSON.parse(localStorage.getItem(key)), key);
 }
-async function choose(id) {
-  await page.getByRole('combobox', { name: '工作区预设', exact: true }).selectOption(id);
+async function workspaceMenu() {
+  const dialog = page.getByRole('dialog', { name: '工作区', exact: true });
+  if ((await dialog.count()) === 0) {
+    await page.getByRole('button', { name: '工作区', exact: true }).click();
+  }
+  return dialog;
 }
+async function choose(id) {
+  const dialog = await workspaceMenu();
+  const preset = (await stored()).presets.find((item) => item.id === id);
+  await dialog.getByRole('button', { name: preset ? preset.name : id, exact: true }).click();
+  await page.waitForFunction((id) => {
+    const store = JSON.parse(localStorage.getItem('ubfoldia.workspace-layout.v2'));
+    return !!store && Object.values(store.activePreset).includes(id);
+  }, id);
+}
+async function saveLayout() {
+  const dialog = await workspaceMenu();
+  await dialog.getByRole('button', { name: '保存布局', exact: true }).click();
+}
+async function resetLayout() {
+  const dialog = await workspaceMenu();
+  await dialog.getByRole('button', { name: '重置当前布局', exact: true }).click();
+}
+const PANEL_IDS = { Agent: 'agent', 音频: 'audio', 页面与出口: 'page', 页面属性: 'page' };
+const SIDE_NAMES = { left: '左侧', right: '右侧' };
 async function position(title, side, keyboard = false) {
-  const menu = page
-    .locator('details')
-    .filter({ has: page.locator('summary', { hasText: /^面板$/ }) });
-  if (!((await menu.getAttribute('open')) !== null)) await menu.locator('summary').click();
-  const select = menu.getByRole('combobox', { name: title + '位置', exact: true });
-  if (keyboard) {
-    await select.focus();
-    await select.press('Home');
-    if (side === 'right') await select.press('ArrowDown');
-    if (side === 'hidden') await select.press('End');
-    await select.press('Enter');
-  } else await select.selectOption(side);
-  await select.press('Escape');
-  if ((await menu.getAttribute('open')) !== null) await select.press('Escape');
-  assert.equal(await menu.getAttribute('open'), null, 'Escape closes panel menu');
+  const mode = (await stored()).lastMode;
+  const id = PANEL_IDS[title] || title;
+  const layout = (await stored())[mode];
+  const current = layout.leftPanels.includes(id)
+    ? 'left'
+    : layout.rightPanels.includes(id)
+      ? 'right'
+      : 'hidden';
+  if (side === 'hidden') {
+    if (current === 'hidden') return;
+    await page
+      .getByRole('tablist', { name: SIDE_NAMES[current] + '面板', exact: true })
+      .getByRole('tab', { name: title, exact: true })
+      .click();
+    const name = SIDE_NAMES[current] + '面板操作';
+    await page.getByRole('button', { name, exact: true }).click();
+    const dialog = page.getByRole('dialog', { name, exact: true });
+    await dialog.getByRole('button', { name: '关闭面板', exact: true }).click();
+  } else if (current !== side) {
+    const target = SIDE_NAMES[side];
+    await page.getByRole('button', { name: '向' + target + '栏添加面板', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '向' + target + '栏添加面板', exact: true });
+    const item = dialog.getByRole('button').filter({ hasText: title });
+    assert.match(await item.innerText(), new RegExp(current === 'hidden' ? '打开' : '移至本栏'));
+    if (keyboard) await item.press('Enter');
+    else await item.click();
+    if ((await dialog.count()) > 0) await page.keyboard.press('Escape');
+  } else {
+    const name = SIDE_NAMES[side] + '面板操作';
+    await page.getByRole('button', { name, exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.getByRole('dialog', { name }).count(), 0, 'Escape closes panel menu');
+  }
+  const after = (await stored())[mode];
+  assert.equal(
+    (side === 'hidden'
+      ? [...after.leftPanels, ...after.rightPanels]
+      : side === 'left'
+        ? after.leftPanels
+        : after.rightPanels
+    ).includes(id),
+    side !== 'hidden',
+    title + ' ' + side,
+  );
 }
 async function shot(name) {
   const png = await app.evaluate(async ({ BrowserWindow }) =>
@@ -179,29 +234,32 @@ try {
       .then((r) => !r.value.project.pages.some((p) => p.name === '移动面板前的输入')),
   );
   baseline = await state();
-  const saveAs = page
-    .locator('details')
-    .filter({ has: page.locator('summary', { hasText: /^另存为$/ }) });
-  await saveAs.locator('summary').click();
-  await saveAs.getByRole('button', { name: '创建工作区' }).click();
-  await saveAs.getByRole('alert').waitFor();
-  await saveAs.getByLabel('工作区名称').fill('我的审稿桌');
-  await saveAs.getByRole('button', { name: '创建工作区' }).click();
-  const custom = await page.getByRole('combobox', { name: '工作区预设', exact: true }).inputValue();
+  const openSaveAs = async () => {
+    const dialog = await workspaceMenu();
+    await dialog.getByRole('button', { name: '另存为', exact: true }).click();
+    return dialog;
+  };
+  let saveDialog = await openSaveAs();
+  await saveDialog.getByRole('button', { name: '创建工作区' }).click();
+  await saveDialog.getByRole('alert').waitFor();
+  await saveDialog.getByLabel('工作区名称').fill('我的审稿桌');
+  await saveDialog.getByRole('button', { name: '创建工作区' }).click();
+  const custom = (await stored()).activePreset.page;
   assert.ok(!['edit', 'flow', 'review'].includes(custom));
-  await saveAs.locator('summary').click();
-  await saveAs.getByLabel('工作区名称').fill('我的审稿桌');
-  await saveAs.getByRole('button', { name: '创建工作区' }).click();
-  await saveAs.getByRole('alert').waitFor();
-  await saveAs.getByLabel('工作区名称').press('Escape');
+  saveDialog = await openSaveAs();
+  await saveDialog.getByLabel('工作区名称').fill('我的审稿桌');
+  await saveDialog.getByRole('button', { name: '创建工作区' }).click();
+  await saveDialog.getByRole('alert').waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getByRole('dialog', { name: '工作区', exact: true }).count(), 0);
   const separator = page.getByRole('separator', { name: '调整左侧栏宽度' });
   await separator.focus();
   await separator.press('ArrowRight');
-  await page.getByRole('button', { name: '保存布局', exact: true }).click();
+  await saveLayout();
   const savedWidth = (await stored()).page.leftWidth;
   await separator.focus();
   await separator.press('ArrowRight');
-  await page.getByRole('button', { name: '重置当前布局' }).click();
+  await resetLayout();
   assert.equal((await stored()).page.leftWidth, savedWidth, 'custom reset restores saved baseline');
   await choose('flow');
   await choose(custom);
@@ -225,23 +283,23 @@ try {
     assert.ok(center.width > 200 && center.height > 100);
     await shot('narrow-' + zoom);
   }
-  await page.getByRole('button', { name: '保存布局', exact: true }).click();
+  await saveLayout();
   assert.deepEqual(await state(), baseline, 'saving layout does not save or alter the work');
   await app.close();
   await launch();
   assert.equal(
-    await page.getByRole('combobox', { name: '工作区预设', exact: true }).inputValue(),
+    (await stored()).activePreset.page,
     custom,
     'active preset and mode survive restart',
   );
   assert.equal((await stored()).page.leftWidth, savedWidth);
   await choose('edit');
   await page.getByRole('separator', { name: '调整左侧栏宽度' }).press('ArrowRight');
-  await page.getByRole('button', { name: '保存布局', exact: true }).click();
+  await saveLayout();
   await choose('flow');
   await choose('edit');
   assert.equal((await stored()).page.leftWidth, 256, 'builtin saved baseline');
-  await page.getByRole('button', { name: '重置当前布局' }).click();
+  await resetLayout();
   assert.equal((await stored()).page.leftWidth, 240, 'builtin reset restores factory');
   assert.deepEqual(errors, []);
   console.log(

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef } from 'react';
 import { WorkspacePanelGroup } from './WorkspacePanelGroup';
 import { WorkspaceFrame } from './WorkspaceFrame';
 import type { useWorkspaceLayout } from './useWorkspaceLayout';
@@ -14,7 +14,6 @@ export function PageWorkspace({
   layer,
   selectedLayerId,
   workspace,
-  controls,
   missing,
   onSelectLayer,
   onAddLayer,
@@ -30,9 +29,8 @@ export function PageWorkspace({
   selectedLayerId: string;
   workspace: Pick<
     ReturnType<typeof useWorkspaceLayout>,
-    'layout' | 'patch' | 'reset' | 'selectPanel'
+    'layout' | 'patch' | 'selectPanel' | 'placePanel'
   >;
-  controls?: ReactNode;
   missing: string[];
   onSelectLayer: (layerId: string) => void;
   onAddLayer: (kind: 'text' | 'image', assetId?: string) => void;
@@ -87,11 +85,16 @@ export function PageWorkspace({
       panels={workspace.layout[side === 'left' ? 'leftPanels' : 'rightPanels']}
       active={workspace.layout[side === 'left' ? 'leftTab' : 'rightTab']}
       onSelect={workspace.selectPanel}
+      layout={workspace.layout}
+      onPlace={workspace.placePanel}
+      onCollapse={(collapsed) =>
+        workspace.patch({ [side === 'left' ? 'leftCollapsed' : 'rightCollapsed']: collapsed })
+      }
       renderPanel={renderPanel}
     />
   );
   return (
-    <WorkspaceFrame mode="page" {...workspace} controls={controls}>
+    <WorkspaceFrame mode="page" {...workspace}>
       {group('left')}
       <main className="editor-canvas">
         <div className="canvas-caption">

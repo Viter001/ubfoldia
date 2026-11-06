@@ -6,16 +6,12 @@ export function WorkspaceFrame({
   children,
   layout,
   patch,
-  reset,
   mode,
-  controls,
 }: {
   children: ReactNode;
   layout: WorkspaceLayout;
   patch: (patch: Partial<WorkspaceLayout>) => void;
-  reset: () => void;
   mode: 'page' | 'flow';
-  controls?: ReactNode;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1200);
@@ -35,7 +31,10 @@ export function WorkspaceFrame({
   const hasRight = layout.rightPanels.length > 0;
   const leftOpen = hasLeft && !layout.leftCollapsed;
   const rightOpen = hasRight && !layout.rightCollapsed;
-  const budget = Math.max(0, width - Math.min(360, width * 0.45) - 16);
+  const budget = Math.max(
+    0,
+    width - Math.min(360, width * 0.45) - 16 - (leftOpen ? 0 : 36) - (rightOpen ? 0 : 36),
+  );
   const wanted = (leftOpen ? layout.leftWidth : 0) + (rightOpen ? layout.rightWidth : 0);
   const ratio = Math.min(1, budget / Math.max(1, wanted));
   const leftWidth = leftOpen ? Math.round(layout.leftWidth * ratio) : 0;
@@ -96,39 +95,14 @@ export function WorkspaceFrame({
   }
   return (
     <section className="workspace-shell" data-workspace={mode}>
-      <div className="layout-toolbar">
-        {controls ?? <span>{mode === 'page' ? '页面布局' : '流程布局'}</span>}
-        {hasLeft && (
-          <button
-            aria-expanded={leftOpen}
-            onClick={() => patch({ leftCollapsed: !layout.leftCollapsed })}
-          >
-            {leftOpen ? '收起左侧栏' : '展开左侧栏'}
-          </button>
-        )}
-        <button
-          disabled={!hasRight}
-          aria-expanded={rightOpen}
-          onClick={() => patch({ rightCollapsed: !layout.rightCollapsed })}
-        >
-          {rightOpen ? '收起右侧栏' : '展开右侧栏'}
-        </button>
-        <button className="workspace-reset" onClick={reset}>
-          重置当前布局
-        </button>
-      </div>
       <div ref={host} className={`workspace-regions ${mode === 'page' ? 'editor' : 'flow'}-layout`}>
-        {hasLeft && (
-          <>
-            <div className="workspace-panel" hidden={!leftOpen} style={{ width: leftWidth }}>
-              {parts[0]}
-            </div>
-            {leftOpen && divider('left')}
-          </>
-        )}
+        <div className="workspace-panel" style={{ width: leftOpen ? leftWidth : 36 }}>
+          {parts[0]}
+        </div>
+        {leftOpen && divider('left')}
         <div className="workspace-center">{parts[1]}</div>
         {rightOpen && divider('right')}
-        <div className="workspace-panel" hidden={!rightOpen} style={{ width: rightWidth }}>
+        <div className="workspace-panel" style={{ width: rightOpen ? rightWidth : 36 }}>
           {parts[2]}
         </div>
       </div>

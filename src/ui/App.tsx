@@ -248,7 +248,6 @@ export function App() {
   const workspaceControls = (
     <WorkspaceControls
       workspace={workspace}
-      mode={mode}
       canEdit={!!project?.pages.length}
       onMode={(next) => {
         audition.stop();
@@ -265,6 +264,11 @@ export function App() {
       panels={workspace.layout[side === 'left' ? 'leftPanels' : 'rightPanels']}
       active={workspace.layout[side === 'left' ? 'leftTab' : 'rightTab']}
       onSelect={workspace.selectPanel}
+      layout={workspace.layout}
+      onPlace={workspace.placePanel}
+      onCollapse={(collapsed) =>
+        workspace.patch({ [side === 'left' ? 'leftCollapsed' : 'rightCollapsed']: collapsed })
+      }
       renderPanel={(id) =>
         project ? (
           <FlowInspector
@@ -361,6 +365,7 @@ export function App() {
       ) : (
         <>
           <CommandRibbon
+            workspaceControls={workspaceControls}
             group={commandGroup}
             theme={theme}
             onTheme={(next) => setTheme(next)}
@@ -391,7 +396,7 @@ export function App() {
             onArrange={flowView.requestArrange}
           />
           {mode === 'flow' ? (
-            <WorkspaceFrame mode="flow" {...workspace} controls={workspaceControls}>
+            <WorkspaceFrame mode="flow" {...workspace}>
               {flowGroup('left')}
               <FlowWorkspace
                 project={project}
@@ -426,7 +431,6 @@ export function App() {
                 layer={layer}
                 selectedLayerId={layerId}
                 workspace={workspace}
-                controls={workspaceControls}
                 missing={state.missing}
                 onSelectLayer={(id) => dispatch({ type: 'select-layer', layerId: id })}
                 onAddLayer={addLayer}

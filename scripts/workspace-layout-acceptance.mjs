@@ -55,10 +55,30 @@ async function shot(name) {
   );
   await writeFile(join(run, name + '.png'), Buffer.from(png, 'base64'));
 }
+const PRESET_NAMES = { '▣ 页面编辑': '编辑', '◇ 流程编排': '流程' };
+const SIDE_NAMES = { left: '左侧', right: '右侧' };
 async function mode(name) {
-  const button = page.getByRole('group', { name: '工作区切换' }).getByRole('button', { name });
+  const button = page.getByRole('button', { name, exact: true }).first();
   if (await button.isDisabled()) await page.locator('.react-flow__node').first().click();
   await button.click();
+}
+async function collapse(side) {
+  const name = SIDE_NAMES[side] + '面板操作';
+  await page.getByRole('button', { name, exact: true }).click();
+  await page
+    .getByRole('dialog', { name, exact: true })
+    .getByRole('button', { name: '收起' + SIDE_NAMES[side] + '栏', exact: true })
+    .click();
+}
+async function expand(side) {
+  await page.getByRole('button', { name: '展开' + SIDE_NAMES[side] + '栏', exact: true }).click();
+}
+async function resetLayout() {
+  await page.getByRole('button', { name: '工作区', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: '工作区', exact: true })
+    .getByRole('button', { name: '重置当前布局', exact: true })
+    .click();
 }
 try {
   await launch();
@@ -69,9 +89,9 @@ try {
   assert.equal((await saved()).flow.rightWidth, 336);
   await page.getByRole('tab', { name: 'Agent', exact: true }).click();
   await page.getByRole('button', { name: '授权素材文件夹', exact: true }).waitFor();
-  await page.getByRole('button', { name: '收起右侧栏' }).click();
+  await collapse('right');
   assert.equal(await divider.count(), 0);
-  await page.getByRole('button', { name: '展开右侧栏' }).click();
+  await expand('right');
   await mode('▣ 页面编辑');
   await page.getByRole('tab', { name: '音频', exact: true }).click();
   await page.getByRole('combobox', { name: '背景音频', exact: true }).waitFor();
@@ -82,9 +102,9 @@ try {
   await page.mouse.move(box.x + box.width / 2 + 60, box.y + 60, { steps: 8 });
   await page.mouse.up();
   assert.equal((await saved()).page.leftWidth, 300);
-  await page.getByRole('button', { name: '收起左侧栏' }).click();
+  await collapse('left');
   assert.equal(await left.count(), 0);
-  await page.getByRole('button', { name: '展开左侧栏' }).click();
+  await expand('left');
   await page
     .getByRole('tablist', { name: '左侧面板' })
     .getByRole('tab', { name: '素材', exact: true })
@@ -133,8 +153,8 @@ try {
     rememberedWidth,
     'a round-trip drag at narrow width preserves the remembered width',
   );
-  await page.getByRole('button', { name: '收起左侧栏' }).click();
-  await page.getByRole('button', { name: '收起右侧栏' }).click();
+  await collapse('left');
+  await collapse('right');
   await app.close();
   await launch();
   assert.equal(
@@ -142,20 +162,20 @@ try {
     'true',
   );
   await mode('▣ 页面编辑');
-  await page.getByRole('button', { name: '展开左侧栏' }).click();
-  await page.getByRole('button', { name: '展开右侧栏' }).click();
+  await expand('left');
+  await expand('right');
   assert.equal(
     await page.getByRole('tab', { name: '音频', exact: true }).getAttribute('aria-selected'),
     'true',
   );
   assert.equal((await saved()).page.leftWidth, 300);
-  await page.getByRole('button', { name: '重置当前布局' }).click();
+  await resetLayout();
   assert.equal((await saved()).page.leftWidth, 240);
   assert.equal((await saved()).page.rightTab, 'page');
   assert.equal((await saved()).flow.rightTab, 'agent');
-  await page.getByRole('button', { name: '收起左侧栏' }).click();
+  await collapse('left');
   await page.getByRole('button', { name: /添加图片/ }).click();
-  await page.getByRole('button', { name: '收起左侧栏' }).waitFor();
+  await page.getByRole('button', { name: '左侧面板操作', exact: true }).waitFor();
   assert.equal((await saved()).page.leftTab, 'assets');
   await page.evaluate((key) => localStorage.setItem(key, '{corrupt'), key);
   await page.reload();

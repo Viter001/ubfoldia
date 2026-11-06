@@ -23,7 +23,10 @@
     "test:themes": "node scripts/theme-acceptance.mjs",
     "test:agent": "node scripts/agent-host.mjs",
     "format:check": "prettier --check src tests scripts",
-    "test:recent-projects": "node scripts/recent-projects-acceptance.mjs"
+    "test:recent-projects": "node scripts/recent-projects-acceptance.mjs",
+    "test:workspace-layout": "node scripts/workspace-layout-acceptance.mjs",
+    "test:workspace-presets": "node scripts/workspace-presets-acceptance.mjs",
+    "test:panel-menus": "node scripts/panel-menus-acceptance.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",

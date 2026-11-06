@@ -1,6 +1,6 @@
 import { _electron as electron } from 'playwright';
 import { resolve } from 'node:path';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, cp } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 
 // Window chrome + ribbon grouping acceptance.
@@ -30,7 +30,9 @@ async function launch(userData, project) {
   const app = await electron.launch({
     ...(process.env.STUDIO_EXECUTABLE
       ? { executablePath: resolve(process.env.STUDIO_EXECUTABLE) }
-      : {}),
+      : process.env.STUDIO_ELECTRON_RUNTIME
+        ? { executablePath: resolve(process.env.STUDIO_ELECTRON_RUNTIME) }
+        : {}),
     args: [
       ...(process.env.STUDIO_TEST_NO_SANDBOX === '1'
         ? [
@@ -56,11 +58,10 @@ async function launch(userData, project) {
   return { app, page };
 }
 
-const projectDir = resolve('examples/林间来信');
-const { app, page } = await launch(
-  resolve('.agent/runs/ribbon-window/electron-profile'),
-  projectDir,
-);
+const run = resolve('.agent/runs/ribbon-window', String(Date.now()));
+const projectDir = resolve(run, 'project');
+await cp(resolve('examples/林间来信'), projectDir, { recursive: true });
+const { app, page } = await launch(resolve(run, 'electron-profile'), projectDir);
 
 try {
   await page.getByText('流程工作区', { exact: true }).waitFor();
@@ -235,8 +236,17 @@ try {
   );
   for (const name of ['＋ 添加文字', '＋ 添加图片', '导入素材', '＋ 新增页面'])
     assert.ok((await buttonNames('插入')).includes(name), '插入 keeps ' + name);
-  for (const name of ['◇ 流程编排', '▣ 页面编辑', '适应画布'])
-    assert.ok((await buttonNames('视图')).includes(name), '视图 keeps ' + name);
+  assert.ok((await buttonNames('视图')).includes('适应画布'), '视图 keeps 适应画布');
+  assert.equal(
+    await page.getByRole('button', { name: '工作区', exact: true }).count(),
+    1,
+    'one workspace dialog trigger accompanies the persistent mode buttons',
+  );
+  await page.getByRole('button', { name: '工作区', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: '工作区', exact: true })
+    .getByRole('button', { name: '流程', exact: true })
+    .click();
 
   // 6. Enter page edit mode so transition/animation controls target a page.
   await page.getByRole('button', { name: '编辑页面 ↗', exact: true }).first().click();
