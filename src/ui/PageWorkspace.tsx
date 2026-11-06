@@ -1,3 +1,5 @@
+import { useEffect, useRef, type ReactNode } from 'react';
+import { WorkspacePanelGroup } from './WorkspacePanelGroup';
 import { WorkspaceFrame } from './WorkspaceFrame';
 import type { useWorkspaceLayout } from './useWorkspaceLayout';
 import type { Command, Layer, Page, Project } from '../core/project';
@@ -12,6 +14,7 @@ export function PageWorkspace({
   layer,
   selectedLayerId,
   workspace,
+  controls,
   missing,
   onSelectLayer,
   onAddLayer,
@@ -25,7 +28,11 @@ export function PageWorkspace({
   page: Page;
   layer: Layer | undefined;
   selectedLayerId: string;
-  workspace: ReturnType<typeof useWorkspaceLayout>;
+  workspace: Pick<
+    ReturnType<typeof useWorkspaceLayout>,
+    'layout' | 'patch' | 'reset' | 'selectPanel'
+  >;
+  controls?: ReactNode;
   missing: string[];
   onSelectLayer: (layerId: string) => void;
   onAddLayer: (kind: 'text' | 'image', assetId?: string) => void;
@@ -35,17 +42,22 @@ export function PageWorkspace({
   onStop: () => void;
   onCommand: (command: Command) => void;
 }) {
-  return (
-    <WorkspaceFrame mode="page" {...workspace}>
+  const previousLayer = useRef(selectedLayerId);
+  useEffect(() => {
+    if (previousLayer.current !== selectedLayerId)
+      workspace.selectPanel(selectedLayerId ? 'layer' : 'page');
+    previousLayer.current = selectedLayerId;
+  }, [selectedLayerId, workspace.selectPanel]);
+  function renderPanel(id: string) {
+    return id === 'layers' || id === 'assets' ? (
       <AssetLibrary
+        showTabs={false}
         project={project}
         page={page}
         selectedLayerId={selectedLayerId}
-        tab={workspace.layout.leftTab}
+        tab={id}
         missing={missing}
-        onTab={(tab) => {
-          workspace.patch({ leftTab: tab });
-        }}
+        onTab={workspace.selectPanel}
         onSelectLayer={onSelectLayer}
         onAddLayer={onAddLayer}
         onImport={onImport}
@@ -54,6 +66,33 @@ export function PageWorkspace({
         onStop={onStop}
         onCommand={onCommand}
       />
+    ) : (
+      <PageInspector
+        tab={id}
+        project={project}
+        page={page}
+        layer={layer}
+        missing={missing}
+        onCommand={onCommand}
+        onPlay={onPlay}
+        onStop={onStop}
+        onSelectLayer={onSelectLayer}
+      />
+    );
+  }
+  const group = (side: 'left' | 'right') => (
+    <WorkspacePanelGroup
+      mode="page"
+      side={side}
+      panels={workspace.layout[side === 'left' ? 'leftPanels' : 'rightPanels']}
+      active={workspace.layout[side === 'left' ? 'leftTab' : 'rightTab']}
+      onSelect={workspace.selectPanel}
+      renderPanel={renderPanel}
+    />
+  );
+  return (
+    <WorkspaceFrame mode="page" {...workspace} controls={controls}>
+      {group('left')}
       <main className="editor-canvas">
         <div className="canvas-caption">
           <span>{page.name}</span>
@@ -74,18 +113,7 @@ export function PageWorkspace({
         />
         <div className="canvas-hint">拖动图层定位 · 右下角调整尺寸 · Ctrl+Z 撤销</div>
       </main>
-      <PageInspector
-        tab={workspace.layout.rightTab}
-        onTab={(rightTab) => workspace.patch({ rightTab })}
-        project={project}
-        page={page}
-        layer={layer}
-        missing={missing}
-        onCommand={onCommand}
-        onPlay={onPlay}
-        onStop={onStop}
-        onSelectLayer={onSelectLayer}
-      />
+      {group('right')}
     </WorkspaceFrame>
   );
 }

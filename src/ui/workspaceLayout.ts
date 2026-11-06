@@ -1,78 +1,555 @@
 export type WorkspaceMode = 'page' | 'flow';
+export type PanelSide = 'left' | 'right';
+export type PanelPlacement = PanelSide | 'hidden';
+
 export type WorkspaceLayout = {
   leftWidth: number;
   rightWidth: number;
   leftCollapsed: boolean;
   rightCollapsed: boolean;
-  leftTab: 'layers' | 'assets';
+  leftPanels: string[];
+  rightPanels: string[];
+  leftTab: string;
   rightTab: string;
 };
-export const STORAGE_KEY = 'ubfoldia.workspace-layout.v1';
-export type Layouts = { version: 1; page: WorkspaceLayout; flow: WorkspaceLayout };
-export const defaults = (_mode: WorkspaceMode): WorkspaceLayout => ({
-  leftWidth: 240,
-  rightWidth: 320,
-  leftCollapsed: false,
-  rightCollapsed: false,
-  leftTab: 'layers',
-  rightTab: 'page',
-});
+
+export type PanelDefinition = {
+  id: string;
+  title: string;
+  modes: WorkspaceMode[];
+  defaultSide: PanelSide;
+};
+
+export const PANEL_REGISTRY: PanelDefinition[] = [
+  { id: 'layers', title: '图层', modes: ['page'], defaultSide: 'left' },
+  { id: 'assets', title: '素材', modes: ['page'], defaultSide: 'left' },
+  { id: 'page', title: '页面属性', modes: ['page', 'flow'], defaultSide: 'right' },
+  { id: 'layer', title: '图层属性', modes: ['page'], defaultSide: 'right' },
+  { id: 'transition', title: '转场', modes: ['page'], defaultSide: 'right' },
+  { id: 'animation', title: '动画', modes: ['page'], defaultSide: 'right' },
+  { id: 'audio', title: '音频', modes: ['page'], defaultSide: 'right' },
+  { id: 'agent', title: 'Agent', modes: ['flow'], defaultSide: 'right' },
+];
+
+const MODE_PANELS: Record<WorkspaceMode, ReadonlySet<string>> = {
+  page: new Set(
+    PANEL_REGISTRY.filter((panel) => panel.modes.includes('page')).map((panel) => panel.id),
+  ),
+  flow: new Set(
+    PANEL_REGISTRY.filter((panel) => panel.modes.includes('flow')).map((panel) => panel.id),
+  ),
+};
+
+export function isWorkspaceMode(value: unknown): value is WorkspaceMode {
+  return value === 'page' || value === 'flow';
+}
+
+const PAGE_LEFT = ['layers', 'assets'];
+const PAGE_RIGHT = ['page', 'layer', 'transition', 'animation', 'audio'];
+const FLOW_LEFT: string[] = [];
+const FLOW_RIGHT = ['page', 'agent'];
+
+export const defaults = (mode: WorkspaceMode): WorkspaceLayout => {
+  const flow = mode === 'flow';
+  return {
+    leftWidth: 240,
+    rightWidth: 320,
+    leftCollapsed: false,
+    rightCollapsed: false,
+    leftPanels: [...(flow ? FLOW_LEFT : PAGE_LEFT)],
+    rightPanels: [...(flow ? FLOW_RIGHT : PAGE_RIGHT)],
+    leftTab: flow ? '' : 'layers',
+    rightTab: 'page',
+  };
+};
+
 const bounded = (value: unknown, fallback: number, min: number, max: number) =>
   typeof value === 'number' && Number.isFinite(value)
     ? Math.round(Math.max(min, Math.min(max, value)))
     : fallback;
+
 export function normalizeLayout(raw: unknown, mode: WorkspaceMode): WorkspaceLayout {
-  const d = defaults(mode);
-  if (!raw || typeof raw !== 'object') return d;
-  const v = raw as Record<string, unknown>;
+  const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
+  const d = defaults(safeMode);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return d;
+  const value = raw as Record<string, unknown>;
+  const allowed = MODE_PANELS[safeMode];
+  const seen = new Set<string>();
+  const takePanels = (candidate: unknown, fallback: string[]): string[] => {
+    const source = Array.isArray(candidate) ? candidate : fallback;
+    const panels: string[] = [];
+    for (const id of source) {
+      if (typeof id !== 'string' || !allowed.has(id) || seen.has(id)) continue;
+      seen.add(id);
+      panels.push(id);
+    }
+    return panels;
+  };
+  const leftPanels = takePanels(value.leftPanels, d.leftPanels);
+  const rightPanels = takePanels(value.rightPanels, d.rightPanels);
+  const leftTab =
+    typeof value.leftTab === 'string' && leftPanels.includes(value.leftTab)
+      ? value.leftTab
+      : (leftPanels[0] ?? '');
+  const rightTab =
+    typeof value.rightTab === 'string' && rightPanels.includes(value.rightTab)
+      ? value.rightTab
+      : (rightPanels[0] ?? '');
   return {
-    leftWidth: bounded(v.leftWidth, d.leftWidth, 180, 480),
-    rightWidth: bounded(v.rightWidth, d.rightWidth, 240, 520),
-    leftCollapsed: v.leftCollapsed === true,
-    rightCollapsed: v.rightCollapsed === true,
-    leftTab: v.leftTab === 'assets' ? 'assets' : 'layers',
-    rightTab:
-      typeof v.rightTab === 'string' &&
-      (mode === 'page'
-        ? ['page', 'layer', 'transition', 'animation', 'audio']
-        : ['page', 'agent']
-      ).includes(v.rightTab)
-        ? v.rightTab
-        : d.rightTab,
+    leftWidth: bounded(value.leftWidth, d.leftWidth, 180, 480),
+    rightWidth: bounded(value.rightWidth, d.rightWidth, 240, 520),
+    leftCollapsed: value.leftCollapsed === true,
+    rightCollapsed: value.rightCollapsed === true,
+    leftPanels,
+    rightPanels,
+    leftTab,
+    rightTab,
   };
 }
-export function layoutReducer(
-  state: WorkspaceLayout,
-  action:
-    | { type: 'patch'; patch: Partial<WorkspaceLayout> }
-    | { type: 'reset'; mode: WorkspaceMode },
-): WorkspaceLayout {
+
+const sameList = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((item, index) => item === b[index]);
+
+export function layoutsEqual(a: WorkspaceLayout, b: WorkspaceLayout): boolean {
+  return (
+    a.leftWidth === b.leftWidth &&
+    a.rightWidth === b.rightWidth &&
+    a.leftCollapsed === b.leftCollapsed &&
+    a.rightCollapsed === b.rightCollapsed &&
+    a.leftTab === b.leftTab &&
+    a.rightTab === b.rightTab &&
+    sameList(a.leftPanels, b.leftPanels) &&
+    sameList(a.rightPanels, b.rightPanels)
+  );
+}
+
+function inferMode(layout: Partial<WorkspaceLayout>): WorkspaceMode {
+  const ids = [...(layout.leftPanels ?? []), ...(layout.rightPanels ?? [])];
+  if (ids.includes('agent')) return 'flow';
+  if (ids.some((id) => MODE_PANELS.page.has(id) && !MODE_PANELS.flow.has(id))) return 'page';
+  if (layout.rightTab === 'agent') return 'flow';
+  return 'page';
+}
+
+export type LayoutAction =
+  | { type: 'patch'; patch: Partial<WorkspaceLayout>; mode?: WorkspaceMode }
+  | { type: 'reset'; mode: WorkspaceMode }
+  | { type: 'place'; mode: WorkspaceMode; id: string; side: PanelPlacement }
+  | { type: 'activate'; mode: WorkspaceMode; id: string };
+
+export function layoutReducer(state: WorkspaceLayout, action: LayoutAction): WorkspaceLayout {
   if (action.type === 'reset') return defaults(action.mode);
+  if (action.type === 'place') return placePanel(state, action.mode, action.id, action.side);
+  if (action.type === 'activate') return activatePanel(state, action.mode, action.id);
+  const mode =
+    action.mode && isWorkspaceMode(action.mode)
+      ? action.mode
+      : inferMode({ ...state, ...action.patch });
+  return normalizeLayout({ ...state, ...action.patch }, mode);
+}
+
+export function placePanel(
+  layout: WorkspaceLayout,
+  mode: WorkspaceMode,
+  id: string,
+  side: PanelPlacement,
+): WorkspaceLayout {
+  const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
+  const base = normalizeLayout(layout, safeMode);
+  if (!MODE_PANELS[safeMode].has(id)) return base;
+  if (side !== 'left' && side !== 'right' && side !== 'hidden') return base;
+
+  if (side === 'hidden') {
+    const inLeft = base.leftPanels.includes(id);
+    const inRight = base.rightPanels.includes(id);
+    if (!inLeft && !inRight) return base;
+    const leftPanels = base.leftPanels.filter((panel) => panel !== id);
+    const rightPanels = base.rightPanels.filter((panel) => panel !== id);
+    const leftTab = leftPanels.includes(base.leftTab) ? base.leftTab : (leftPanels[0] ?? '');
+    const rightTab = rightPanels.includes(base.rightTab) ? base.rightTab : (rightPanels[0] ?? '');
+    return { ...base, leftPanels, rightPanels, leftTab, rightTab };
+  }
+
+  const leftPanels = base.leftPanels.filter((panel) => panel !== id);
+  const rightPanels = base.rightPanels.filter((panel) => panel !== id);
+  const target = side === 'left' ? leftPanels : rightPanels;
+  target.push(id);
   return {
-    ...state,
-    ...action.patch,
-    leftWidth: bounded(action.patch.leftWidth ?? state.leftWidth, 240, 180, 480),
-    rightWidth: bounded(action.patch.rightWidth ?? state.rightWidth, 320, 240, 520),
+    ...base,
+    leftPanels,
+    rightPanels,
+    leftTab:
+      side === 'left'
+        ? id
+        : leftPanels.includes(base.leftTab)
+          ? base.leftTab
+          : (leftPanels[0] ?? ''),
+    rightTab:
+      side === 'right'
+        ? id
+        : rightPanels.includes(base.rightTab)
+          ? base.rightTab
+          : (rightPanels[0] ?? ''),
+    leftCollapsed: side === 'left' ? false : base.leftCollapsed,
+    rightCollapsed: side === 'right' ? false : base.rightCollapsed,
   };
 }
-export function readLayouts(storage: Pick<Storage, 'getItem'>): Layouts {
-  const fallback: Layouts = { version: 1, page: defaults('page'), flow: defaults('flow') };
-  try {
-    const raw = JSON.parse(storage.getItem(STORAGE_KEY) ?? 'null');
-    if (raw?.version !== 1) return fallback;
+
+export function activatePanel(
+  layout: WorkspaceLayout,
+  mode: WorkspaceMode,
+  id: string,
+): WorkspaceLayout {
+  const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
+  const base = normalizeLayout(layout, safeMode);
+  if (base.leftPanels.includes(id)) return base.leftTab === id ? base : { ...base, leftTab: id };
+  if (base.rightPanels.includes(id)) return base.rightTab === id ? base : { ...base, rightTab: id };
+  return base;
+}
+
+export type Preset = {
+  id: string;
+  name: string;
+  mode: WorkspaceMode;
+  layout: WorkspaceLayout;
+  builtin: boolean;
+};
+
+export type WorkspaceStore = {
+  version: 2;
+  page: WorkspaceLayout;
+  flow: WorkspaceLayout;
+  presets: Preset[];
+  activePreset: Record<WorkspaceMode, string>;
+  lastMode: WorkspaceMode;
+};
+
+export type Layouts = WorkspaceStore;
+
+export const MAX_USER_PRESETS = 20;
+export const STORAGE_KEY = 'ubfoldia.workspace-layout.v2';
+export const LEGACY_STORAGE_KEY = 'ubfoldia.workspace-layout.v1';
+
+const reviewLayout = (): WorkspaceLayout => ({
+  ...defaults('page'),
+  leftCollapsed: true,
+  rightCollapsed: true,
+});
+
+const BUILTIN_DEFINITIONS: Array<{
+  id: string;
+  name: string;
+  mode: WorkspaceMode;
+  layout: () => WorkspaceLayout;
+}> = [
+  { id: 'edit', name: '编辑', mode: 'page', layout: () => defaults('page') },
+  { id: 'flow', name: '流程', mode: 'flow', layout: () => defaults('flow') },
+  { id: 'review', name: '审查', mode: 'page', layout: reviewLayout },
+];
+
+const BUILTIN_BY_ID = new Map(BUILTIN_DEFINITIONS.map((definition) => [definition.id, definition]));
+
+export function builtinPresets(): Preset[] {
+  return BUILTIN_DEFINITIONS.map((definition) => ({
+    id: definition.id,
+    name: definition.name,
+    mode: definition.mode,
+    layout: definition.layout(),
+    builtin: true,
+  }));
+}
+
+export function factoryLayouts(): WorkspaceStore {
+  return {
+    version: 2,
+    page: defaults('page'),
+    flow: defaults('flow'),
+    presets: builtinPresets(),
+    activePreset: { page: 'edit', flow: 'flow' },
+    lastMode: 'flow',
+  };
+}
+
+function normalizeStoredPreset(raw: unknown): Preset | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.id !== 'string' || value.id.trim() === '' || value.id.length > 80) return null;
+  const builtin = BUILTIN_BY_ID.get(value.id);
+  if (builtin) {
     return {
-      version: 1,
-      page: normalizeLayout(raw.page, 'page'),
-      flow: normalizeLayout(raw.flow, 'flow'),
+      id: builtin.id,
+      name: builtin.name,
+      mode: builtin.mode,
+      layout: normalizeLayout(value.layout, builtin.mode),
+      builtin: true,
     };
+  }
+  if (!isWorkspaceMode(value.mode)) return null;
+  if (typeof value.name !== 'string') return null;
+  const name = value.name.trim();
+  if (name.length < 1 || name.length > 40) return null;
+  return {
+    id: value.id,
+    name,
+    mode: value.mode,
+    layout: normalizeLayout(value.layout, value.mode),
+    builtin: false,
+  };
+}
+
+function normalizePresets(raw: unknown): Preset[] {
+  const stored = Array.isArray(raw) ? raw : [];
+  const storedBuiltins = new Map<string, Preset>();
+  const seenIds = new Set<string>(BUILTIN_DEFINITIONS.map((item) => item.id));
+  const seenNames = new Set<string>(BUILTIN_DEFINITIONS.map((item) => item.name));
+  for (const item of stored) {
+    const preset = normalizeStoredPreset(item);
+    if (!preset || !preset.builtin || storedBuiltins.has(preset.id)) continue;
+    storedBuiltins.set(preset.id, preset);
+    seenIds.add(preset.id);
+    seenNames.add(preset.name);
+  }
+  const builtins = BUILTIN_DEFINITIONS.map((definition) => {
+    const found = storedBuiltins.get(definition.id);
+    return found
+      ? {
+          ...found,
+          name: definition.name,
+          mode: definition.mode,
+          layout: normalizeLayout(found.layout, definition.mode),
+        }
+      : {
+          id: definition.id,
+          name: definition.name,
+          mode: definition.mode,
+          layout: definition.layout(),
+          builtin: true,
+        };
+  });
+  const custom: Preset[] = [];
+  for (const item of stored) {
+    const preset = normalizeStoredPreset(item);
+    if (!preset || preset.builtin) continue;
+    if (seenIds.has(preset.id) || seenNames.has(preset.name)) continue;
+    if (custom.length >= MAX_USER_PRESETS) break;
+    seenIds.add(preset.id);
+    seenNames.add(preset.name);
+    custom.push(preset);
+  }
+  return [...builtins, ...custom];
+}
+
+function normalizeActivePreset(raw: unknown, presets: Preset[]): Record<WorkspaceMode, string> {
+  const value = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const pick = (mode: WorkspaceMode): string => {
+    const id = value[mode];
+    if (
+      typeof id === 'string' &&
+      presets.some((preset) => preset.id === id && preset.mode === mode)
+    ) {
+      return id;
+    }
+    return presets.find((preset) => preset.builtin && preset.mode === mode)?.id ?? '';
+  };
+  return { page: pick('page'), flow: pick('flow') };
+}
+
+function normalizeStore(raw: Record<string, unknown>): WorkspaceStore {
+  const presets = normalizePresets(raw.presets);
+  return {
+    version: 2,
+    page: normalizeLayout(raw.page, 'page'),
+    flow: normalizeLayout(raw.flow, 'flow'),
+    presets,
+    activePreset: normalizeActivePreset(raw.activePreset, presets),
+    lastMode: isWorkspaceMode(raw.lastMode) ? raw.lastMode : 'flow',
+  };
+}
+
+function migrateV1(raw: Record<string, unknown>): WorkspaceStore {
+  return {
+    ...factoryLayouts(),
+    page: normalizeLayout(raw.page, 'page'),
+    flow: normalizeLayout(raw.flow, 'flow'),
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseJson(value: string): unknown {
+  try {
+    return JSON.parse(value);
   } catch {
-    return fallback;
+    return null;
   }
 }
-export function writeLayouts(storage: Pick<Storage, 'setItem'>, layouts: Layouts) {
+
+function readRaw(storage: Pick<Storage, 'getItem'>, key: string): string | null {
   try {
-    storage.setItem(STORAGE_KEY, JSON.stringify(layouts));
+    return storage.getItem(key);
   } catch {
-    /* Preferences are optional when storage is unavailable. */
+    return null;
   }
+}
+
+export function readLayouts(storage: Pick<Storage, 'getItem'>): WorkspaceStore {
+  const current = readRaw(storage, STORAGE_KEY);
+  if (current !== null) {
+    const parsed = parseJson(current);
+    if (isRecord(parsed) && parsed.version === 2) return normalizeStore(parsed);
+    return factoryLayouts();
+  }
+  const legacy = readRaw(storage, LEGACY_STORAGE_KEY);
+  if (legacy !== null) {
+    const parsed = parseJson(legacy);
+    if (isRecord(parsed) && parsed.version === 1) return migrateV1(parsed);
+  }
+  return factoryLayouts();
+}
+
+export function writeLayouts(storage: Pick<Storage, 'setItem'>, layouts: Layouts): void {
+  try {
+    const payload: WorkspaceStore = {
+      ...layouts,
+      version: 2,
+      page: normalizeLayout(layouts.page, 'page'),
+      flow: normalizeLayout(layouts.flow, 'flow'),
+    };
+    storage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    /* Preferences are optional when storage is unavailable or full. */
+  }
+}
+
+export function patchLayout(
+  store: WorkspaceStore,
+  mode: WorkspaceMode,
+  patch: Partial<WorkspaceLayout>,
+): WorkspaceStore {
+  const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
+  const layout = normalizeLayout({ ...store[safeMode], ...patch }, safeMode);
+  return { ...store, [safeMode]: layout };
+}
+
+export function placePanelInStore(
+  store: WorkspaceStore,
+  mode: WorkspaceMode,
+  id: string,
+  side: PanelPlacement,
+): WorkspaceStore {
+  const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
+  return { ...store, [safeMode]: placePanel(store[safeMode], safeMode, id, side) };
+}
+
+export function activatePanelInStore(
+  store: WorkspaceStore,
+  mode: WorkspaceMode,
+  id: string,
+): WorkspaceStore {
+  const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
+  return { ...store, [safeMode]: activatePanel(store[safeMode], safeMode, id) };
+}
+
+export function resetLayoutInStore(store: WorkspaceStore, mode: WorkspaceMode): WorkspaceStore {
+  const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
+  const activeId = store.activePreset?.[safeMode] ?? '';
+  const index = store.presets.findIndex(
+    (preset) => preset.id === activeId && preset.mode === safeMode,
+  );
+  if (index < 0) return { ...store, [safeMode]: defaults(safeMode) };
+  const preset = store.presets[index];
+  const definition = preset.builtin ? BUILTIN_BY_ID.get(preset.id) : undefined;
+  const layout = definition ? definition.layout() : normalizeLayout(preset.layout, safeMode);
+  const presets = definition
+    ? store.presets.map((item, itemIndex) => (itemIndex === index ? { ...item, layout } : item))
+    : store.presets;
+  return { ...store, [safeMode]: layout, presets };
+}
+
+export type ApplyPresetResult = { store: WorkspaceStore; mode: WorkspaceMode };
+
+export function applyPresetToStore(store: WorkspaceStore, id: string): ApplyPresetResult | null {
+  if (typeof id !== 'string') return null;
+  const preset = store.presets.find((item) => item.id === id);
+  if (!preset) return null;
+  return {
+    mode: preset.mode,
+    store: {
+      ...store,
+      [preset.mode]: normalizeLayout(preset.layout, preset.mode),
+      activePreset: { ...store.activePreset, [preset.mode]: preset.id },
+    },
+  };
+}
+
+export function savePresetToStore(store: WorkspaceStore, mode: WorkspaceMode): WorkspaceStore {
+  const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
+  const activeId = store.activePreset?.[safeMode] ?? '';
+  const index = store.presets.findIndex(
+    (preset) => preset.id === activeId && preset.mode === safeMode,
+  );
+  if (index < 0) return store;
+  const layout = normalizeLayout(store[safeMode], safeMode);
+  return {
+    ...store,
+    presets: store.presets.map((preset, presetIndex) =>
+      presetIndex === index ? { ...preset, layout } : preset,
+    ),
+  };
+}
+
+export type SavePresetResult = { store: WorkspaceStore; id: string };
+
+function nextPresetId(store: WorkspaceStore): string {
+  const stamp = Date.now().toString(36);
+  let index = 0;
+  let id = '';
+  do {
+    id = `custom-${stamp}-${index}`;
+    index += 1;
+  } while (store.presets.some((preset) => preset.id === id));
+  return id;
+}
+
+export function savePresetAsToStore(
+  store: WorkspaceStore,
+  mode: WorkspaceMode,
+  rawName: string,
+): SavePresetResult | null {
+  const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
+  const name = typeof rawName === 'string' ? rawName.trim() : '';
+  if (name.length < 1 || name.length > 40) return null;
+  if (store.presets.some((preset) => preset.name === name)) return null;
+  if (store.presets.filter((preset) => !preset.builtin).length >= MAX_USER_PRESETS) return null;
+  const id = nextPresetId(store);
+  const preset: Preset = {
+    id,
+    name,
+    mode: safeMode,
+    layout: normalizeLayout(store[safeMode], safeMode),
+    builtin: false,
+  };
+  return {
+    id,
+    store: {
+      ...store,
+      presets: [...store.presets, preset],
+      activePreset: { ...store.activePreset, [safeMode]: id },
+    },
+  };
+}
+
+export function isLayoutModified(store: WorkspaceStore, mode: WorkspaceMode): boolean {
+  const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
+  const activeId = store.activePreset?.[safeMode] ?? '';
+  const preset = store.presets.find((item) => item.id === activeId && item.mode === safeMode);
+  if (!preset) return false;
+  return !layoutsEqual(store[safeMode], normalizeLayout(preset.layout, safeMode));
+}
+
+export function rememberModeInStore(store: WorkspaceStore, mode: WorkspaceMode): WorkspaceStore {
+  if (!isWorkspaceMode(mode) || store.lastMode === mode) return store;
+  return { ...store, lastMode: mode };
 }

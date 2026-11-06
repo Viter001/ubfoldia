@@ -8,12 +8,14 @@ export function WorkspaceFrame({
   patch,
   reset,
   mode,
+  controls,
 }: {
   children: ReactNode;
   layout: WorkspaceLayout;
   patch: (patch: Partial<WorkspaceLayout>) => void;
   reset: () => void;
   mode: 'page' | 'flow';
+  controls?: ReactNode;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1200);
@@ -29,8 +31,10 @@ export function WorkspaceFrame({
     return () => observer.disconnect();
   }, []);
   const parts = Children.toArray(children);
-  const leftOpen = mode === 'page' && !layout.leftCollapsed;
-  const rightOpen = !layout.rightCollapsed;
+  const hasLeft = layout.leftPanels.length > 0;
+  const hasRight = layout.rightPanels.length > 0;
+  const leftOpen = hasLeft && !layout.leftCollapsed;
+  const rightOpen = hasRight && !layout.rightCollapsed;
   const budget = Math.max(0, width - Math.min(360, width * 0.45) - 16);
   const wanted = (leftOpen ? layout.leftWidth : 0) + (rightOpen ? layout.rightWidth : 0);
   const ratio = Math.min(1, budget / Math.max(1, wanted));
@@ -43,7 +47,7 @@ export function WorkspaceFrame({
         className="workspace-divider"
         role="separator"
         tabIndex={0}
-        aria-label={side === 'left' ? '调整素材栏宽度' : '调整属性栏宽度'}
+        aria-label={side === 'left' ? '调整左侧栏宽度' : '调整右侧栏宽度'}
         aria-orientation="vertical"
         aria-valuemin={side === 'left' ? 180 : 240}
         aria-valuemax={side === 'left' ? 480 : 520}
@@ -93,27 +97,28 @@ export function WorkspaceFrame({
   return (
     <section className="workspace-shell" data-workspace={mode}>
       <div className="layout-toolbar">
-        <span>{mode === 'page' ? '页面布局' : '流程布局'}</span>
-        {mode === 'page' && (
+        {controls ?? <span>{mode === 'page' ? '页面布局' : '流程布局'}</span>}
+        {hasLeft && (
           <button
             aria-expanded={leftOpen}
             onClick={() => patch({ leftCollapsed: !layout.leftCollapsed })}
           >
-            {leftOpen ? '收起素材栏' : '展开素材栏'}
+            {leftOpen ? '收起左侧栏' : '展开左侧栏'}
           </button>
         )}
         <button
+          disabled={!hasRight}
           aria-expanded={rightOpen}
           onClick={() => patch({ rightCollapsed: !layout.rightCollapsed })}
         >
-          {rightOpen ? '收起属性栏' : '展开属性栏'}
+          {rightOpen ? '收起右侧栏' : '展开右侧栏'}
         </button>
         <button className="workspace-reset" onClick={reset}>
           重置当前布局
         </button>
       </div>
       <div ref={host} className={`workspace-regions ${mode === 'page' ? 'editor' : 'flow'}-layout`}>
-        {mode === 'page' && (
+        {hasLeft && (
           <>
             <div className="workspace-panel" hidden={!leftOpen} style={{ width: leftWidth }}>
               {parts[0]}
@@ -121,10 +126,10 @@ export function WorkspaceFrame({
             {leftOpen && divider('left')}
           </>
         )}
-        <div className="workspace-center">{parts[mode === 'page' ? 1 : 0]}</div>
+        <div className="workspace-center">{parts[1]}</div>
         {rightOpen && divider('right')}
         <div className="workspace-panel" hidden={!rightOpen} style={{ width: rightWidth }}>
-          {parts[mode === 'page' ? 2 : 1]}
+          {parts[2]}
         </div>
       </div>
     </section>
@@ -135,17 +140,23 @@ export function PanelTabs({
   items,
   value,
   onChange,
+  label = '属性面板',
+  idPrefix,
 }: {
   items: [string, string][];
   value: string;
   onChange: (value: string) => void;
+  label?: string;
+  idPrefix?: string;
 }) {
   return (
-    <div className="workspace-tabs" role="tablist" aria-label="属性面板">
+    <div className="workspace-tabs" role="tablist" aria-label={label}>
       {items.map(([id, title], index) => (
         <button
           key={id}
           role="tab"
+          id={idPrefix ? `${idPrefix}-tab-${id}` : undefined}
+          aria-controls={idPrefix ? `${idPrefix}-panel-${id}` : undefined}
           aria-selected={value === id}
           tabIndex={value === id ? 0 : -1}
           onClick={() => onChange(id)}

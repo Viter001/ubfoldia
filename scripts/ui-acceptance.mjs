@@ -62,7 +62,10 @@ try {
     await page.getByRole('button', { name: '＋ 添加文字', exact: true }).click();
     await page.getByLabel('文字内容').fill('这是第' + (i + 1) + '页');
     await page.getByLabel('文字内容').press('Tab');
-    await page.getByRole('button', { name: '素材', exact: true }).click();
+    await page
+      .getByRole('tablist', { name: '左侧面板' })
+      .getByRole('tab', { name: '素材', exact: true })
+      .click();
     await page.getByRole('button', { name: '添加到页面', exact: true }).click();
     await page.getByRole('button', { name: '下移一层', exact: true }).click();
     await page.getByRole('button', { name: '← 返回流程', exact: true }).click();
@@ -89,7 +92,10 @@ try {
   );
   const viewport = await page.locator('.react-flow__viewport').getAttribute('style');
   await card(ids[0]).getByRole('button', { name: '编辑页面 ↗', exact: true }).click();
-  await page.getByRole('button', { name: '图层', exact: true }).click();
+  await page
+    .getByRole('tablist', { name: '左侧面板' })
+    .getByRole('tab', { name: '图层', exact: true })
+    .click();
   await page.locator('.layer-name').filter({ hasText: '文字' }).first().click();
   const selected = page.locator('.editor-canvas .layer.selected');
   const box = await selected.boundingBox();

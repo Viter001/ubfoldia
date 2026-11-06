@@ -1,3 +1,5 @@
+import { WorkspaceControls } from './WorkspaceControls';
+import { WorkspacePanelGroup } from './WorkspacePanelGroup';
 import { WorkspaceFrame } from './WorkspaceFrame';
 import { useWorkspaceLayout } from './useWorkspaceLayout';
 import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
@@ -8,7 +10,7 @@ import { RecentProjects } from './RecentProjects';
 import { WindowTitleBar } from './WindowTitleBar';
 import { CommandRibbon } from './CommandRibbon';
 import { FlowWorkspace, type FlowInstance } from './FlowWorkspace';
-import { FlowInspector } from './FlowInspector';
+import { FlowInspector, type BatchPageDraft } from './FlowInspector';
 import { PageWorkspace } from './PageWorkspace';
 import { NewProjectDialog } from './NewProjectDialog';
 import { DeletePageDialog } from './DeletePageDialog';
@@ -22,18 +24,24 @@ import type { NewProjectInput } from './api';
 import { applyTheme, loadTheme, themeById, type ThemeId } from './themes';
 
 export function App() {
-  const flowLayout = useWorkspaceLayout('flow');
-  const pageLayout = useWorkspaceLayout('page');
   const { state, setState, error, message, setError, setMessage, clearBanner, invoke } =
     useStudioSession();
   const [interaction, dispatch] = useReducer(interactionReducer, initialInteraction);
   const [theme, setTheme] = useState<ThemeId>(() => loadTheme());
   const { mode, pageId, selectedPageIds, layerId, edgeId, commandGroup, viewportEpoch } =
     interaction;
+  const workspace = useWorkspaceLayout(mode);
+  const restoredWorkspace = useRef(false);
+  const pendingAssets = useRef(false);
   const project = state.project;
   const page = project?.pages.find((candidate) => candidate.id === pageId);
   const selectedPages =
     project?.pages.filter((candidate) => selectedPageIds.includes(candidate.id)) ?? [];
+  const [batchDraft, setBatchDraft] = useState<BatchPageDraft>();
+  const batchSelection = selectedPages.map((item) => item.id).join(',');
+  useEffect(() => {
+    setBatchDraft(undefined);
+  }, [project?.id, viewportEpoch, batchSelection]);
   const layer = page?.layers.find((candidate) => candidate.id === layerId);
   const edgePage = project?.pages.find((candidate) =>
     candidate.exits.some((exit) => exit.id === edgeId),
@@ -62,6 +70,22 @@ export function App() {
   useEffect(() => {
     dispatch({ type: 'sync', project });
   }, [project]);
+
+  useEffect(() => {
+    if (!project || restoredWorkspace.current) return;
+    restoredWorkspace.current = true;
+    if (workspace.initialMode === 'page' && project.pages.length) {
+      dispatch({ type: 'edit-page', pageId: project.startPageId ?? project.pages[0].id });
+    }
+  }, [project]);
+  useEffect(() => {
+    if (project && interaction.projectId === project.id && restoredWorkspace.current)
+      workspace.rememberMode(mode);
+    if (mode === 'page' && pendingAssets.current) {
+      pendingAssets.current = false;
+      revealAssets();
+    }
+  }, [mode, interaction.projectId]);
 
   // A successful session replacement resets the flow framing; cancelling or
   // failing a switch never bumps the epoch, so the current view is kept.
@@ -141,9 +165,24 @@ export function App() {
     dispatch({ type: 'mode', mode: 'page' });
     void addLayer('text');
   }
+  function revealAssets() {
+    if (mode !== 'page') {
+      pendingAssets.current = true;
+      return;
+    }
+    const side = workspace.layout.leftPanels.includes('assets')
+      ? 'left'
+      : workspace.layout.rightPanels.includes('assets')
+        ? 'right'
+        : null;
+    if (side) {
+      workspace.selectPanel('assets');
+      workspace.patch({ [side === 'left' ? 'leftCollapsed' : 'rightCollapsed']: false });
+    } else workspace.placePanel('assets', 'left');
+  }
   function addImage() {
     if (!page) return;
-    pageLayout.patch({ leftTab: 'assets', leftCollapsed: false });
+    revealAssets();
     dispatch({ type: 'mode', mode: 'page' });
   }
   async function importAssets() {
@@ -153,7 +192,7 @@ export function App() {
       setMessage(
         `导入成功 ${result.results.length - failures.length} 个${failures.length ? '；失败 ' + failures.map((item) => item.path + '：' + item.error).join('；') : ''}`,
       );
-      pageLayout.patch({ leftTab: 'assets', leftCollapsed: false });
+      revealAssets();
     }
   }
   async function importAssetFolder() {
@@ -164,7 +203,7 @@ export function App() {
     setMessage(
       `文件夹导入成功 ${succeeded} 个${failures.length ? '；失败 ' + failures.map((item) => (item.relativePath || item.path) + '：' + item.error).join('；') : ''}${result.skipped ? `；跳过 ${result.skipped} 个不支持或隐藏项` : ''}`,
     );
-    pageLayout.patch({ leftTab: 'assets', leftCollapsed: false });
+    revealAssets();
   }
   async function start(id: string | null) {
     if (!project || !id) return;
@@ -205,6 +244,52 @@ export function App() {
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, [preview, leave, invoke]);
+
+  const workspaceControls = (
+    <WorkspaceControls
+      workspace={workspace}
+      mode={mode}
+      canEdit={!!project?.pages.length}
+      onMode={(next) => {
+        audition.stop();
+        if (next === 'page' && !page && project?.pages.length)
+          dispatch({ type: 'edit-page', pageId: project.startPageId ?? project.pages[0].id });
+        else dispatch({ type: 'mode', mode: next });
+      }}
+    />
+  );
+  const flowGroup = (side: 'left' | 'right') => (
+    <WorkspacePanelGroup
+      mode="flow"
+      side={side}
+      panels={workspace.layout[side === 'left' ? 'leftPanels' : 'rightPanels']}
+      active={workspace.layout[side === 'left' ? 'leftTab' : 'rightTab']}
+      onSelect={workspace.selectPanel}
+      renderPanel={(id) =>
+        project ? (
+          <FlowInspector
+            tab={id}
+            batchDraft={batchDraft}
+            onBatchDraftChange={setBatchDraft}
+            project={project}
+            page={page ?? null}
+            selectedPages={selectedPages}
+            hasEdge={!!edge}
+            selectedEdgeId={edgeId}
+            approvedRoots={state.approvedRoots}
+            onCommand={command}
+            onEditPage={edit}
+            onDeletePage={() => setDeleting(true)}
+            onSelectAll={() =>
+              dispatch({ type: 'select-pages', pageIds: project.pages.map((item) => item.id) })
+            }
+            onClearSelection={() => dispatch({ type: 'clear-selection' })}
+            onApprove={() => void invoke('approve')}
+          />
+        ) : null
+      }
+    />
+  );
 
   const leaveDialog = leave ? (
     <LeaveDialog
@@ -306,7 +391,8 @@ export function App() {
             onArrange={flowView.requestArrange}
           />
           {mode === 'flow' ? (
-            <WorkspaceFrame mode="flow" {...flowLayout}>
+            <WorkspaceFrame mode="flow" {...workspace} controls={workspaceControls}>
+              {flowGroup('left')}
               <FlowWorkspace
                 project={project}
                 selectedPageId={pageId}
@@ -330,24 +416,7 @@ export function App() {
                 }
                 onAddPage={addPage}
               />
-              <FlowInspector
-                tab={flowLayout.layout.rightTab}
-                onTab={(rightTab) => flowLayout.patch({ rightTab })}
-                project={project}
-                page={page ?? null}
-                selectedPages={selectedPages}
-                hasEdge={!!edge}
-                selectedEdgeId={edgeId}
-                approvedRoots={state.approvedRoots}
-                onCommand={command}
-                onEditPage={edit}
-                onDeletePage={() => setDeleting(true)}
-                onSelectAll={() =>
-                  dispatch({ type: 'select-pages', pageIds: project.pages.map((item) => item.id) })
-                }
-                onClearSelection={() => dispatch({ type: 'clear-selection' })}
-                onApprove={() => void invoke('approve')}
-              />
+              {flowGroup('right')}
             </WorkspaceFrame>
           ) : (
             page && (
@@ -356,7 +425,8 @@ export function App() {
                 page={page}
                 layer={layer}
                 selectedLayerId={layerId}
-                workspace={pageLayout}
+                workspace={workspace}
+                controls={workspaceControls}
                 missing={state.missing}
                 onSelectLayer={(id) => dispatch({ type: 'select-layer', layerId: id })}
                 onAddLayer={addLayer}

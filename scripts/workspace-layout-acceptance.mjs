@@ -10,7 +10,7 @@ await mkdir(profile, { recursive: true });
 await cp('examples/林间来信', project, { recursive: true });
 const env = { ...process.env, STUDIO_USER_DATA: profile, TEMP: run, TMP: run };
 delete env.ELECTRON_RUN_AS_NODE;
-const key = 'ubfoldia.workspace-layout.v1';
+const key = 'ubfoldia.workspace-layout.v2';
 let app;
 let page;
 const errors = [];
@@ -30,7 +30,8 @@ async function launch() {
   assert.ok(page);
   page.setDefaultTimeout(15000);
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.locator('[data-workspace=flow]').waitFor();
+  await page.locator('.workspace-shell').waitFor();
+  await mode('◇ 流程编排');
 }
 async function state() {
   return page.evaluate(async () => {
@@ -62,29 +63,32 @@ async function mode(name) {
 try {
   await launch();
   const baseline = await state();
-  const divider = page.getByRole('separator', { name: '调整属性栏宽度' });
+  const divider = page.getByRole('separator', { name: '调整右侧栏宽度' });
   await divider.focus();
   await divider.press('ArrowLeft');
   assert.equal((await saved()).flow.rightWidth, 336);
   await page.getByRole('tab', { name: 'Agent', exact: true }).click();
   await page.getByRole('button', { name: '授权素材文件夹', exact: true }).waitFor();
-  await page.getByRole('button', { name: '收起属性栏' }).click();
+  await page.getByRole('button', { name: '收起右侧栏' }).click();
   assert.equal(await divider.count(), 0);
-  await page.getByRole('button', { name: '展开属性栏' }).click();
+  await page.getByRole('button', { name: '展开右侧栏' }).click();
   await mode('▣ 页面编辑');
   await page.getByRole('tab', { name: '音频', exact: true }).click();
   await page.getByRole('combobox', { name: '背景音频', exact: true }).waitFor();
-  const left = page.getByRole('separator', { name: '调整素材栏宽度' });
+  const left = page.getByRole('separator', { name: '调整左侧栏宽度' });
   const box = await left.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + 60);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 + 60, box.y + 60, { steps: 8 });
   await page.mouse.up();
   assert.equal((await saved()).page.leftWidth, 300);
-  await page.getByRole('button', { name: '收起素材栏' }).click();
+  await page.getByRole('button', { name: '收起左侧栏' }).click();
   assert.equal(await left.count(), 0);
-  await page.getByRole('button', { name: '展开素材栏' }).click();
-  await page.locator('.library').getByRole('button', { name: '素材', exact: true }).click();
+  await page.getByRole('button', { name: '展开左侧栏' }).click();
+  await page
+    .getByRole('tablist', { name: '左侧面板' })
+    .getByRole('tab', { name: '素材', exact: true })
+    .click();
   await shot('page-audio');
   await mode('◇ 流程编排');
   assert.equal(
@@ -129,8 +133,8 @@ try {
     rememberedWidth,
     'a round-trip drag at narrow width preserves the remembered width',
   );
-  await page.getByRole('button', { name: '收起素材栏' }).click();
-  await page.getByRole('button', { name: '收起属性栏' }).click();
+  await page.getByRole('button', { name: '收起左侧栏' }).click();
+  await page.getByRole('button', { name: '收起右侧栏' }).click();
   await app.close();
   await launch();
   assert.equal(
@@ -138,8 +142,8 @@ try {
     'true',
   );
   await mode('▣ 页面编辑');
-  await page.getByRole('button', { name: '展开素材栏' }).click();
-  await page.getByRole('button', { name: '展开属性栏' }).click();
+  await page.getByRole('button', { name: '展开左侧栏' }).click();
+  await page.getByRole('button', { name: '展开右侧栏' }).click();
   assert.equal(
     await page.getByRole('tab', { name: '音频', exact: true }).getAttribute('aria-selected'),
     'true',
@@ -149,13 +153,14 @@ try {
   assert.equal((await saved()).page.leftWidth, 240);
   assert.equal((await saved()).page.rightTab, 'page');
   assert.equal((await saved()).flow.rightTab, 'agent');
-  await page.getByRole('button', { name: '收起素材栏' }).click();
+  await page.getByRole('button', { name: '收起左侧栏' }).click();
   await page.getByRole('button', { name: /添加图片/ }).click();
-  await page.getByRole('button', { name: '收起素材栏' }).waitFor();
+  await page.getByRole('button', { name: '收起左侧栏' }).waitFor();
   assert.equal((await saved()).page.leftTab, 'assets');
   await page.evaluate((key) => localStorage.setItem(key, '{corrupt'), key);
   await page.reload();
-  await page.locator('[data-workspace=flow]').waitFor();
+  await page.locator('.workspace-shell').waitFor();
+  await mode('◇ 流程编排');
   assert.equal(
     await page.getByRole('tab', { name: '页面与出口', exact: true }).getAttribute('aria-selected'),
     'true',

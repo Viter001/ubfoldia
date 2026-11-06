@@ -3,21 +3,40 @@ import { useState } from 'react';
 import type { Command, Page, Project } from '../core/project';
 import { Field } from './RibbonControls';
 
+export type BatchPageDraft = {
+  background: string;
+  transition: 'none' | 'fade';
+  duration: number;
+};
+
 function BatchPageEditor({
   pages,
+  draft,
+  onDraftChange,
   onCommand,
   onSelectAll,
   onClearSelection,
 }: {
   pages: Page[];
+  draft?: BatchPageDraft;
+  onDraftChange?: (draft: BatchPageDraft) => void;
   onCommand: (command: Command) => void;
   onSelectAll: () => void;
   onClearSelection: () => void;
 }) {
   const first = pages[0];
-  const [background, setBackground] = useState(first?.background ?? '#faf8f2');
-  const [transition, setTransition] = useState<'none' | 'fade'>(first?.transition.type ?? 'none');
-  const [duration, setDuration] = useState(first?.transition.duration ?? 0.5);
+  const [localDraft, setLocalDraft] = useState<BatchPageDraft>(() => ({
+    background: first?.background ?? '#faf8f2',
+    transition: first?.transition.type ?? 'none',
+    duration: first?.transition.duration ?? 0.5,
+  }));
+  const current = draft ?? localDraft;
+  const { background, transition, duration } = current;
+  const update = (patch: Partial<BatchPageDraft>) => {
+    const next = { ...current, ...patch };
+    setLocalDraft(next);
+    onDraftChange?.(next);
+  };
   const pageIds = pages.map((page) => page.id);
   const count = pages.length;
 
@@ -44,7 +63,7 @@ function BatchPageEditor({
           aria-label="批量背景颜色"
           type="color"
           value={background}
-          onChange={(event) => setBackground(event.target.value)}
+          onChange={(event) => update({ background: event.target.value })}
         />
       </label>
       <button
@@ -62,7 +81,7 @@ function BatchPageEditor({
         <select
           aria-label="批量转场效果"
           value={transition}
-          onChange={(event) => setTransition(event.target.value as 'none' | 'fade')}
+          onChange={(event) => update({ transition: event.target.value as 'none' | 'fade' })}
         >
           <option value="none">无</option>
           <option value="fade">交叉淡化</option>
@@ -76,7 +95,7 @@ function BatchPageEditor({
         step={0.1}
         disabled={transition !== 'fade'}
         value={duration}
-        onChange={setDuration}
+        onChange={(duration) => update({ duration })}
       />
       <button
         type="button"
@@ -97,7 +116,9 @@ function BatchPageEditor({
 
 /** Page/exit properties shown beside the flow canvas, plus the agent panel. */
 export function FlowInspector({
-  tab = 'page',
+  tab,
+  batchDraft,
+  onBatchDraftChange,
   onTab,
   project,
   page,
@@ -113,6 +134,8 @@ export function FlowInspector({
   onApprove,
 }: {
   tab?: string;
+  batchDraft?: BatchPageDraft;
+  onBatchDraftChange?: (draft: BatchPageDraft) => void;
   onTab?: (tab: string) => void;
   project: Project;
   page: Page | null;
@@ -136,15 +159,17 @@ export function FlowInspector({
             ['page', '页面与出口'],
             ['agent', 'Agent'],
           ]}
-          value={tab}
+          value={tab ?? 'page'}
           onChange={onTab}
         />
       )}
-      <div hidden={!!onTab && tab !== 'page'}>
+      <div hidden={tab !== undefined && tab !== 'page'}>
         {batch ? (
           <BatchPageEditor
             key={selectedPages.map((item) => item.id).join(',')}
             pages={selectedPages}
+            draft={batchDraft}
+            onDraftChange={onBatchDraftChange}
             onCommand={onCommand}
             onSelectAll={onSelectAll}
             onClearSelection={onClearSelection}
@@ -260,7 +285,7 @@ export function FlowInspector({
           </>
         )}
       </div>
-      <div className="agent-panel" hidden={!!onTab && tab !== 'agent'}>
+      <div className="agent-panel" hidden={tab !== undefined && tab !== 'agent'}>
         <span className="eyebrow">外部 AI 协作</span>
         <p>允许 Agent 从指定文件夹导入素材。工程修改会同步到这里。</p>
         <button onClick={onApprove}>授权素材文件夹</button>

@@ -173,7 +173,12 @@ test('page workspace and inspector keep their stable classes and controls', () =
       page,
       layer,
       selectedLayerId: layerId,
-      workspace: { layout: defaults('page'), patch: noop, reset: noop },
+      workspace: {
+        layout: { ...defaults('page'), rightTab: 'layer' },
+        patch: noop,
+        reset: noop,
+        selectPanel: noop,
+      },
       missing: [],
       onSelectLayer: noop,
       onAddLayer: noop,

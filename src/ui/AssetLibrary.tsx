@@ -5,6 +5,7 @@ import type { LibraryTab } from './interaction';
 
 /** Left library: layers and imported assets for the current page. */
 export function AssetLibrary({
+  showTabs = true,
   project,
   page,
   selectedLayerId,
@@ -19,6 +20,7 @@ export function AssetLibrary({
   onStop,
   onCommand,
 }: {
+  showTabs?: boolean;
   project: Project;
   page: Page;
   selectedLayerId: string;
@@ -35,14 +37,16 @@ export function AssetLibrary({
 }) {
   return (
     <aside className="library">
-      <div className="tabs">
-        <button className={tab === 'layers' ? 'active' : ''} onClick={() => onTab('layers')}>
-          图层
-        </button>
-        <button className={tab === 'assets' ? 'active' : ''} onClick={() => onTab('assets')}>
-          素材
-        </button>
-      </div>
+      {showTabs && (
+        <div className="tabs">
+          <button className={tab === 'layers' ? 'active' : ''} onClick={() => onTab('layers')}>
+            图层
+          </button>
+          <button className={tab === 'assets' ? 'active' : ''} onClick={() => onTab('assets')}>
+            素材
+          </button>
+        </div>
+      )}
       {tab === 'layers' ? (
         <>
           <p className="help padded">上方图层显示在前。隐藏后仍可从列表恢复。</p>

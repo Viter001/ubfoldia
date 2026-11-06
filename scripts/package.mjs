@@ -23,12 +23,17 @@ const paths = await packager({
   electronZipDir: undefined,
   ignore: (path) =>
     /^\/node_modules\/\.cache(?:\/|$)/.test(path) ||
+    // The flow-only reference example does not distribute local source media.
+    /^\/examples\/林基路在新疆-流程复刻\/assets(?:\/|$)/.test(path) ||
     (Boolean(path) &&
       !/^\/(dist(?:-electron)?|examples|node_modules)(?:\/|$)/.test(path) &&
       !/^\/(package\.json|README\.md)$/.test(path)),
 });
 for (const path of paths) {
-  await cp(join(root, 'examples'), join(path, '示例工程'), { recursive: true });
+  await cp(join(root, 'examples'), join(path, '示例工程'), {
+    recursive: true,
+    filter: (source) => resolve(source) !== join(root, 'examples/林基路在新疆-流程复刻/assets'),
+  });
   await cp(join(root, 'README.md'), join(path, '使用说明.md'));
   await cp(join(root, 'docs/agent-tools.md'), join(path, 'Agent接入说明.md'));
   await writeFile(

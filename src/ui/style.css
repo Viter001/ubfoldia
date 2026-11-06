@@ -2480,3 +2480,121 @@ button:disabled {
 .workspace-panel .inspector {
   padding: 12px;
 }
+
+/* Workspace presets and registered panel groups. */
+.workspace-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.workspace-preset-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  flex: none;
+}
+.workspace-preset-label select {
+  width: auto;
+  max-width: 160px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.workspace-adjusted,
+.workspace-save-message {
+  color: var(--muted);
+  font-size: 10px;
+}
+.workspace-popover {
+  position: relative;
+}
+.workspace-popover summary {
+  cursor: pointer;
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+  list-style: none;
+}
+.workspace-popover summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.workspace-popover[open] > summary {
+  color: var(--accent);
+}
+.workspace-popover-body {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 50;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  padding: 12px;
+  width: 260px;
+  max-width: calc(100vw - 32px);
+  max-height: 55vh;
+  overflow: auto;
+  box-shadow: 0 8px 28px #0008;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.workspace-popover-body label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.workspace-popover-body input {
+  width: 100%;
+  min-width: 0;
+}
+.panel-placement-menu label {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+}
+.panel-placement-menu select {
+  width: 90px;
+}
+.workspace-panel-group {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.workspace-panel-group > .workspace-tabs {
+  margin: 0;
+  padding: 8px;
+  flex: none;
+}
+.workspace-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.workspace-panel-body > .inspector,
+.workspace-panel-body > .library {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: 100%;
+  box-sizing: border-box;
+  border: 0;
+}
+.workspace-panel-body:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -2px;
+}
+@media (max-width: 800px) {
+  .workspace-save-message {
+    display: none;
+  }
+  .workspace-popover-body {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    top: auto;
+    width: auto;
+  }
+}
