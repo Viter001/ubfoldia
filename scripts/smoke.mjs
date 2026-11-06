@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 await mkdir('.agent/runs/mvp/evidence', { recursive: true });
-const userData = resolve('.agent/runs/mvp/electron-profile');
+const userData = resolve('.agent/runs/mvp/electron-profile-' + Date.now());
 await mkdir(userData, { recursive: true });
 const env = { ...process.env, STUDIO_USER_DATA: userData };
 delete env.ELECTRON_RUN_AS_NODE;
