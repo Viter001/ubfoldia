@@ -82,5 +82,6 @@ try {
     'PASS: selected folder → 32 real imports with progress → repeated clicks suppressed → entries available again.',
   );
 } finally {
-  await app.close();
+  // This instance owns a disposable copy; a dirty-project prompt would stall teardown.
+  await app.evaluate(({ app: isolatedApp }) => isolatedApp.exit(0)).catch(() => {});
 }

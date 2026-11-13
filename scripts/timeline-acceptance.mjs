@@ -144,5 +144,6 @@ try {
     'PASS: delayed layer, combined motion, timed audio, final pose and preview cleanup. ' + run,
   );
 } finally {
-  await app.close();
+  // This instance owns a disposable copy; a dirty-project prompt would stall teardown.
+  await app.evaluate(({ app: isolatedApp }) => isolatedApp.exit(0)).catch(() => {});
 }
