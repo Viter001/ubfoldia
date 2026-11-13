@@ -5,6 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CommandService, createProject } from '../src/core/project.ts';
 import { CommandRibbon } from '../src/ui/CommandRibbon.tsx';
+import { ImportProgress } from '../src/ui/ImportProgress.tsx';
 import { PageWorkspace } from '../src/ui/PageWorkspace.tsx';
 import { FlowInspector } from '../src/ui/FlowInspector.tsx';
 import { WorkspaceControls } from '../src/ui/WorkspaceControls.tsx';
@@ -25,6 +26,7 @@ function ribbon(
   page = null,
   mode: 'flow' | 'page' = 'flow',
   defaultCollapsed = false,
+  overrides: Partial<Parameters<typeof CommandRibbon>[0]> = {},
 ) {
   return renderToStaticMarkup(
     React.createElement(CommandRibbon, {
@@ -53,6 +55,7 @@ function ribbon(
       onFit: noop,
       onArrange: noop,
       defaultCollapsed,
+      ...overrides,
     }),
   );
 }
@@ -304,4 +307,74 @@ test('flow inspector exposes batch controls for a multi-page selection', () => {
   assert.match(html, /批量转场效果/);
   assert.match(html, /应用转场到 2 页/);
   assert.match(html, /清空选择/);
+});
+test('both import entries share one disabled state while an import is running', () => {
+  const busy = ribbon('开始', sample().project, null, 'flow', false, { importBusy: true });
+  const disabled = 'title="导入进行中，请等待本次导入完成"';
+  assert.match(
+    busy,
+    new RegExp('<button type="button" disabled="" ' + disabled + '>导入素材</button>'),
+  );
+  assert.match(
+    busy,
+    new RegExp('<button type="button" disabled="" ' + disabled + '>导入文件夹</button>'),
+  );
+  const idle = ribbon('开始');
+  assert.doesNotMatch(idle, /title="导入进行中，请等待本次导入完成">导入素材/);
+});
+
+test('import progress stays visible for picking, scanning and per-file progress', () => {
+  const idle = renderToStaticMarkup(
+    React.createElement(ImportProgress, {
+      view: {
+        busy: false,
+        source: null,
+        phase: 'picking',
+        completed: 0,
+        total: 0,
+        scanned: 0,
+        skipped: 0,
+        current: '',
+      },
+    }),
+  );
+  assert.equal(idle, '');
+
+  const scanning = renderToStaticMarkup(
+    React.createElement(ImportProgress, {
+      view: {
+        busy: true,
+        source: 'folder',
+        phase: 'scanning',
+        completed: 0,
+        total: 0,
+        scanned: 3,
+        skipped: 2,
+        current: '',
+      },
+    }),
+  );
+  assert.match(scanning, /class="import-progress"/);
+  assert.match(scanning, /role="status"/);
+  assert.match(scanning, /role="progressbar"/);
+  assert.match(scanning, /正在扫描文件夹… 已发现 3 个素材，跳过 2 项/);
+  assert.match(scanning, /class="import-progress-track indeterminate"/);
+
+  const importing = renderToStaticMarkup(
+    React.createElement(ImportProgress, {
+      view: {
+        busy: true,
+        source: 'folder',
+        phase: 'importing',
+        completed: 2,
+        total: 4,
+        scanned: 4,
+        skipped: 0,
+        current: 'nested/cover.png',
+      },
+    }),
+  );
+  assert.match(importing, /aria-valuenow="50"/);
+  assert.match(importing, /正在导入 2\/4 个素材/);
+  assert.match(importing, /nested\/cover.png/);
 });

@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { Project, Page, Layer } from '../core/project';
+import {
+  layerCropFrame,
+  layerPlaybackEnd,
+  layerVisibleAt,
+  pagePlaybackDuration,
+  sampleMotion,
+  SoundSchedule,
+} from '../core/timeline';
 import { assetURL } from './api';
 export function Scene({
   project,
@@ -10,6 +18,7 @@ export function Scene({
   editing = false,
   onMove,
   missing,
+  elapsed,
 }: {
   project: Project;
   page: Page;
@@ -19,6 +28,8 @@ export function Scene({
   editing?: boolean;
   onMove?: (id: string, patch: Partial<Layer>) => void;
   missing?: string[];
+  /** Page-local playback seconds. Omit in the editor to keep the static pose. */
+  elapsed?: number;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
@@ -76,6 +87,7 @@ export function Scene({
     target.addEventListener('pointerup', finish);
     target.addEventListener('pointercancel', cancel);
   }
+  const playback = elapsed !== undefined;
   return (
     <div className="scene-fit" ref={container}>
       <div
@@ -87,65 +99,109 @@ export function Scene({
           style={{
             width: project.width,
             height: project.height,
-            transform: `scale(${scale})`,
+            transform: 'scale(' + scale + ')',
             background: page.background,
           }}
           onPointerDown={() => onSelect?.('')}
         >
-          {page.layers
-            .filter((l) => l.visible)
-            .map((original) => {
-              const l = drag?.id === original.id ? { ...original, ...drag } : original;
-              return (
-                <div
-                  key={l.id}
-                  data-layer={l.id}
-                  className={`layer ${editing ? 'editable' : ''} ${selected === l.id ? 'selected' : ''}`}
-                  onPointerDown={(e) => pointer(e, l)}
-                  style={{
-                    left: l.x,
-                    top: l.y,
-                    width: l.width,
-                    height: l.height,
-                    fontSize: l.fontSize,
-                    color: l.color,
-                    textAlign: l.align,
-                    animation:
-                      animate && l.effect.type === 'fade'
-                        ? `layer-in ${l.effect.duration}s ease both`
-                        : undefined,
-                  }}
-                >
-                  {l.type === 'image' ? (
-                    lost(l.assetId) ? (
-                      <div className="scene-missing" title="图片文件缺失，请在图层列表中选择替换">
-                        <span>图片缺失</span>
-                        <small>请替换素材</small>
-                      </div>
-                    ) : (
+          {page.layers.map((original) => {
+            const visible = playback ? layerVisibleAt(original, elapsed) : original.visible;
+            if (!visible) return null;
+            const l = drag?.id === original.id ? { ...original, ...drag } : original;
+            const motion = playback
+              ? sampleMotion(original.motion, elapsed - original.appearAt)
+              : null;
+            const transform =
+              motion && (motion.angle !== 0 || motion.x !== 0 || motion.y !== 0)
+                ? 'translate(' +
+                  motion.x +
+                  'px, ' +
+                  motion.y +
+                  'px) rotate(' +
+                  motion.angle +
+                  'deg)'
+                : undefined;
+            const cropFrame = l.type === 'image' ? layerCropFrame(l) : null;
+            return (
+              <div
+                key={l.id}
+                data-layer={l.id}
+                className={
+                  'layer ' +
+                  (editing ? 'editable' : '') +
+                  ' ' +
+                  (selected === l.id ? 'selected' : '')
+                }
+                onPointerDown={(e) => pointer(e, l)}
+                style={{
+                  left: l.x,
+                  top: l.y,
+                  width: l.width,
+                  height: l.height,
+                  fontSize: l.fontSize,
+                  color: l.color,
+                  textAlign: l.align,
+                  transformOrigin: l.pivot.x * 100 + '% ' + l.pivot.y * 100 + '%',
+                  transform,
+                  animation:
+                    animate && l.effect.type === 'fade'
+                      ? 'layer-in ' + l.effect.duration + 's ease both'
+                      : undefined,
+                }}
+              >
+                {l.type === 'image' ? (
+                  lost(l.assetId) ? (
+                    <div className="scene-missing" title="图片文件缺失，请在图层列表中选择替换">
+                      <span>图片缺失</span>
+                      <small>请替换素材</small>
+                    </div>
+                  ) : cropFrame ? (
+                    <div
+                      data-crop="true"
+                      style={{ position: 'absolute', inset: 0, overflow: 'hidden' }}
+                    >
                       <img
                         src={assetURL(project, l.assetId!)}
                         draggable={false}
                         alt={l.name}
+                        style={{
+                          position: 'absolute',
+                          width: cropFrame.width,
+                          height: cropFrame.height,
+                          left: cropFrame.left,
+                          top: cropFrame.top,
+                          maxWidth: 'none',
+                        }}
                         onError={() => {
                           const id = l.assetId;
                           if (id) setFailed((f) => (f.includes(id) ? f : [...f, id]));
                         }}
                       />
-                    )
+                    </div>
                   ) : (
-                    <div className="text-content">{l.text}</div>
-                  )}
-                  {editing && selected === l.id && (
-                    <button
-                      className="resize-handle"
-                      aria-label="调整图层大小"
-                      onPointerDown={(e) => pointer(e, l, true)}
+                    <img
+                      src={assetURL(project, l.assetId!)}
+                      draggable={false}
+                      alt={l.name}
+                      onError={() => {
+                        const id = l.assetId;
+                        if (id) setFailed((f) => (f.includes(id) ? f : [...f, id]));
+                      }}
                     />
-                  )}
-                </div>
-              );
-            })}
+                  )
+                ) : (
+                  <div className="text-content">{l.text}</div>
+                )}
+                {editing && selected === l.id && (
+                  <button
+                    className="resize-handle"
+                    aria-label="调整图层大小"
+                    onPointerDown={(e) => pointer(e, l, true)}
+                  />
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>
@@ -167,12 +223,17 @@ export function Player({
   const [pageId, setPageId] = useState(startId),
     [entry, setEntry] = useState(0),
     [nextId, setNextId] = useState<string | null>(null),
+    [elapsed, setElapsed] = useState(0),
+    [finished, setFinished] = useState(false),
     [error, setError] = useState('');
   const busy = useRef(false),
-    timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    transitionTimer = useRef<ReturnType<typeof setTimeout> | null>(null),
+    clock = useRef<number | null>(null),
+    schedule = useRef<SoundSchedule | null>(null);
   const audio = useRef<HTMLAudioElement[]>([]);
   const page = snapshot.pages.find((p) => p.id === pageId)!;
-  function stop() {
+
+  function clearAudio() {
     audio.current.forEach((a) => {
       a.pause();
       a.currentTime = 0;
@@ -180,15 +241,26 @@ export function Player({
     });
     audio.current = [];
   }
+  /** Stops current sound and cancels delayed starts; used on navigation and unmount. */
+  function stop() {
+    schedule.current?.dispose();
+    schedule.current = null;
+    clearAudio();
+  }
+
   useEffect(() => {
     if (nextId) return;
     let cancelled = false;
     setError('');
+    const bag = new SoundSchedule();
+    schedule.current = bag;
     for (const [track, loop] of [
       [page.music, true],
       [page.voice, false],
     ] as const) {
-      if (track) {
+      if (!track) continue;
+      const start = () => {
+        if (cancelled) return;
         const a = new Audio(assetURL(snapshot, track.assetId));
         a.loop = loop;
         a.volume = track.volume;
@@ -196,16 +268,55 @@ export function Player({
         a.play().catch(() => {
           if (!cancelled) setError('部分音频无法播放，请检查素材。');
         });
-      }
+      };
+      if (track.startAt > 0) bag.after(track.startAt, start);
+      else start();
     }
     return () => {
       cancelled = true;
-      stop();
+      if (schedule.current === bag) schedule.current = null;
+      bag.dispose();
+      clearAudio();
     };
-  }, [pageId, entry, nextId]);
+  }, [pageId, entry, nextId, snapshot]);
+
+  // Drive only the scene window; delayed audio is handled by SoundSchedule.
+  useEffect(() => {
+    if (nextId) return;
+    if (clock.current !== null) cancelAnimationFrame(clock.current);
+    clock.current = null;
+    setElapsed(0);
+    const sceneEnd = page.layers.reduce((end, layer) => Math.max(end, layerPlaybackEnd(layer)), 0);
+    if (sceneEnd <= 0) return;
+    let frame = 0;
+    const started = performance.now();
+    const tick = (now: number) => {
+      const seconds = Math.max(0, (now - started) / 1000);
+      setElapsed(seconds);
+      if (seconds < sceneEnd + 0.02) {
+        frame = requestAnimationFrame(tick);
+        clock.current = frame;
+      } else clock.current = null;
+    };
+    frame = requestAnimationFrame(tick);
+    clock.current = frame;
+    return () => cancelAnimationFrame(frame);
+  }, [pageId, entry, nextId, page]);
+
+  // The page stays on screen when playback finishes; only the status changes.
+  useEffect(() => {
+    if (nextId) return;
+    setFinished(false);
+    const total = pagePlaybackDuration(snapshot, page);
+    if (total <= 0) return;
+    const timer = setTimeout(() => setFinished(true), total * 1000);
+    return () => clearTimeout(timer);
+  }, [pageId, entry, nextId, snapshot, page]);
+
   useEffect(
     () => () => {
-      if (timer.current) clearTimeout(timer.current);
+      if (transitionTimer.current) clearTimeout(transitionTimer.current);
+      if (clock.current !== null) cancelAnimationFrame(clock.current);
       stop();
     },
     [],
@@ -217,6 +328,9 @@ export function Player({
     busy.current = true;
     stop();
     const finish = () => {
+      transitionTimer.current = null;
+      setElapsed(0);
+      setFinished(false);
       setPageId(id);
       setEntry((x) => x + 1);
       setNextId(null);
@@ -224,7 +338,7 @@ export function Player({
     };
     if (target.transition.type === 'fade') {
       setNextId(id);
-      timer.current = setTimeout(finish, target.transition.duration * 1000);
+      transitionTimer.current = setTimeout(finish, target.transition.duration * 1000);
     } else finish();
   }
   const next = snapshot.pages.find((p) => p.id === nextId);
@@ -243,19 +357,27 @@ export function Player({
       )}
       <div className="player-stage">
         <div className="player-scene" key={pageId + ':' + entry}>
-          <Scene project={snapshot} page={page} animate={!next} missing={missing} />
+          <Scene
+            project={snapshot}
+            page={page}
+            animate={!next}
+            elapsed={elapsed}
+            missing={missing}
+          />
         </div>
         {next && (
           <div
             className="player-scene incoming"
-            style={{ animationDuration: `${next.transition.duration}s` }}
+            style={{ animationDuration: next.transition.duration + 's' }}
           >
-            <Scene project={snapshot} page={next} missing={missing} />
+            <Scene project={snapshot} page={next} elapsed={0} missing={missing} />
           </div>
         )}
       </div>
       <footer>
-        <span className="muted">{error || '选择一个方向，让故事继续'}</span>
+        <span className="muted">
+          {error || (finished ? '本页播放完毕 · 停留在此页' : '选择一个方向，让故事继续')}
+        </span>
         <div className="choices">
           {page.exits.length ? (
             page.exits.map((e) => (

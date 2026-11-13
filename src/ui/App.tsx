@@ -2,13 +2,22 @@ import { WorkspaceControls } from './WorkspaceControls';
 import { WorkspacePanelGroup } from './WorkspacePanelGroup';
 import { WorkspaceFrame } from './WorkspaceFrame';
 import { useWorkspaceLayout } from './useWorkspaceLayout';
-import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { Command, Project } from '../core/project';
 import { Player } from './Scene';
 import { LeaveDialog } from './LeaveDialog';
 import { RecentProjects } from './RecentProjects';
 import { WindowTitleBar } from './WindowTitleBar';
 import { CommandRibbon } from './CommandRibbon';
+import { ImportProgress } from './ImportProgress';
+import { ImportController, importProgressLabel, importProgressPercent } from './import-flow';
 import { FlowWorkspace, type FlowInstance } from './FlowWorkspace';
 import { FlowInspector, type BatchPageDraft } from './FlowInspector';
 import { PageWorkspace } from './PageWorkspace';
@@ -26,6 +35,14 @@ import { applyTheme, loadTheme, themeById, type ThemeId } from './themes';
 export function App() {
   const { state, setState, error, message, setError, setMessage, clearBanner, invoke } =
     useStudioSession();
+  // One controller spans both import entries and both workspaces, so the lock
+  // and the visible progress cannot drift apart.
+  const [importController] = useState(() => new ImportController());
+  const importView = useSyncExternalStore(
+    importController.subscribe,
+    importController.getSnapshot,
+    importController.getSnapshot,
+  );
   const [interaction, dispatch] = useReducer(interactionReducer, initialInteraction);
   const [theme, setTheme] = useState<ThemeId>(() => loadTheme());
   const { mode, pageId, selectedPageIds, layerId, edgeId, commandGroup, viewportEpoch } =
@@ -56,6 +73,11 @@ export function App() {
   const flowView = useFlowView(project, viewportEpoch, mode === 'flow' && !preview);
   const audition = useAudition(project, setError);
   const { leave, answer } = useLeaveDialog(setError);
+
+  useEffect(
+    () => window.studio.onImportProgress((progress) => importController.progress(progress)),
+    [importController],
+  );
 
   useEffect(() => {
     applyTheme(theme);
@@ -186,24 +208,37 @@ export function App() {
     dispatch({ type: 'mode', mode: 'page' });
   }
   async function importAssets() {
-    const result = await invoke('import');
-    if (result?.results) {
-      const failures = result.results.filter((item) => !item.ok);
-      setMessage(
-        `导入成功 ${result.results.length - failures.length} 个${failures.length ? '；失败 ' + failures.map((item) => item.path + '：' + item.error).join('；') : ''}`,
-      );
-      revealAssets();
+    // Take the lock before opening the picker: a second click must not queue
+    // another native dialog while the first import is still running.
+    if (!importController.begin('files')) return;
+    try {
+      const result = await invoke('import');
+      if (result?.results) {
+        const failures = result.results.filter((item) => !item.ok);
+        setMessage(
+          `导入成功 ${result.results.length - failures.length} 个${failures.length ? '；失败 ' + failures.map((item) => item.path + '：' + item.error).join('；') : ''}`,
+        );
+        revealAssets();
+      }
+    } finally {
+      // Cancel, failure and success all release the shared lock.
+      importController.settle();
     }
   }
   async function importAssetFolder() {
-    const result = await invoke('import-folder');
-    if (!result) return;
-    const failures = result.results.filter((item) => !item.ok);
-    const succeeded = result.results.length - failures.length;
-    setMessage(
-      `文件夹导入成功 ${succeeded} 个${failures.length ? '；失败 ' + failures.map((item) => (item.relativePath || item.path) + '：' + item.error).join('；') : ''}${result.skipped ? `；跳过 ${result.skipped} 个不支持或隐藏项` : ''}`,
-    );
-    revealAssets();
+    if (!importController.begin('folder')) return;
+    try {
+      const result = await invoke('import-folder');
+      if (!result) return;
+      const failures = result.results.filter((item) => !item.ok);
+      const succeeded = result.results.length - failures.length;
+      setMessage(
+        `文件夹导入成功 ${succeeded} 个${failures.length ? '；失败 ' + failures.map((item) => (item.relativePath || item.path) + '：' + item.error).join('；') : ''}${result.skipped ? `；跳过 ${result.skipped} 个不支持或隐藏项` : ''}`,
+      );
+      revealAssets();
+    } finally {
+      importController.settle();
+    }
   }
   async function start(id: string | null) {
     if (!project || !id) return;
@@ -387,6 +422,7 @@ export function App() {
             onAddImage={addImage}
             onImport={importAssets}
             onImportFolder={importAssetFolder}
+            importBusy={importView.busy}
             onPreview={start}
             onShowFlow={showFlow}
             onShowPage={() => {
@@ -395,6 +431,7 @@ export function App() {
             onFit={flowView.requestFit}
             onArrange={flowView.requestArrange}
           />
+          <ImportProgress view={importView} />
           {mode === 'flow' ? (
             <WorkspaceFrame mode="flow" {...workspace}>
               {flowGroup('left')}
@@ -436,6 +473,9 @@ export function App() {
                 onAddLayer={addLayer}
                 onImport={importAssets}
                 onImportFolder={importAssetFolder}
+                importBusy={importView.busy}
+                importHint={importProgressLabel(importView)}
+                importPercent={importProgressPercent(importView)}
                 onPlay={audition.play}
                 onStop={audition.stop}
                 onCommand={command}

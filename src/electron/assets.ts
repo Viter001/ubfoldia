@@ -1,7 +1,12 @@
 import { copyFile, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Asset } from '../core/project';
-import type { ImportFolderResultValue, ImportResult } from '../shared/studio';
+import type {
+  ImportFolderResultValue,
+  ImportProgress,
+  ImportResult,
+  ImportSource,
+} from '../shared/studio';
 import type { ProjectSession } from './session';
 
 export type MediaDecoder = {
@@ -18,6 +23,20 @@ const MEDIA_TYPES: Record<string, string> = {
   '.wav': 'audio/wav',
   '.m4a': 'audio/mp4',
 };
+
+export type ImportProgressReporter = (progress: ImportProgress) => void;
+
+function reportProgress(
+  reporter: ImportProgressReporter | undefined,
+  progress: ImportProgress,
+): void {
+  if (!reporter) return;
+  try {
+    reporter(progress);
+  } catch {
+    // Progress is advisory; a renderer callback must never abort the import.
+  }
+}
 
 /**
  * Copies user-selected media into the project, validates signatures through the
@@ -83,9 +102,23 @@ export class AssetService {
 
   private async importPaths(
     files: Array<{ path: string; relativePath?: string }>,
+    options: {
+      source: ImportSource;
+      skipped?: number;
+      onProgress?: ImportProgressReporter;
+    },
   ): Promise<ImportResult[]> {
+    const { source, skipped, onProgress } = options;
     const results: ImportResult[] = [];
-    for (const file of files) {
+    const total = files.length;
+    reportProgress(onProgress, {
+      source,
+      phase: 'importing',
+      completed: 0,
+      total,
+      ...(skipped === undefined ? {} : { skipped }),
+    });
+    for (const [index, file] of files.entries()) {
       try {
         const asset = await this.importFile(file.path, file.relativePath);
         this.deps.session.active().execute({ type: 'asset.add', asset });
@@ -103,6 +136,14 @@ export class AssetService {
           error: String(error),
         });
       }
+      reportProgress(onProgress, {
+        source,
+        phase: 'importing',
+        completed: index + 1,
+        total,
+        ...(skipped === undefined ? {} : { skipped }),
+        current: file.relativePath ?? basename(file.path),
+      });
     }
     return results;
   }
@@ -114,16 +155,32 @@ export class AssetService {
    * batch. Assets always get a fresh generated path, so duplicate names never
    * overwrite each other.
    */
-  async importFolder(folder: string): Promise<ImportFolderResultValue> {
+  async importFolder(
+    folder: string,
+    onProgress?: ImportProgressReporter,
+  ): Promise<ImportFolderResultValue> {
     const root = await realpath(folder);
     const info = await stat(root);
     if (!info.isDirectory()) throw Error('请选择一个素材文件夹');
     const files: Array<{ path: string; relativePath: string }> = [];
     let skipped = 0;
+    let visited = 0;
+    const reportScan = () =>
+      reportProgress(onProgress, {
+        source: 'folder',
+        phase: 'scanning',
+        completed: 0,
+        total: 0,
+        scanned: files.length,
+        skipped,
+      });
+    reportScan();
     const walk = async (directory: string): Promise<void> => {
       const entries = await readdir(directory, { withFileTypes: true });
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
+        visited += 1;
+        if (visited % 20 === 0) reportScan();
         if (entry.isSymbolicLink()) {
           skipped++;
           continue;
@@ -145,14 +202,18 @@ export class AssetService {
       }
     };
     await walk(root);
+    reportScan();
     return {
       folder: root,
-      results: await this.importPaths(files),
+      results: await this.importPaths(files, { source: 'folder', skipped, onProgress }),
       skipped,
     };
   }
 
-  async importMany(paths: string[]): Promise<ImportResult[]> {
-    return this.importPaths(paths.map((path) => ({ path })));
+  async importMany(paths: string[], onProgress?: ImportProgressReporter): Promise<ImportResult[]> {
+    return this.importPaths(
+      paths.map((path) => ({ path })),
+      { source: 'files', onProgress },
+    );
   }
 }

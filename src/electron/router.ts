@@ -3,6 +3,7 @@ import { basename, join } from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { createProject, type Command, type Project } from '../core/project';
 import type {
+  ImportProgress,
   NewProjectInput,
   State,
   StudioAction,
@@ -37,6 +38,8 @@ export type StudioRouterDeps = {
   dialogs: StudioDialogs;
   /** Sends the state event to the renderer and returns the same snapshot. */
   publish: () => Promise<State>;
+  /** Relays import progress while the matching picker/import is still running. */
+  progress?: (event: ImportProgress) => void;
 };
 
 function requestedPath(payload: unknown): string {
@@ -150,7 +153,7 @@ export class StudioRouter {
         this.deps.session.active();
         const paths = await this.deps.dialogs.pickImportFiles();
         if (!paths) return null;
-        const results = await this.deps.assets.importMany(paths);
+        const results = await this.deps.assets.importMany(paths, this.deps.progress);
         await this.deps.publish();
         return { results };
       }
@@ -158,7 +161,7 @@ export class StudioRouter {
         this.deps.session.active();
         const folder = await this.deps.dialogs.pickImportDirectory();
         if (!folder) return null;
-        const result = await this.deps.assets.importFolder(folder);
+        const result = await this.deps.assets.importFolder(folder, this.deps.progress);
         await this.deps.publish();
         return result;
       }

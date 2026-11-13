@@ -38,6 +38,14 @@ async function studioContract() {
   });
   const importFromHook: ImportResultValue | null = await invoke('import');
   const importFolderFromHook: ImportFolderResultValue | null = await invoke('import-folder');
+  const stopImportProgress = bridge.onImportProgress((progress) => {
+    const source: 'files' | 'folder' = progress.source;
+    const phase: 'scanning' | 'importing' = progress.phase;
+    const completed: number = progress.completed;
+    void source;
+    void phase;
+    void completed;
+  });
 
   if (commandResult.ok) {
     const state: State = commandResult.value;
@@ -72,6 +80,7 @@ async function studioContract() {
   void commandFromHook;
   void importFromHook;
   void importFolderFromHook;
+  void stopImportProgress;
 }
 void studioContract;
 

@@ -326,7 +326,10 @@ export function PageInspector({
           {(['music', 'voice'] as const).map((kind) => (
             <div className="audio-track" key={kind}>
               <strong>{kind === 'music' ? '♫ 背景音频' : '♩ 人物配音'}</strong>
-              <small>{kind === 'music' ? '进入页面循环播放' : '进入页面播放一次'}</small>
+              <small>
+                {page[kind] ? `从第 ${page[kind]?.startAt ?? 0} 秒开始` : '从时间线指定的位置开始'}{' '}
+                · {kind === 'music' ? '循环播放' : '播放一次'}
+              </small>
               <select
                 aria-label={kind === 'music' ? '背景音频' : '人物配音'}
                 value={page[kind]?.assetId ?? ''}
@@ -336,7 +339,11 @@ export function PageInspector({
                     pageId: page.id,
                     patch: {
                       [kind]: event.target.value
-                        ? { assetId: event.target.value, volume: page[kind]?.volume ?? 0.8 }
+                        ? {
+                            ...page[kind],
+                            assetId: event.target.value,
+                            volume: page[kind]?.volume ?? 0.8,
+                          }
                         : null,
                     },
                   })

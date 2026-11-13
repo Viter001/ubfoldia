@@ -51,6 +51,29 @@ export type ImportFolderResultValue = {
   skipped: number;
 };
 
+/** The two import entry points share one renderer lock and one progress stream. */
+export type ImportSource = 'files' | 'folder';
+
+/**
+ * Main-process progress for one import run. It is sent while the matching
+ * `studio` invoke is still pending, so the renderer can show real per-file
+ * movement instead of waiting for the final result.
+ */
+export type ImportProgress = {
+  source: ImportSource;
+  phase: 'scanning' | 'importing';
+  /** Files already handled successfully or failed. */
+  completed: number;
+  /** Files queued for import; 0 until a folder scan has finished. */
+  total: number;
+  /** Supported files discovered so far during a folder scan. */
+  scanned?: number;
+  /** Entries skipped during the folder scan. */
+  skipped?: number;
+  /** Relative path (folder import) or file name currently being handled. */
+  current?: string;
+};
+
 /**
  * Request/response mapping for the single `studio` IPC channel. Keeping the
  * payload and result next to each action lets the renderer and main process
@@ -105,6 +128,8 @@ export type StudioBridge = {
     ): Promise<StudioResult<A>>;
   };
   subscribe: (fn: (state: State) => void) => () => void;
+  /** Subscribe to progress from the active import run in the main process. */
+  onImportProgress: (fn: (progress: ImportProgress) => void) => () => void;
   onLeaveRequest: (fn: (prompt: import('./leave').LeavePrompt) => void) => () => void;
   onLeaveResult: (fn: (result: import('./leave').LeaveResult) => void) => () => void;
   respondLeave: (id: string, choice: import('./leave').LeaveChoice) => void;

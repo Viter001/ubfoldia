@@ -27,6 +27,8 @@ export type CommandRibbonProps = {
   onAddImage: () => void;
   onImport: () => void;
   onImportFolder: () => void;
+  /** Takes both import entry points out of action before the picker opens. */
+  importBusy?: boolean;
   onPreview: (id: string | null) => void;
   onShowFlow: () => void;
   onShowPage: () => void;
@@ -63,6 +65,7 @@ export function CommandRibbon({
   onAddImage,
   onImport,
   onImportFolder,
+  importBusy = false,
   onPreview,
   onShowFlow,
   onShowPage,
@@ -232,10 +235,20 @@ export function CommandRibbon({
                 )}
               </RibbonGroup>
               <RibbonGroup title="素材">
-                <button type="button" onClick={onImport}>
+                <button
+                  type="button"
+                  disabled={importBusy}
+                  title={importBusy ? '导入进行中，请等待本次导入完成' : undefined}
+                  onClick={onImport}
+                >
                   导入素材
                 </button>
-                <button type="button" onClick={onImportFolder}>
+                <button
+                  type="button"
+                  disabled={importBusy}
+                  title={importBusy ? '导入进行中，请等待本次导入完成' : undefined}
+                  onClick={onImportFolder}
+                >
                   导入文件夹
                 </button>
               </RibbonGroup>
@@ -255,10 +268,20 @@ export function CommandRibbon({
                 </button>
               </RibbonGroup>
               <RibbonGroup title="素材">
-                <button type="button" onClick={onImport}>
+                <button
+                  type="button"
+                  disabled={importBusy}
+                  title={importBusy ? '导入进行中，请等待本次导入完成' : undefined}
+                  onClick={onImport}
+                >
                   导入素材
                 </button>
-                <button type="button" onClick={onImportFolder}>
+                <button
+                  type="button"
+                  disabled={importBusy}
+                  title={importBusy ? '导入进行中，请等待本次导入完成' : undefined}
+                  onClick={onImportFolder}
+                >
                   导入文件夹
                 </button>
               </RibbonGroup>

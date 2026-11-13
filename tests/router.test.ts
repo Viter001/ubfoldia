@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProject } from '../src/core/project.ts';
@@ -11,7 +11,7 @@ import { RecentProjectsService } from '../src/electron/recent-store.ts';
 import { AssetService } from '../src/electron/assets.ts';
 import { AgentService } from '../src/electron/agent.ts';
 import { StudioRouter, type StudioDialogs } from '../src/electron/router.ts';
-import type { State } from '../src/shared/studio.ts';
+import type { ImportProgress, State } from '../src/shared/studio.ts';
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
@@ -29,6 +29,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   };
   const assets = new AssetService({ session, decoder });
   const published: State[] = [];
+  const importProgress: ImportProgress[] = [];
   const publish = async () => {
     const snapshot = await session.state();
     published.push(snapshot);
@@ -56,7 +57,16 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     pickImportDirectory: async () => null,
     pickApprovedDirectory: async () => null,
   };
-  const router = new StudioRouter({ session, recent, assets, agent, leave, dialogs, publish });
+  const router = new StudioRouter({
+    session,
+    recent,
+    assets,
+    agent,
+    leave,
+    dialogs,
+    publish,
+    progress: (event) => importProgress.push(event),
+  });
   return {
     base,
     dir,
@@ -71,6 +81,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     dialogs,
     router,
     published,
+    importProgress,
     leaveReasons,
   };
 }
@@ -293,4 +304,26 @@ test('cancelling the import picker does not touch the project', async (t) => {
   f.dialogs.pickImportFiles = async () => null;
   assert.equal(await f.router.handle('import'), null);
   assert.equal(f.session.active().project.revision, before);
+});
+test('folder import progress is relayed through the router while it runs', async (t) => {
+  const f = await fixture(t);
+  f.dialogs.pickProjectFile = async () => join(f.dir, 'project.json');
+  await f.router.handle('open');
+  const folder = join(f.base, 'progress-folder');
+  await mkdir(folder);
+  await writeFile(
+    join(folder, 'cover.png'),
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]),
+  );
+  f.dialogs.pickImportDirectory = async () => folder;
+
+  const result = await f.router.handle('import-folder');
+
+  assert.equal(result?.results.length, 1);
+  assert.ok(f.importProgress.some((event) => event.phase === 'scanning'));
+  assert.deepEqual(
+    f.importProgress.filter((event) => event.phase === 'importing').map((event) => event.completed),
+    [0, 1],
+    'router receives the same per-file progress as the asset service',
+  );
 });

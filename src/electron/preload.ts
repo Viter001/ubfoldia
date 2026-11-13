@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { LeaveChoice, LeavePrompt, LeaveResult } from '../shared/leave';
+import type { ImportProgress } from '../shared/studio';
 import { flushFocusedEditor } from './flush';
 
 function listen<T>(channel: string, callback: (value: T) => void) {
@@ -30,6 +31,8 @@ contextBridge.exposeInMainWorld('studio', {
   }) => ipcRenderer.send('titlebar-theme', theme),
   invoke: (action: string, payload?: unknown) => ipcRenderer.invoke('studio', action, payload),
   subscribe: (callback: (state: unknown) => void) => listen('state', callback),
+  onImportProgress: (callback: (progress: ImportProgress) => void) =>
+    listen('import-progress', callback),
   onLeaveRequest: (callback: (prompt: LeavePrompt) => void) => listen('leave-request', callback),
   onLeaveResult: (callback: (result: LeaveResult) => void) => listen('leave-result', callback),
   respondLeave: (id: string, choice: LeaveChoice) => ipcRenderer.send('leave-response', id, choice),

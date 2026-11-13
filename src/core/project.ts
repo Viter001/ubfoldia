@@ -4,6 +4,71 @@ const number = z.number().finite();
 const effect = z
   .object({ type: z.enum(['none', 'fade']), duration: number.min(0.1).max(3) })
   .strict();
+/** Largest page-local timestamp (seconds) accepted by the timeline model. */
+export const PAGE_TIME_LIMIT = 3600;
+const pivot = z.object({ x: number.min(0).max(1), y: number.min(0).max(1) }).strict();
+const crop = z
+  .object({
+    x: number.min(0).max(1),
+    y: number.min(0).max(1),
+    width: number.min(0.001).max(1),
+    height: number.min(0.001).max(1),
+  })
+  .strict();
+const rotationKeyframe = z
+  .object({ at: number.min(0).max(PAGE_TIME_LIMIT), angle: number.min(-3600).max(3600) })
+  .strict();
+const translationKeyframe = z
+  .object({
+    at: number.min(0).max(PAGE_TIME_LIMIT),
+    x: number.min(-20000).max(20000),
+    y: number.min(-20000).max(20000),
+  })
+  .strict();
+const motion = z
+  .object({
+    delay: number.min(0).max(PAGE_TIME_LIMIT),
+    duration: number.min(0.1).max(PAGE_TIME_LIMIT),
+    rotation: z
+      .array(rotationKeyframe)
+      .max(64)
+      .default(() => []),
+    translate: z
+      .array(translationKeyframe)
+      .max(64)
+      .default(() => []),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (!value.rotation.length && !value.translate.length)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['rotation'],
+        message: 'MOTION_KEYFRAMES_REQUIRED',
+      });
+    for (const [name, keys] of [
+      ['rotation', value.rotation],
+      ['translate', value.translate],
+    ] as const) {
+      let previous = -Infinity;
+      for (let index = 0; index < keys.length; index += 1) {
+        const key = keys[index];
+        if (key.at > value.duration)
+          ctx.addIssue({
+            code: 'custom',
+            path: [name, index, 'at'],
+            message: 'KEYFRAME_OUT_OF_RANGE',
+          });
+        if (key.at <= previous)
+          ctx.addIssue({
+            code: 'custom',
+            path: [name, index, 'at'],
+            message: 'KEYFRAME_ORDER',
+          });
+        previous = key.at;
+      }
+    }
+  });
 const layer = z
   .object({
     id,
@@ -14,6 +79,14 @@ const layer = z
     width: number.positive().max(20000),
     height: number.positive().max(20000),
     visible: z.boolean(),
+    /** Page-local second at which the layer becomes visible during playback. */
+    appearAt: number.min(0).max(PAGE_TIME_LIMIT).default(0),
+    /** Normalized source rectangle for a non-destructive image crop. */
+    crop: crop.nullable().default(null),
+    /** Normalized rotation/scale origin inside the layer frame. */
+    pivot: pivot.default(() => ({ x: 0.5, y: 0.5 })),
+    /** Delayed rotation and translation keyframes, relative to page entry. */
+    motion: motion.nullable().default(null),
     text: z.string().max(100000).optional(),
     assetId: id.optional(),
     fontSize: number.min(1).max(500),
@@ -23,7 +96,12 @@ const layer = z
   })
   .strict();
 const track = z
-  .object({ assetId: id, volume: number.min(0).max(1) })
+  .object({
+    assetId: id,
+    volume: number.min(0).max(1),
+    /** Page-local second at which this track starts; old projects omit it. */
+    startAt: number.min(0).max(PAGE_TIME_LIMIT).default(0),
+  })
   .strict()
   .nullable();
 const page = z
@@ -94,6 +172,10 @@ const layerPatchSchema = z
     width: number.positive().max(20000),
     height: number.positive().max(20000),
     visible: z.boolean(),
+    appearAt: number.min(0).max(PAGE_TIME_LIMIT),
+    crop: crop.nullable(),
+    pivot,
+    motion: motion.nullable(),
     text: z.string().max(100000),
     assetId: id,
     fontSize: number.min(1).max(500),
@@ -198,6 +280,14 @@ export type Project = z.infer<typeof projectSchema>;
 export type Page = Project['pages'][number];
 export type Layer = Page['layers'][number];
 export type Asset = Project['assets'][number];
+/** Non-destructive source rectangle; all values are normalized to the image. */
+export type Crop = NonNullable<Layer['crop']>;
+/** Delayed rotation/translation keyframes, relative to page entry. */
+export type Motion = NonNullable<Layer['motion']>;
+/** Page audio track, including its page-local start offset. */
+export type Track = NonNullable<Page['music']>;
+/** Input track accepted by page.patch; startAt defaults to 0 when omitted. */
+export type TrackInput = Omit<Track, 'startAt'> & { startAt?: number };
 export type Envelope = { projectId: string; requestId: string; expectedRevision: number };
 export type Command =
   | { type: 'page.add'; name: string; assetId?: string }
@@ -205,9 +295,10 @@ export type Command =
   | {
       type: 'page.patch';
       pageId: string;
-      patch: Partial<
-        Pick<Page, 'name' | 'position' | 'music' | 'voice' | 'transition' | 'background'>
-      >;
+      patch: Partial<Pick<Page, 'name' | 'position' | 'transition' | 'background'>> & {
+        music?: TrackInput | null;
+        voice?: TrackInput | null;
+      };
     }
   | { type: 'start.set'; pageId: string | null }
   | { type: 'exit.add'; pageId: string; label: string; target: string | null }
@@ -264,9 +355,15 @@ export function validateProject(input: unknown): Project {
   for (const page of p.pages) {
     for (const e of page.exits)
       if (e.target === page.id || (e.target && !pages.has(e.target))) throw Error('INVALID_TARGET');
-    for (const l of page.layers)
+    for (const l of page.layers) {
       if (l.type === 'image' && (!l.assetId || assets.get(l.assetId)?.kind !== 'image'))
         throw Error('INVALID_IMAGE');
+      if (l.crop) {
+        if (l.type !== 'image') throw Error('INVALID_CROP');
+        if (l.crop.x + l.crop.width > 1 + 1e-9 || l.crop.y + l.crop.height > 1 + 1e-9)
+          throw Error('INVALID_CROP');
+      }
+    }
     for (const t of [page.music, page.voice])
       if (t && assets.get(t.assetId)?.kind !== 'audio') throw Error('INVALID_AUDIO');
   }
@@ -288,6 +385,10 @@ function newLayer(p: Project, kind: 'text' | 'image', assetId?: string): Layer {
     width: kind === 'text' ? Math.min(640, p.width - 80) : (a!.width || p.width) * ratio,
     height: kind === 'text' ? 120 : (a!.height || p.height) * ratio,
     visible: true,
+    appearAt: 0,
+    crop: null,
+    pivot: { x: 0.5, y: 0.5 },
+    motion: null,
     ...(kind === 'image' ? { assetId } : { text: '在这里写下你的故事' }),
     fontSize: 40,
     color: '#283b35',

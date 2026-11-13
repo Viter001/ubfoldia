@@ -7,6 +7,7 @@ import { createProject } from '../src/core/project.ts';
 import { AssetService } from '../src/electron/assets.ts';
 import { ProjectSession } from '../src/electron/session.ts';
 import { saveProject } from '../src/electron/storage.ts';
+import type { ImportProgress } from '../src/shared/studio.ts';
 
 const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
 const wav = Buffer.concat([
@@ -76,4 +77,56 @@ test('folder import rejects a file path and keeps direct import metadata compati
   const results = await f.assets.importMany([file]);
   assert.equal(results[0].ok, true);
   assert.equal(f.session.active().project.assets[0].relativePath, undefined);
+});
+test('folder import reports scan and per-file progress from the main process', async (t) => {
+  const f = await fixture(t);
+  const root = join(f.base, 'progress-source');
+  await mkdir(root);
+  await writeFile(join(root, 'one.png'), png);
+  await writeFile(join(root, 'two.png'), png);
+  await writeFile(join(root, 'voice.wav'), wav);
+  await writeFile(join(root, 'notes.txt'), 'ignored');
+  const events: ImportProgress[] = [];
+
+  const result = await f.assets.importFolder(root, (event) => events.push(event));
+
+  assert.equal(events[0].source, 'folder');
+  assert.equal(events[0].phase, 'scanning');
+  assert.ok(
+    events.some((event) => event.phase === 'scanning' && event.scanned === 3),
+    'the scan reports supported files before importing starts',
+  );
+  const importing = events.filter((event) => event.phase === 'importing');
+  assert.equal(importing[0].completed, 0);
+  assert.equal(importing[0].total, 3);
+  assert.equal(importing[0].skipped, 1);
+  assert.deepEqual(
+    importing.slice(1).map((event) => event.completed),
+    [1, 2, 3],
+    'one progress event follows each imported file',
+  );
+  assert.equal(importing.at(-1)?.total, 3);
+  assert.ok(importing.slice(1).every((event) => !!event.current));
+  assert.equal(result.results.length, 3);
+});
+
+test('direct file import reports per-file progress without a scan phase', async (t) => {
+  const f = await fixture(t);
+  const files = [join(f.base, 'one.png'), join(f.base, 'two.wav')];
+  await writeFile(files[0], png);
+  await writeFile(files[1], wav);
+  const events: ImportProgress[] = [];
+
+  const results = await f.assets.importMany(files, (event) => events.push(event));
+
+  assert.equal(results.length, 2);
+  assert.ok(events.every((event) => event.source === 'files' && event.phase === 'importing'));
+  assert.deepEqual(
+    events.map((event) => event.completed),
+    [0, 1, 2],
+  );
+  assert.deepEqual(
+    events.map((event) => event.total),
+    [2, 2, 2],
+  );
 });

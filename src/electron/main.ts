@@ -15,7 +15,7 @@ import { StudioRouter } from './router';
 import { registerStudioIpc } from './ipc';
 import { agentPipePath, startAgentTransport, writeAgentEndpoint } from './agent-server';
 import { migrateLegacyUserData } from './migration';
-import type { State } from '../shared/studio';
+import type { ImportProgress, State } from '../shared/studio';
 
 if (process.env.STUDIO_USER_DATA) {
   if (!isAbsolute(process.env.STUDIO_USER_DATA)) throw Error('STUDIO_USER_DATA 必须是绝对路径');
@@ -126,6 +126,15 @@ else {
         sendResult: sendLeaveResult,
       });
 
+      const sendImportProgress = (progress: ImportProgress) => {
+        if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+        try {
+          win.webContents.send('import-progress', progress);
+        } catch {
+          // The window can disappear while an import is still finishing.
+        }
+      };
+
       async function publish(): Promise<State> {
         const snapshot = await session.state();
         if (win && !win.isDestroyed() && !win.webContents.isDestroyed())
@@ -145,6 +154,7 @@ else {
         agent,
         leave,
         publish,
+        progress: sendImportProgress,
         dialogs: {
           pickNewProjectDirectory: async () =>
             (

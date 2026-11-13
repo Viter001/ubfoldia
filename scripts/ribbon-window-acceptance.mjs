@@ -90,6 +90,7 @@ try {
   assert.notEqual(platformInfo.writable, true, 'platform descriptor is not writable');
   assert.deepEqual(platformInfo.keys, [
     'invoke',
+    'onImportProgress',
     'onLeaveRequest',
     'onLeaveResult',
     'platform',

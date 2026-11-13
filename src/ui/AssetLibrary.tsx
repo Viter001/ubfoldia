@@ -19,6 +19,9 @@ export function AssetLibrary({
   onPlay,
   onStop,
   onCommand,
+  importBusy = false,
+  importHint,
+  importPercent,
 }: {
   showTabs?: boolean;
   project: Project;
@@ -34,7 +37,18 @@ export function AssetLibrary({
   onPlay: (assetId: string) => void;
   onStop: () => void;
   onCommand: (command: Command) => void;
+  /** Shared import lock, wired from the page workspace when the host provides it. */
+  importBusy?: boolean;
+  /** Progress label supplied by the shared import controller. */
+  importHint?: string;
+  /** 0..100 while importing, null/undefined while picking or scanning. */
+  importPercent?: number | null;
 }) {
+  const statusPercent =
+    typeof importPercent === 'number' && Number.isFinite(importPercent)
+      ? Math.max(0, Math.min(100, importPercent))
+      : null;
+  const importTitle = importBusy ? '导入进行中，请等待本次导入完成' : undefined;
   return (
     <aside className="library">
       {showTabs && (
@@ -45,6 +59,31 @@ export function AssetLibrary({
           <button className={tab === 'assets' ? 'active' : ''} onClick={() => onTab('assets')}>
             素材
           </button>
+        </div>
+      )}
+      {importBusy && (importHint || importPercent !== undefined) && (
+        <div
+          className="asset-import-status"
+          role="status"
+          aria-live="polite"
+          aria-label="素材导入进度"
+          data-testid="asset-import-status"
+        >
+          <span>{importHint || '正在导入素材，请稍候…'}</span>
+          <div
+            className={'asset-import-track' + (statusPercent === null ? ' indeterminate' : '')}
+            role="progressbar"
+            aria-label="素材导入进度"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={statusPercent ?? undefined}
+            aria-valuetext={importHint || '正在导入素材'}
+          >
+            <i
+              className="asset-import-fill"
+              style={statusPercent === null ? undefined : { width: statusPercent + '%' }}
+            />
+          </div>
         </div>
       )}
       {tab === 'layers' ? (
@@ -98,15 +137,38 @@ export function AssetLibrary({
         </>
       ) : (
         <>
-          <button className="full" onClick={onImport}>
+          <button
+            className="full"
+            onClick={onImport}
+            disabled={importBusy}
+            title={importTitle}
+            data-testid="asset-import"
+          >
             ＋ 导入图片与音频
           </button>
-          <button className="full" onClick={onImportFolder}>
+          <button
+            className="full"
+            onClick={onImportFolder}
+            disabled={importBusy}
+            title={importTitle}
+            data-testid="asset-import-folder"
+          >
             ＋ 导入素材文件夹
           </button>
           <div className="asset-list">
             {project.assets.map((asset) => (
-              <div className="asset-item" key={asset.id}>
+              <div
+                className="asset-item"
+                key={asset.id}
+                draggable={asset.kind === 'audio'}
+                onDragStart={(event) => {
+                  if (asset.kind !== 'audio') return;
+                  event.dataTransfer.setData('application/x-ubfoldia-asset', asset.id);
+                  event.dataTransfer.setData('text/plain', asset.id);
+                  event.dataTransfer.effectAllowed = 'copy';
+                }}
+                title={asset.kind === 'audio' ? '可拖到下方时间线的音轨' : undefined}
+              >
                 {asset.kind === 'image' ? (
                   <img src={assetURL(project, asset.id)} alt={asset.name} />
                 ) : (
@@ -121,6 +183,7 @@ export function AssetLibrary({
                       ? `${asset.width} × ${asset.height}`
                       : `音频 · ${asset.duration?.toFixed(1)} 秒`}
                 </small>
+                {asset.kind === 'audio' && <small className="asset-drag-hint">拖到下方音轨</small>}
                 {asset.kind === 'image' ? (
                   <button onClick={() => onAddLayer('image', asset.id)}>添加到页面</button>
                 ) : (

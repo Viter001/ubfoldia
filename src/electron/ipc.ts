@@ -6,6 +6,11 @@ import type { StudioRouter } from './router';
 
 export const FLUSH_ACTIONS = new Set(['save', 'open', 'new', 'recent-open']);
 
+/** Import actions open a native picker, so they must not stack behind one another. */
+const IMPORT_ACTIONS = new Set(['import', 'import-folder']);
+
+export const IMPORT_BUSY_MESSAGE = '导入正在进行中，请等待本次导入完成';
+
 /**
  * Registers the whitelisted renderer bridge. Requests that save or switch the
  * project flush the focused editor before joining the shared serial queue.
@@ -29,14 +34,24 @@ export function registerStudioIpc(options: {
     options.leave.respond(id, choice);
   });
 
+  // The renderer also locks both import entries. This guard is the second line
+  // of defence: a request arriving while the picker/import is active is
+  // rejected immediately instead of waiting in the queue and opening a dialog
+  // after the first run finishes.
+  let importRunning = false;
   options.ipcMain.handle('studio', async (event, action, payload) => {
     if (!options.trusted(event)) throw Error('INVALID_SENDER');
+    const isImport = typeof action === 'string' && IMPORT_ACTIONS.has(action);
+    if (isImport && importRunning) return { ok: false, error: IMPORT_BUSY_MESSAGE };
+    if (isImport) importRunning = true;
     try {
       if (typeof action === 'string' && FLUSH_ACTIONS.has(action)) await options.flusher.flush();
       const value = await options.queue.run(() => options.router.dispatch(action, payload));
       return { ok: true, value };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      if (isImport) importRunning = false;
     }
   });
 }
