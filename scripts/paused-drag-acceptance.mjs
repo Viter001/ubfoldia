@@ -43,8 +43,8 @@ try {
   const state = () =>
     page.evaluate(async () => (await window.studio.invoke('state')).value.project);
   const layer = page.locator('[data-layer="' + img.id + '"]');
-  async function drag() {
-    const b = await layer.boundingBox();
+  async function drag(target = layer) {
+    const b = await target.boundingBox();
     assert.ok(b?.width > 0);
     const x = b.x + b.width / 2,
       y = b.y + b.height / 2;
@@ -70,6 +70,15 @@ try {
     readLayer(await state()).x,
     readLayer(positioned).x,
     'undo restores previous placement',
+  );
+  await page.getByRole('tab', { name: '素材', exact: true }).click();
+  await page.getByRole('button', { name: '添加到页面', exact: true }).first().click();
+  const added = (await state()).pages[0].layers.find((l) => l.id !== img.id);
+  assert.ok(added, 'asset added to page');
+  await drag(page.locator('[data-layer="' + added.id + '"]'));
+  assert.ok(
+    (await state()).pages[0].layers.find((l) => l.id === added.id).x > added.x,
+    'newly added image can be dragged without leaving editing',
   );
   await page.screenshot({ path: join(dir, 'paused-canvas.png') });
   console.log('PASS static and paused drag, single undo. ' + dir);

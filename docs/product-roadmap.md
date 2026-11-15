@@ -126,6 +126,8 @@
 
 建议先以时间线验证拆出与回停：副窗第 3 秒选中的手臂可在主窗拖动，一次编辑只产生一次撤销；素材跨窗口拖入、重启恢复、断开副屏后找回面板均能工作。首个实施面板已确定为页内时间线。其余面板与自由分栏分步迁移；当前交付情况见[产品版本状态](product-status.md)。
 
+交互参考：[Adobe 的面板停靠、编组和拆出说明](https://helpx.adobe.com/premiere/desktop/get-started/tour-the-workspace/dock-group-undock-panels.html)区分边缘停靠与组内合并；[时间线导航说明](https://helpx.adobe.com/uk/premiere/desktop/edit-projects/change-clip-sequence/navigation-controls-in-the-timeline.html)区分可视范围、播放头与工作区域。绘本的缩放条只控制可视范围。
+
 ### 4.2 视觉与应用标识
 
 编辑器采用终端优先的视觉组织，强调信息可读、明确边界与选中状态；体素美学作为辅助。作品画面保持自身颜色和表现，不套用编辑器主题。界面使用页面、图层、背景音乐等业务词，不暴露 schema 或 IPC 名称；保存中／未保存、导入中、格式不支持、素材缺失及 Agent 连接状态须可辨认。
