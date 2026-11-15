@@ -4,6 +4,7 @@ import { App } from './App';
 import { applyTheme, loadTheme } from './themes';
 import './style.css';
 import './timeline.css';
+import './panel-lab.css';
 
 applyTheme(loadTheme());
 createRoot(document.getElementById('root')!).render(

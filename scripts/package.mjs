@@ -21,7 +21,7 @@ const paths = await packager({
   asar: false,
   prune: true,
   electronVersion: '45.1.0',
-  electronZipDir: undefined,
+  electronZipDir: process.env.ELECTRON_ZIP_DIR || undefined,
   ignore: (path) =>
     /^\/node_modules\/\.cache(?:\/|$)/.test(path) ||
     // The flow-only reference example does not distribute local source media.
