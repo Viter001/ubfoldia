@@ -410,9 +410,9 @@
 
 .lab-h-bar-left span,
 .lab-h-bar-right span {
-  top: 8px;
+  top: 50%;
   left: 50%;
-  transform: translateX(-50%);
+  transform: translate(-50%, -50%);
   writing-mode: vertical-rl;
 }
 
