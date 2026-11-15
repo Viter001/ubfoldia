@@ -22,57 +22,72 @@ try {
   page.setDefaultTimeout(8000);
   await page.getByTestId('open-panel-lab').click();
   await page.getByTestId('panel-lab').waitFor();
-  assert.equal(await page.locator('[data-lab-panel]').count(), 4, 'H frame starts with A1-A4');
-  assert.equal(await page.getByTestId('lab-mode-h').getAttribute('aria-pressed'), 'true');
+  await page.getByTestId('lab-h-frame').waitFor();
+  assert.equal(await page.locator('[data-lab-panel]').count(), 4, 'H frame has four regions');
+  assert.equal(await page.getByTestId('lab-h-left-bar').count(), 1);
+  assert.equal(await page.getByTestId('lab-h-right-bar').count(), 1);
+  assert.equal(await page.getByTestId('lab-h-middle-bar').count(), 1);
 
-  const localPanels = await page.locator('[data-lab-panel]').count();
-  const leftHorizontal = page.locator('[data-testid="lab-divider"][data-split-id="local-left-split"]');
-  const rightHorizontal = page.locator('[data-testid="lab-divider"][data-split-id="local-right-split"]');
-  const leftBefore = Number(await leftHorizontal.getAttribute('aria-valuenow'));
-  const rightBefore = Number(await rightHorizontal.getAttribute('aria-valuenow'));
-  await rightHorizontal.focus();
+  const dragBy = async (locator, dx, dy) => {
+    const box = await locator.boundingBox();
+    assert.ok(box?.width > 0 && box?.height > 0);
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(120);
+  };
+
+  const leftRegion = page.getByTestId('lab-region-left');
+  const topRegion = page.getByTestId('lab-region-top');
+  const rightRegion = page.getByTestId('lab-region-right');
+  const leftBefore = await leftRegion.boundingBox();
+  const topBefore = await topRegion.boundingBox();
+  const rightBefore = await rightRegion.boundingBox();
+  assert.ok(leftBefore && topBefore && rightBefore);
+
+  await dragBy(page.getByTestId('lab-h-left-bar'), 45, 0);
+  const leftAfter = await leftRegion.boundingBox();
+  const topAfter = await topRegion.boundingBox();
+  assert.ok(leftAfter.width > leftBefore.width, 'left vertical bar widens the left region');
+  assert.ok(topAfter.x > topBefore.x, 'left vertical bar moves the center region');
+  assert.ok(topAfter.width < topBefore.width, 'left vertical bar narrows the center region');
+
+  const topHeightBefore = (await topRegion.boundingBox()).height;
+  const leftHeightBefore = (await leftRegion.boundingBox()).height;
+  await dragBy(page.getByTestId('lab-h-middle-bar'), 0, 38);
+  const topHeightAfter = (await topRegion.boundingBox()).height;
+  const leftHeightAfter = (await leftRegion.boundingBox()).height;
+  assert.ok(topHeightAfter > topHeightBefore, 'middle horizontal bar grows the upper center');
+  assert.ok(
+    Math.abs(leftHeightAfter - leftHeightBefore) < 1,
+    'middle horizontal bar leaves sides intact',
+  );
+
+  await dragBy(page.getByTestId('lab-h-right-bar'), -35, 0);
+  const rightAfter = await rightRegion.boundingBox();
+  assert.ok(rightAfter.width > rightBefore.width, 'right vertical bar widens the right region');
+
+  const middleBefore = Number(
+    await page.getByTestId('lab-h-middle-bar').getAttribute('aria-valuenow'),
+  );
+  await page.getByTestId('lab-h-middle-bar').focus();
   await page.keyboard.press('ArrowDown');
-  const leftAfter = Number(await leftHorizontal.getAttribute('aria-valuenow'));
-  const rightAfter = Number(await rightHorizontal.getAttribute('aria-valuenow'));
-  assert.equal(leftAfter, leftBefore, 'right column horizontal does not move the left column');
-  assert.ok(rightAfter > rightBefore, 'right column horizontal moves A1/A2');
+  const middleAfter = Number(
+    await page.getByTestId('lab-h-middle-bar').getAttribute('aria-valuenow'),
+  );
+  assert.ok(middleAfter > middleBefore, 'keyboard moves the middle horizontal bar');
 
-  await page.getByRole('button', { name: /A1 右上.*向右拆分/ }).click();
+  const regionsBefore = await page.locator('[data-lab-panel]').count();
+  await page.getByRole('button', { name: /中上区.*向右拆分/ }).click();
   await page.waitForFunction(
     (count) => document.querySelectorAll('[data-lab-panel]').length === count + 1,
-    localPanels,
+    regionsBefore,
   );
-  assert.equal(await page.locator('[data-lab-panel]').count(), localPanels + 1);
-
-  const divider = page.locator('[data-testid="lab-divider"][aria-orientation="vertical"]').first();
-  const before = Number(await divider.getAttribute('aria-valuenow'));
-  await divider.focus();
-  await page.keyboard.press('ArrowRight');
-  const after = Number(await divider.getAttribute('aria-valuenow'));
-  assert.ok(after > before, 'keyboard moves a local split separator');
-
-  const addedPanel = page.locator('[data-lab-panel]').last();
-  const addedTitle = await addedPanel.locator('.lab-panel-head strong').innerText();
-  await page.getByRole('button', { name: new RegExp(`关闭 ${addedTitle}`) }).click();
-  await page.waitForFunction(
-    (count) => document.querySelectorAll('[data-lab-panel]').length === count,
-    localPanels,
-  );
-
-  await page.screenshot({ path: join(dir, 'panel-lab-local.png') });
-
-  await page.getByTestId('lab-mode-cross').click();
-  await page.getByTestId('lab-shared-grid').waitFor();
-  assert.equal(await page.locator('[data-lab-panel]').count(), 4);
-  assert.equal(await page.getByTestId('lab-grid-row-divider').count(), 1);
-  assert.equal(await page.getByTestId('lab-grid-column-divider').count(), 1);
-  await page.getByTestId('lab-grid-row-divider').focus();
-  await page.keyboard.press('ArrowDown');
-  await page.getByTestId('lab-grid-column-divider').focus();
-  await page.keyboard.press('ArrowRight');
-
-  await page.screenshot({ path: join(dir, 'panel-lab-shared.png') });
-  console.log('PASS panel lab: local split/add/close, keyboard resize, shared cross. ' + dir);
+  await page.screenshot({ path: join(dir, 'panel-lab-h.png') });
+  console.log('PASS H frame: three draggable bars, region isolation, inner split. ' + dir);
 } finally {
   await app.evaluate(({ app: electronApp }) => electronApp.exit(0)).catch(() => {});
 }

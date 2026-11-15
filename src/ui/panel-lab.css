@@ -339,3 +339,85 @@
   border-color: color-mix(in srgb, var(--signal) 35%, var(--border));
   background: color-mix(in srgb, var(--signal) 8%, transparent);
 }
+
+.lab-h-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.lab-h-region {
+  position: absolute;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lab-h-region > .lab-panel,
+.lab-h-region > .lab-split {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.lab-h-bar {
+  position: absolute;
+  z-index: 12;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  touch-action: none;
+}
+
+.lab-h-bar:hover,
+.lab-h-bar:focus-visible {
+  background: color-mix(in srgb, var(--accent) 48%, transparent);
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.lab-h-bar-left,
+.lab-h-bar-right {
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  transform: translateX(-50%);
+  cursor: col-resize;
+}
+
+.lab-h-bar-middle {
+  height: 12px;
+  transform: translateY(-50%);
+  cursor: row-resize;
+}
+
+.lab-h-bar span {
+  position: absolute;
+  z-index: 1;
+  padding: 2px 4px;
+  border: 1px solid var(--accent-border);
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 9px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.lab-h-bar-left span,
+.lab-h-bar-right span {
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  writing-mode: vertical-rl;
+}
+
+.lab-h-bar-middle span {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
