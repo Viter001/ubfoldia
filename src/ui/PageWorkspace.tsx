@@ -125,17 +125,17 @@ export function PageWorkspace({
               project={project}
               page={page}
               missing={missing}
-              editing={!previewing}
-              selected={previewing ? undefined : selectedLayerId}
+              editing
+              selected={selectedLayerId}
               elapsed={previewing ? timelineTime : undefined}
-              onSelect={previewing ? undefined : onSelectLayer}
+              onSelect={onSelectLayer}
               onMove={(layerId, patch) =>
                 onCommand({ type: 'layer.patch', pageId: page.id, layerId, patch })
               }
             />
             <div className="canvas-hint">
               {previewing
-                ? '预览中 · 拖动播放头或按空格播放 · Esc 返回编辑'
+                ? '预览中 · 可直接拖动图层 · 拖动播放头或按空格播放 · Esc 返回编辑'
                 : '拖动图层定位 · 右下角调整尺寸 · 下方时间线控制出现、裁剪与关键帧'}
             </div>
           </div>
