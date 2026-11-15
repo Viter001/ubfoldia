@@ -328,9 +328,7 @@ function HFrame({
         onLostPointerCapture={() => {
           drag.current = null;
         }}
-      >
-        <span>{label}</span>
-      </div>
+      />
     );
   }
 

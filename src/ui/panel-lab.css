@@ -369,15 +369,21 @@
 .lab-h-bar {
   position: absolute;
   z-index: 12;
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  background: transparent;
   touch-action: none;
 }
 
-.lab-h-bar:hover,
-.lab-h-bar:focus-visible {
-  background: color-mix(in srgb, var(--accent) 48%, transparent);
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
+.lab-h-bar::after {
+  content: '';
+  position: absolute;
+  background: color-mix(in srgb, var(--accent) 35%, var(--border-strong));
+  opacity: 0.7;
+}
+
+.lab-h-bar:hover::after,
+.lab-h-bar:focus-visible::after {
+  background: var(--accent);
+  opacity: 1;
 }
 
 .lab-h-bar-left,
@@ -389,10 +395,25 @@
   cursor: col-resize;
 }
 
+.lab-h-bar-left::after,
+.lab-h-bar-right::after {
+  top: 0;
+  bottom: 0;
+  left: 5px;
+  width: 2px;
+}
+
 .lab-h-bar-middle {
   height: 12px;
   transform: translateY(-50%);
   cursor: row-resize;
+}
+
+.lab-h-bar-middle::after {
+  top: 5px;
+  right: 0;
+  left: 0;
+  height: 2px;
 }
 
 .lab-h-bar span {
@@ -406,18 +427,4 @@
   line-height: 1.2;
   white-space: nowrap;
   pointer-events: none;
-}
-
-.lab-h-bar-left span,
-.lab-h-bar-right span {
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  writing-mode: vertical-rl;
-}
-
-.lab-h-bar-middle span {
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
 }
