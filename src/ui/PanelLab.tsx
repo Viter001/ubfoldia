@@ -350,11 +350,11 @@ export function PanelLab({ onClose }: { onClose: () => void }) {
   }
   function resetLocal() {
     setRoot(createLocalCross());
-    setNotice('已恢复局部拆分 2×2 对照：横栏在左右两列各自独立。');
+    setNotice('已恢复默认 H 型：竖栏共享，左右列横栏独立，A2／A3 不联动。');
   }
   function resetShared() {
     setGrid(createGridCross());
-    setNotice('已恢复共享网格 2×2 对照：横栏与竖栏在交点共享。');
+    setNotice('已恢复十字变种：横栏与竖栏在交点共享，仅用于对照。');
   }
   return (
     <section className="panel-lab" data-testid="panel-lab">
@@ -368,24 +368,24 @@ export function PanelLab({ onClose }: { onClose: () => void }) {
           <button
             type="button"
             aria-pressed={mode === 'local'}
-            data-testid="lab-mode-local"
+            data-testid="lab-mode-h"
             onClick={() => {
               setMode('local');
-              setNotice('局部拆分：每条分隔线只改变自己所在容器的两个相邻面板。');
+              setNotice('H 型默认：竖栏贯穿，横栏只在所属列内生效；A2／A3 不联动。');
             }}
           >
-            局部拆分树
+            H 型框架（默认）
           </button>
           <button
             type="button"
             aria-pressed={mode === 'shared'}
-            data-testid="lab-mode-shared"
+            data-testid="lab-mode-cross"
             onClick={() => {
               setMode('shared');
-              setNotice('共享网格：横栏同时改变左右两列，竖栏同时改变上下两行。');
+              setNotice('十字变种：横栏同时改变左右两列，竖栏同时改变上下两行；仅作对照。');
             }}
           >
-            共享网格
+            十字变种（共享）
           </button>
           <button type="button" onClick={mode === 'local' ? resetLocal : resetShared}>
             重置当前
@@ -419,8 +419,8 @@ export function PanelLab({ onClose }: { onClose: () => void }) {
         )}
       </div>
       <footer className="panel-lab-footer">
-        <span>局部模式：每个面板可任意方向继续拆分。</span>
-        <span>共享模式：2×2 十字固定对照，验证横竖栏联动。</span>
+        <span>H 型默认：竖栏贯穿，左右列横栏独立，A2／A3 不联动。</span>
+        <span>十字变种：2×2 共享横竖栏，仅作规则对照。</span>
         <span>键盘：分隔线聚焦后用方向键微调，Shift 加速。</span>
       </footer>
     </section>

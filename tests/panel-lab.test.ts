@@ -62,6 +62,35 @@ test('local resize changes only the two children around one split', () => {
   assert.notDeepEqual(resized.children[0].node, root.children[0].node);
 });
 
+test('H frame keeps left and right horizontal tracks independent', () => {
+  const root = createLocalCross();
+  assert.equal(root.type, 'split');
+  if (root.type !== 'split') return;
+  const left = root.children[0].node;
+  const right = root.children[1].node;
+  assert.equal(left.type, 'split');
+  assert.equal(right.type, 'split');
+  if (left.type !== 'split' || right.type !== 'split') return;
+  const leftBefore = left.children.map((child) => child.size);
+  const rightBefore = right.children.map((child) => child.size);
+  const resized = resizePair(root, 'local-right-split', 0, 12);
+  assert.equal(resized.type, 'split');
+  if (resized.type !== 'split') return;
+  const resizedLeft = resized.children[0].node;
+  const resizedRight = resized.children[1].node;
+  assert.equal(resizedLeft.type, 'split');
+  assert.equal(resizedRight.type, 'split');
+  if (resizedLeft.type !== 'split' || resizedRight.type !== 'split') return;
+  assert.deepEqual(
+    resizedLeft.children.map((child) => child.size),
+    leftBefore,
+  );
+  assert.notDeepEqual(
+    resizedRight.children.map((child) => child.size),
+    rightBefore,
+  );
+});
+
 test('shared grid resize clamps and keeps opposite tracks complementary', () => {
   const grid = createGridCross();
   const rows = resizeGrid(grid, 'row', 20);

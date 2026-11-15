@@ -22,9 +22,21 @@ try {
   page.setDefaultTimeout(8000);
   await page.getByTestId('open-panel-lab').click();
   await page.getByTestId('panel-lab').waitFor();
-  assert.equal(await page.locator('[data-lab-panel]').count(), 4, 'local cross starts with A1-A4');
+  assert.equal(await page.locator('[data-lab-panel]').count(), 4, 'H frame starts with A1-A4');
+  assert.equal(await page.getByTestId('lab-mode-h').getAttribute('aria-pressed'), 'true');
 
   const localPanels = await page.locator('[data-lab-panel]').count();
+  const leftHorizontal = page.locator('[data-testid="lab-divider"][data-split-id="local-left-split"]');
+  const rightHorizontal = page.locator('[data-testid="lab-divider"][data-split-id="local-right-split"]');
+  const leftBefore = Number(await leftHorizontal.getAttribute('aria-valuenow'));
+  const rightBefore = Number(await rightHorizontal.getAttribute('aria-valuenow'));
+  await rightHorizontal.focus();
+  await page.keyboard.press('ArrowDown');
+  const leftAfter = Number(await leftHorizontal.getAttribute('aria-valuenow'));
+  const rightAfter = Number(await rightHorizontal.getAttribute('aria-valuenow'));
+  assert.equal(leftAfter, leftBefore, 'right column horizontal does not move the left column');
+  assert.ok(rightAfter > rightBefore, 'right column horizontal moves A1/A2');
+
   await page.getByRole('button', { name: /A1 右上.*向右拆分/ }).click();
   await page.waitForFunction(
     (count) => document.querySelectorAll('[data-lab-panel]').length === count + 1,
@@ -49,7 +61,7 @@ try {
 
   await page.screenshot({ path: join(dir, 'panel-lab-local.png') });
 
-  await page.getByTestId('lab-mode-shared').click();
+  await page.getByTestId('lab-mode-cross').click();
   await page.getByTestId('lab-shared-grid').waitFor();
   assert.equal(await page.locator('[data-lab-panel]').count(), 4);
   assert.equal(await page.getByTestId('lab-grid-row-divider').count(), 1);
