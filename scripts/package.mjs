@@ -1,7 +1,8 @@
 import { packager } from '@electron/packager';
 import { resolve, join } from 'node:path';
-import { mkdir, cp, writeFile } from 'node:fs/promises';
+import { mkdir, cp, writeFile, readFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
+const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const root = resolve('.'),
   out = join(root, 'release'),
   temp = join(root, '.agent/runs/mvp/package-temp');
@@ -34,7 +35,15 @@ for (const path of paths) {
     recursive: true,
     filter: (source) => resolve(source) !== join(root, 'examples/林基路在新疆-流程复刻/assets'),
   });
-  await cp(join(root, 'README.md'), join(path, '使用说明.md'));
+  const bundledStatus = (await readFile(join(root, 'docs/product-status.md'), 'utf8'))
+    .replaceAll('](agent-tools.md)', '](Agent接入说明.md)')
+    .replace(/\[([^\]]+)\]\(product-(?:plan-mvp|roadmap)\.md\)/g, '$1');
+  await writeFile(join(path, '产品版本状态.md'), bundledStatus);
+  const readme = await readFile(join(root, 'README.md'), 'utf8');
+  await writeFile(
+    join(path, '使用说明.md'),
+    readme.replaceAll('](docs/product-status.md)', '](产品版本状态.md)'),
+  );
   await cp(join(root, 'docs/agent-tools.md'), join(path, 'Agent接入说明.md'));
   await writeFile(
     join(path, '打开示例.cmd'),
@@ -43,7 +52,7 @@ for (const path of paths) {
   console.log(path);
   // ZIP carries application bytes, not the build workspace's Windows integrity labels.
   // Extract into a normal application directory; do not change workspace ACLs.
-  const archive = join(out, 'ubfoldia-0.1.0-win32-x64.zip');
+  const archive = join(out, `ubfoldia-${version}-win32-x64.zip`);
   execFileSync(
     'powershell.exe',
     [

@@ -1,6 +1,6 @@
 import { _electron as electron } from 'playwright';
 import { resolve, join } from 'node:path';
-import { mkdir, cp, writeFile } from 'node:fs/promises';
+import { mkdir, cp, writeFile, readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 
 // Theme menu acceptance. Run from the project root with an optional packed app:
@@ -74,6 +74,10 @@ try {
   await dialog.waitFor();
   assert.equal(await page.locator('.theme-option').count(), 8);
   assert.equal(await dialog.getByRole('tab').count(), 5);
+  await dialog.getByRole('tab', { name: /关于/ }).click();
+  const manifest = JSON.parse(await readFile('package.json', 'utf8'));
+  assert.equal(await app.evaluate(({ app }) => app.getVersion()), manifest.version);
+  await dialog.getByText('应用版本 ' + manifest.version, { exact: true }).waitFor();
   await dialog.getByRole('tab', { name: /编辑/ }).click();
   await dialog.getByRole('heading', { name: '编辑设置' }).waitFor();
   await dialog.getByRole('tab', { name: /外观/ }).click();

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { version as appVersion } from '../../package.json';
 import { THEMES, type ThemeId } from './themes';
 
 const SETTINGS_SECTIONS = [
@@ -6,7 +7,7 @@ const SETTINGS_SECTIONS = [
   { id: 'editing', label: '编辑', note: '吸附与工具', future: true },
   { id: 'playback', label: '播放', note: '预览与音频', future: true },
   { id: 'agent', label: 'Agent', note: '连接与目录', future: true },
-  { id: 'about', label: '关于', note: '版本与数据', future: true },
+  { id: 'about', label: '关于', note: '应用版本', future: false },
 ] as const;
 
 type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
@@ -150,6 +151,11 @@ export function ThemeMenu({
                     </div>
                     <p className="settings-footnote">主题会继续扩充；其他设置分类也已预留入口。</p>
                   </>
+                ) : section === 'about' ? (
+                  <section aria-label="应用版本">
+                    <h3>未视之视 · Ubfoldia</h3>
+                    <p>应用版本 {appVersion}</p>
+                  </section>
                 ) : (
                   <div className="settings-placeholder">
                     <span className="eyebrow">预留</span>
