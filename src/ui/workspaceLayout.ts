@@ -26,7 +26,7 @@ export const PANEL_REGISTRY: PanelDefinition[] = [
   { id: 'page', title: '页面属性', modes: ['page', 'flow'], defaultSide: 'right' },
   { id: 'layer', title: '图层属性', modes: ['page'], defaultSide: 'right' },
   { id: 'transition', title: '转场', modes: ['page'], defaultSide: 'right' },
-  { id: 'animation', title: '动画', modes: ['page'], defaultSide: 'right' },
+  { id: 'animation', title: '效果', modes: ['page'], defaultSide: 'right' },
   { id: 'audio', title: '音频', modes: ['page'], defaultSide: 'right' },
   { id: 'agent', title: 'Agent', modes: ['flow'], defaultSide: 'right' },
 ];

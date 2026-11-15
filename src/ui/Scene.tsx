@@ -111,16 +111,13 @@ export function Scene({
             const motion = playback
               ? sampleMotion(original.motion, elapsed - original.appearAt)
               : null;
-            const transform =
-              motion && (motion.angle !== 0 || motion.x !== 0 || motion.y !== 0)
-                ? 'translate(' +
-                  motion.x +
-                  'px, ' +
-                  motion.y +
-                  'px) rotate(' +
-                  motion.angle +
-                  'deg)'
-                : undefined;
+            const transformParts: string[] = [];
+            if (motion && (motion.x !== 0 || motion.y !== 0))
+              transformParts.push('translate(' + motion.x + 'px, ' + motion.y + 'px)');
+            if (motion && motion.angle !== 0)
+              transformParts.push('rotate(' + motion.angle + 'deg)');
+            if (motion && motion.scale !== 1) transformParts.push('scale(' + motion.scale + ')');
+            const transform = transformParts.length ? transformParts.join(' ') : undefined;
             const cropFrame = l.type === 'image' ? layerCropFrame(l) : null;
             return (
               <div
@@ -141,6 +138,7 @@ export function Scene({
                   fontSize: l.fontSize,
                   color: l.color,
                   textAlign: l.align,
+                  opacity: l.opacity?.value,
                   transformOrigin: l.pivot.x * 100 + '% ' + l.pivot.y * 100 + '%',
                   transform,
                   animation:

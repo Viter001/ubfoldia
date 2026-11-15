@@ -15,6 +15,7 @@ import {
   layerVisibleAt,
   pagePlaybackDuration,
   sampleMotion,
+  setMotionTranslationAt,
   trackStartSeconds,
 } from '../src/core/timeline.ts';
 
@@ -103,9 +104,24 @@ test('old projects receive timeline, crop and pivot defaults and survive a JSON 
   assert.equal(layer.crop, null);
   assert.deepEqual(layer.pivot, { x: 0.5, y: 0.5 });
   assert.equal(layer.motion, null);
+  assert.equal(layer.opacity, null);
   assert.equal(project.pages[0].music?.startAt, 0);
   assert.equal(project.pages[0].voice, null);
   assert.deepEqual(validateProject(JSON.parse(JSON.stringify(project))), project);
+});
+
+test('legacy motion projects receive an empty scale track', () => {
+  const input = legacyProject();
+  const layer = input.pages[0].layers[0] as Record<string, unknown>;
+  layer.type = 'text';
+  layer.motion = {
+    delay: 0,
+    duration: 1,
+    rotation: [{ at: 0, angle: 0 }],
+    translate: [],
+  };
+  const project = validateProject(input);
+  assert.deepEqual(project.pages[0].layers[0].motion?.scale, []);
 });
 
 test('layer patches save appearance, crop, pivot and motion with undo', () => {
@@ -126,6 +142,10 @@ test('layer patches save appearance, crop, pivot and motion with undo', () => {
     translate: [
       { at: 0, x: 0, y: 0 },
       { at: 2, x: 120, y: 40 },
+    ],
+    scale: [
+      { at: 0, value: 1 },
+      { at: 2, value: 1.5 },
     ],
   };
   service.execute({
@@ -193,7 +213,7 @@ test('motion and page audio timing reject values outside the contract', () => {
   const { service, pageId } = pageService();
   const layerId = service.execute({ type: 'layer.add', pageId, kind: 'text' }).id!;
   for (const motion of [
-    { delay: 0, duration: 1, rotation: [{ at: 2, angle: 90 }], translate: [] },
+    { delay: 0, duration: 1, rotation: [{ at: 2, angle: 90 }], translate: [], scale: [] },
     {
       delay: 0,
       duration: 1,
@@ -202,8 +222,9 @@ test('motion and page audio timing reject values outside the contract', () => {
         { at: 0.5, angle: 90 },
       ],
       translate: [],
+      scale: [],
     },
-    { delay: 0, duration: 1, rotation: [], translate: [] },
+    { delay: 0, duration: 1, rotation: [], translate: [], scale: [] },
   ]) {
     assert.throws(
       () =>
@@ -216,6 +237,34 @@ test('motion and page audio timing reject values outside the contract', () => {
       /INVALID_COMMAND/,
     );
   }
+  assert.throws(
+    () =>
+      service.execute({
+        type: 'layer.patch',
+        pageId,
+        layerId,
+        patch: { opacity: { value: 1.2 } },
+      }),
+    /INVALID_COMMAND/,
+  );
+  assert.throws(
+    () =>
+      service.execute({
+        type: 'layer.patch',
+        pageId,
+        layerId,
+        patch: {
+          motion: {
+            delay: 0,
+            duration: 1,
+            rotation: [],
+            translate: [],
+            scale: [{ at: 2, value: 2 }],
+          },
+        },
+      }),
+    /INVALID_COMMAND/,
+  );
   assert.throws(
     () =>
       service.execute({
@@ -258,16 +307,39 @@ const motion = {
     { at: 0, x: 0, y: 0 },
     { at: 2, x: 100, y: 50 },
   ],
+  scale: [],
 };
 
 test('motion sampling holds the base state before delay and the last frame after the end', () => {
-  assert.deepEqual(sampleMotion(null, 5), { angle: 0, x: 0, y: 0, active: false, done: false });
-  assert.deepEqual(sampleMotion(motion, 0.5), { angle: 0, x: 0, y: 0, active: false, done: false });
-  assert.deepEqual(sampleMotion(motion, 2), { angle: 30, x: 50, y: 25, active: true, done: false });
+  assert.deepEqual(sampleMotion(null, 5), {
+    angle: 0,
+    x: 0,
+    y: 0,
+    scale: 1,
+    active: false,
+    done: false,
+  });
+  assert.deepEqual(sampleMotion(motion, 0.5), {
+    angle: 0,
+    x: 0,
+    y: 0,
+    scale: 1,
+    active: false,
+    done: false,
+  });
+  assert.deepEqual(sampleMotion(motion, 2), {
+    angle: 30,
+    x: 50,
+    y: 25,
+    scale: 1,
+    active: true,
+    done: false,
+  });
   assert.deepEqual(sampleMotion(motion, 4), {
     angle: 90,
     x: 100,
     y: 50,
+    scale: 1,
     active: false,
     done: true,
   });
@@ -286,16 +358,62 @@ test('motion tracks interpolate independently and single keyframes hold', () => 
       { at: 1, x: 20, y: 0 },
       { at: 4, x: 80, y: 0 },
     ],
+    scale: [
+      { at: 0, value: 0.5 },
+      { at: 4, value: 1.5 },
+    ],
   };
-  assert.deepEqual(sampleMotion(mixed, 1), { angle: 20, x: 20, y: 0, active: true, done: false });
-  assert.deepEqual(sampleMotion(mixed, 2), { angle: 30, x: 40, y: 0, active: true, done: false });
+  assert.deepEqual(sampleMotion(mixed, 1), {
+    angle: 20,
+    x: 20,
+    y: 0,
+    scale: 0.75,
+    active: true,
+    done: false,
+  });
+  assert.deepEqual(sampleMotion(mixed, 2), {
+    angle: 30,
+    x: 40,
+    y: 0,
+    scale: 1,
+    active: true,
+    done: false,
+  });
   const held = {
     delay: 0,
     duration: 2,
     rotation: [{ at: 0, angle: 12 }],
     translate: [{ at: 0, x: 9, y: 8 }],
+    scale: [{ at: 0, value: 2 }],
   };
-  assert.deepEqual(sampleMotion(held, 1), { angle: 12, x: 9, y: 8, active: true, done: false });
+  assert.deepEqual(sampleMotion(held, 1), {
+    angle: 12,
+    x: 9,
+    y: 8,
+    scale: 2,
+    active: true,
+    done: false,
+  });
+});
+
+test('paused position editing updates only the current motion keyframe', () => {
+  const { service, pageId } = pageService();
+  const layerId = service.execute({ type: 'layer.add', pageId, kind: 'text' }).id!;
+  service.execute({ type: 'layer.patch', pageId, layerId, patch: { motion } });
+  const before = service.project.pages[0].layers[0].motion!;
+  const updated = setMotionTranslationAt(before, 1.5, 44, 22);
+  assert.deepEqual(
+    updated.translate.map((key) => [key.at, key.x, key.y]),
+    [
+      [0, 0, 0],
+      [1.5, 44, 22],
+      [2, 100, 50],
+    ],
+  );
+  assert.deepEqual(updated.rotation, before.rotation);
+  assert.deepEqual(updated.scale, before.scale);
+  assert.equal(updated.duration, before.duration);
+  assert.equal(before.translate.length, 2);
 });
 
 test('layer visibility starts at appearAt and playback state combines motion', () => {
@@ -316,6 +434,7 @@ test('layer visibility starts at appearAt and playback state combines motion', (
     angle: 0,
     x: 0,
     y: 0,
+    scale: 1,
     active: false,
     done: false,
   });
@@ -324,6 +443,7 @@ test('layer visibility starts at appearAt and playback state combines motion', (
   assert.equal(state.angle, 60);
   assert.equal(state.x, 75);
   assert.equal(state.y, 37.5);
+  assert.equal(state.scale, 1);
   service.execute({ type: 'layer.patch', pageId, layerId, patch: { visible: false } });
   assert.equal(layerVisibleAt(service.project.pages[0].layers[0], 99), false);
 });

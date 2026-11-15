@@ -81,11 +81,11 @@ function timelineExtent(project: Project, page: Page) {
 }
 
 function blankMotion(): Motion {
-  return { delay: 0, duration: 2, rotation: [], translate: [] };
+  return { delay: 0, duration: 2, rotation: [], translate: [], scale: [] };
 }
 
 function enabledMotion(): Motion {
-  return { delay: 0, duration: 2, rotation: [{ at: 0, angle: 0 }], translate: [] };
+  return { delay: 0, duration: 2, rotation: [{ at: 0, angle: 0 }], translate: [], scale: [] };
 }
 
 function normalizeRotation(keys: Motion['rotation'], duration: number): Motion['rotation'] {
@@ -118,13 +118,31 @@ function normalizeTranslate(keys: Motion['translate'], duration: number): Motion
   return result;
 }
 
+function normalizeScale(keys: Motion['scale'], duration: number): Motion['scale'] {
+  const sorted = keys
+    .filter((key) => Number.isFinite(key.at) && Number.isFinite(key.value))
+    .sort((left, right) => left.at - right.at);
+  const result: Motion['scale'] = [];
+  for (const key of sorted) {
+    const at = clamp(roundTime(key.at, 0.01), 0, duration);
+    const value = clamp(key.value, 0.01, 100);
+    const previous = result[result.length - 1];
+    if (previous && Math.abs(previous.at - at) < 0.005)
+      result[result.length - 1] = { ...key, at, value };
+    else result.push({ ...key, at, value });
+    if (result.length >= 64) break;
+  }
+  return result;
+}
+
 function normalizeMotion(next: Motion): Motion | null {
   const duration = clamp(finite(next.duration, 2), 0.1, PAGE_TIME_LIMIT);
   const delay = clamp(finite(next.delay, 0), 0, PAGE_TIME_LIMIT);
   const rotation = normalizeRotation(next.rotation, duration);
   const translate = normalizeTranslate(next.translate, duration);
-  if (!rotation.length && !translate.length) return null;
-  return { delay, duration, rotation, translate };
+  const scale = normalizeScale(next.scale, duration);
+  if (!rotation.length && !translate.length && !scale.length) return null;
+  return { delay, duration, rotation, translate, scale };
 }
 
 function CommitNumber({
@@ -164,6 +182,117 @@ function CommitNumber({
   );
 }
 
+export function EffectStack({
+  layer,
+  onPatch,
+}: {
+  layer: Layer;
+  onPatch: (patch: LayerPatch) => void;
+}) {
+  const motion = layer.motion;
+  const crop = layer.crop;
+  const opacity = layer.opacity;
+  const fade = layer.effect.type === 'fade';
+
+  function toggleMotion(enabled: boolean) {
+    onPatch({ motion: enabled ? enabledMotion() : null });
+  }
+  function toggleCrop(enabled: boolean) {
+    if (layer.type !== 'image') return;
+    onPatch({ crop: enabled ? { x: 0, y: 0, width: 1, height: 1 } : null });
+  }
+  function toggleOpacity(enabled: boolean) {
+    onPatch({ opacity: enabled ? { value: 1 } : null });
+  }
+  function toggleFade(enabled: boolean) {
+    onPatch({ effect: { ...layer.effect, type: enabled ? 'fade' : 'none' } });
+  }
+  function addEffect(kind: string) {
+    if (kind === 'motion' && !motion) toggleMotion(true);
+    else if (kind === 'crop' && !crop) toggleCrop(true);
+    else if (kind === 'opacity' && !opacity) toggleOpacity(true);
+    else if (kind === 'fade' && !fade) toggleFade(true);
+  }
+
+  return (
+    <section className="timeline-effect-stack" aria-label="效果组件">
+      <div className="timeline-effect-head">
+        <strong>效果</strong>
+        <select
+          aria-label="添加效果"
+          value=""
+          onChange={(event) => {
+            addEffect(event.target.value);
+            event.currentTarget.value = '';
+          }}
+        >
+          <option value="">＋ 添加效果</option>
+          {!motion && <option value="motion">运动</option>}
+          {layer.type === 'image' && !crop && <option value="crop">裁剪</option>}
+          {!opacity && <option value="opacity">不透明度</option>}
+          {!fade && <option value="fade">进场淡入</option>}
+          <option value="time-remap" disabled>
+            时间重映射（后续）
+          </option>
+        </select>
+      </div>
+      <div className="timeline-effect-row">
+        <label>
+          <input
+            type="checkbox"
+            checked={Boolean(motion)}
+            onChange={(event) => toggleMotion(event.target.checked)}
+          />
+          <span className="timeline-effect-fx">fx</span>
+          <strong>运动</strong>
+        </label>
+        <small>位置 · 缩放 · 旋转 · 轴点</small>
+      </div>
+      {layer.type === 'image' && (
+        <div className="timeline-effect-row">
+          <label>
+            <input
+              type="checkbox"
+              checked={Boolean(crop)}
+              onChange={(event) => toggleCrop(event.target.checked)}
+            />
+            <span className="timeline-effect-fx">fx</span>
+            <strong>裁剪</strong>
+          </label>
+          <small>非破坏取景</small>
+        </div>
+      )}
+      <div className="timeline-effect-row">
+        <label>
+          <input
+            type="checkbox"
+            checked={Boolean(opacity)}
+            onChange={(event) => toggleOpacity(event.target.checked)}
+          />
+          <span className="timeline-effect-fx">fx</span>
+          <strong>不透明度</strong>
+        </label>
+        <small>{opacity ? Math.round(opacity.value * 100) + '%' : '未启用'}</small>
+      </div>
+      <div className="timeline-effect-row">
+        <label>
+          <input
+            type="checkbox"
+            checked={fade}
+            onChange={(event) => toggleFade(event.target.checked)}
+          />
+          <span className="timeline-effect-fx">fx</span>
+          <strong>进场淡入</strong>
+        </label>
+        <small>{fade ? formatSeconds(layer.effect.duration) : '未启用'}</small>
+      </div>
+      <p className="help">
+        启用效果后，在下方面板编辑参数；运动位置只有开启关键帧后才会在播放头处写入动画。
+      </p>
+    </section>
+  );
+}
+
 function LayerTimelineControls({
   layer,
   time,
@@ -180,16 +309,18 @@ function LayerTimelineControls({
   const motion = layer.motion;
   const pivot = layer.pivot ?? DEFAULT_PIVOT;
   const crop = layer.crop;
+  const opacity = layer.opacity;
   const localTime = motion ? clamp(time - layer.appearAt - motion.delay, 0, motion.duration) : 0;
 
   function commitMotion(next: Motion | null) {
     onPatch({ motion: next ? normalizeMotion(next) : null });
   }
 
-  function addKeyframe(kind: 'rotation' | 'translate') {
+  function addKeyframe(kind: 'rotation' | 'translate' | 'scale') {
     const base = motion ?? blankMotion();
     const at = clamp(roundTime(time - layer.appearAt - base.delay, 0.01), 0, base.duration);
-    const existing = kind === 'rotation' ? base.rotation : base.translate;
+    const existing =
+      kind === 'rotation' ? base.rotation : kind === 'translate' ? base.translate : base.scale;
     if (existing.some((key) => Math.abs(key.at - at) < 0.005)) {
       onNotice('播放头处已有关键帧');
       return;
@@ -197,8 +328,9 @@ function LayerTimelineControls({
     const sample = sampleMotion(base, time - layer.appearAt);
     if (kind === 'rotation')
       commitMotion({ ...base, rotation: [...base.rotation, { at, angle: sample.angle }] });
-    else
+    else if (kind === 'translate')
       commitMotion({ ...base, translate: [...base.translate, { at, x: sample.x, y: sample.y }] });
+    else commitMotion({ ...base, scale: [...base.scale, { at, value: sample.scale }] });
   }
 
   function patchRotation(index: number, patch: Partial<Motion['rotation'][number]>) {
@@ -218,6 +350,14 @@ function LayerTimelineControls({
       translate: motion.translate.map((key, position) =>
         position === index ? { ...key, ...patch } : key,
       ),
+    });
+  }
+
+  function patchScale(index: number, patch: Partial<Motion['scale'][number]>) {
+    if (!motion) return;
+    commitMotion({
+      ...motion,
+      scale: motion.scale.map((key, position) => (position === index ? { ...key, ...patch } : key)),
     });
   }
 
@@ -295,81 +435,94 @@ function LayerTimelineControls({
         <p className="help">旋转和平移围绕轴点发生；默认在图层中心。</p>
       </section>
 
-      {layer.type === 'image' ? (
+      {layer.type === 'image' && crop && (
         <section className="timeline-control-section">
-          <div className="timeline-control-heading">非破坏裁剪</div>
-          {crop ? (
-            <>
-              <div className="field-grid timeline-crop-grid">
-                <Field
-                  label="左 %"
-                  type="number"
-                  min={0}
-                  max={100}
-                  step={0.1}
-                  value={percent(crop.x)}
-                  onChange={(value) => setCrop('x', Number(value))}
-                />
-                <Field
-                  label="上 %"
-                  type="number"
-                  min={0}
-                  max={100}
-                  step={0.1}
-                  value={percent(crop.y)}
-                  onChange={(value) => setCrop('y', Number(value))}
-                />
-                <Field
-                  label="宽 %"
-                  type="number"
-                  min={0.1}
-                  max={100}
-                  step={0.1}
-                  value={percent(crop.width)}
-                  onChange={(value) => setCrop('width', Number(value))}
-                />
-                <Field
-                  label="高 %"
-                  type="number"
-                  min={0.1}
-                  max={100}
-                  step={0.1}
-                  value={percent(crop.height)}
-                  onChange={(value) => setCrop('height', Number(value))}
-                />
-              </div>
-              <button type="button" onClick={() => onPatch({ crop: null })}>
-                恢复全图
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => onPatch({ crop: { x: 0, y: 0, width: 1, height: 1 } })}
-              >
-                启用裁剪
-              </button>
-              <p className="help">
-                裁剪只改变取景范围，不修改素材文件；图层框就是裁剪后的可见区域。
-              </p>
-            </>
-          )}
+          <div className="timeline-control-heading">裁剪参数</div>
+          <div className="field-grid timeline-crop-grid">
+            <Field
+              label="左 %"
+              type="number"
+              min={0}
+              max={100}
+              step={0.1}
+              value={percent(crop.x)}
+              onChange={(value) => setCrop('x', Number(value))}
+            />
+            <Field
+              label="上 %"
+              type="number"
+              min={0}
+              max={100}
+              step={0.1}
+              value={percent(crop.y)}
+              onChange={(value) => setCrop('y', Number(value))}
+            />
+            <Field
+              label="宽 %"
+              type="number"
+              min={0.1}
+              max={100}
+              step={0.1}
+              value={percent(crop.width)}
+              onChange={(value) => setCrop('width', Number(value))}
+            />
+            <Field
+              label="高 %"
+              type="number"
+              min={0.1}
+              max={100}
+              step={0.1}
+              value={percent(crop.height)}
+              onChange={(value) => setCrop('height', Number(value))}
+            />
+          </div>
+          <p className="help">裁剪只改变取景范围，不修改素材文件；图层框就是裁剪后的可见区域。</p>
         </section>
-      ) : (
-        <p className="help">裁剪只适用于图片图层。</p>
+      )}
+
+      {opacity && (
+        <section className="timeline-control-section">
+          <div className="timeline-control-heading">不透明度参数</div>
+          <Field
+            label="不透明度 %"
+            type="number"
+            min={0}
+            max={100}
+            step={1}
+            value={percent(opacity.value)}
+            onChange={(value) =>
+              onPatch({
+                opacity: { value: clamp(finite(Number(value), 100) / 100, 0, 1) },
+              })
+            }
+          />
+        </section>
+      )}
+
+      {layer.effect.type === 'fade' && (
+        <section className="timeline-control-section">
+          <div className="timeline-control-heading">进场淡入参数</div>
+          <Field
+            label="时长（秒）"
+            type="number"
+            min={0.1}
+            max={3}
+            step={0.1}
+            value={layer.effect.duration}
+            onChange={(value) =>
+              onPatch({
+                effect: {
+                  ...layer.effect,
+                  duration: clamp(finite(Number(value), 0.5), 0.1, 3),
+                },
+              })
+            }
+          />
+        </section>
       )}
 
       <section className="timeline-control-section">
-        <div className="timeline-control-heading">位移与旋转关键帧</div>
-        <label className="checkbox timeline-motion-toggle">
-          <input
-            type="checkbox"
-            checked={Boolean(motion)}
-            onChange={(event) => commitMotion(event.target.checked ? enabledMotion() : null)}
-          />
-          启用运动
-        </label>
+        <div className="timeline-control-heading">运动属性与关键帧</div>
         {motion ? (
           <>
             <div className="field-grid">
@@ -396,6 +549,97 @@ function LayerTimelineControls({
               播放头在运动内 {formatSeconds(localTime)}；关键帧之间线性过渡，结束保持末帧。
             </p>
             <div className="timeline-keyframes">
+              <div className="timeline-keyframes-head">
+                <strong>位置</strong>
+                <button type="button" onClick={() => addKeyframe('translate')}>
+                  ＋ 播放头处
+                </button>
+              </div>
+              {motion.translate.map((key, index) => (
+                <div className="timeline-keyframe-row" key={'translate-' + index}>
+                  <CommitNumber
+                    value={key.at}
+                    label={'位置帧 ' + (index + 1) + ' 时间（秒）'}
+                    min={0}
+                    max={motion.duration}
+                    onCommit={(at) => patchTranslate(index, { at })}
+                  />
+                  <span className="timeline-unit">秒</span>
+                  <CommitNumber
+                    value={key.x}
+                    label={'位置帧 ' + (index + 1) + ' X（像素）'}
+                    min={-20000}
+                    max={20000}
+                    step={1}
+                    onCommit={(x) => patchTranslate(index, { x })}
+                  />
+                  <CommitNumber
+                    value={key.y}
+                    label={'位置帧 ' + (index + 1) + ' Y（像素）'}
+                    min={-20000}
+                    max={20000}
+                    step={1}
+                    onCommit={(y) => patchTranslate(index, { y })}
+                  />
+                  <button
+                    type="button"
+                    aria-label={'移除位置帧 ' + (index + 1)}
+                    onClick={() =>
+                      commitMotion({
+                        ...motion,
+                        translate: motion.translate.filter((_, position) => position !== index),
+                      })
+                    }
+                  >
+                    移除
+                  </button>
+                </div>
+              ))}
+              {!motion.translate.length && <p className="help">还没有位置关键帧。</p>}
+
+              <div className="timeline-keyframes-head">
+                <strong>缩放</strong>
+                <button type="button" onClick={() => addKeyframe('scale')}>
+                  ＋ 播放头处
+                </button>
+              </div>
+              {motion.scale.map((key, index) => (
+                <div className="timeline-keyframe-row" key={'scale-' + index}>
+                  <CommitNumber
+                    value={key.at}
+                    label={'缩放帧 ' + (index + 1) + ' 时间（秒）'}
+                    min={0}
+                    max={motion.duration}
+                    onCommit={(at) => patchScale(index, { at })}
+                  />
+                  <span className="timeline-unit">秒</span>
+                  <CommitNumber
+                    value={key.value * 100}
+                    label={'缩放帧 ' + (index + 1) + ' 比例'}
+                    min={1}
+                    max={10000}
+                    step={1}
+                    onCommit={(value) =>
+                      patchScale(index, { value: clamp(finite(value, 100) / 100, 0.01, 100) })
+                    }
+                  />
+                  <span className="timeline-unit">%</span>
+                  <button
+                    type="button"
+                    aria-label={'移除缩放帧 ' + (index + 1)}
+                    onClick={() =>
+                      commitMotion({
+                        ...motion,
+                        scale: motion.scale.filter((_, position) => position !== index),
+                      })
+                    }
+                  >
+                    移除
+                  </button>
+                </div>
+              ))}
+              {!motion.scale.length && <p className="help">还没有缩放关键帧。</p>}
+
               <div className="timeline-keyframes-head">
                 <strong>旋转</strong>
                 <button type="button" onClick={() => addKeyframe('rotation')}>
@@ -436,64 +680,10 @@ function LayerTimelineControls({
                 </div>
               ))}
               {!motion.rotation.length && <p className="help">还没有旋转关键帧。</p>}
-              <div className="timeline-keyframes-head">
-                <strong>位移</strong>
-                <button type="button" onClick={() => addKeyframe('translate')}>
-                  ＋ 播放头处
-                </button>
-              </div>
-              {motion.translate.map((key, index) => (
-                <div className="timeline-keyframe-row" key={'translate-' + index}>
-                  <CommitNumber
-                    value={key.at}
-                    label={'位移帧 ' + (index + 1) + ' 时间（秒）'}
-                    min={0}
-                    max={motion.duration}
-                    onCommit={(at) => patchTranslate(index, { at })}
-                  />
-                  <span className="timeline-unit">秒</span>
-                  <CommitNumber
-                    value={key.x}
-                    label={'位移帧 ' + (index + 1) + ' X（像素）'}
-                    min={-20000}
-                    max={20000}
-                    step={1}
-                    onCommit={(x) => patchTranslate(index, { x })}
-                  />
-                  <CommitNumber
-                    value={key.y}
-                    label={'位移帧 ' + (index + 1) + ' Y（像素）'}
-                    min={-20000}
-                    max={20000}
-                    step={1}
-                    onCommit={(y) => patchTranslate(index, { y })}
-                  />
-                  <button
-                    type="button"
-                    aria-label={'移除位移帧 ' + (index + 1)}
-                    onClick={() =>
-                      commitMotion({
-                        ...motion,
-                        translate: motion.translate.filter((_, position) => position !== index),
-                      })
-                    }
-                  >
-                    移除
-                  </button>
-                </div>
-              ))}
-              {!motion.translate.length && <p className="help">还没有位移关键帧。</p>}
             </div>
           </>
         ) : (
-          <div className="row">
-            <button type="button" onClick={() => addKeyframe('rotation')}>
-              ＋ 旋转帧
-            </button>
-            <button type="button" onClick={() => addKeyframe('translate')}>
-              ＋ 位移帧
-            </button>
-          </div>
+          <p className="help">在“效果”组件中启用运动后，才能编辑位置、缩放与旋转关键帧。</p>
         )}
       </section>
     </div>
@@ -1252,6 +1442,11 @@ export function PageTimeline({
                                   key,
                                   at: layer.appearAt + layer.motion!.delay + key.at,
                                 })),
+                                ...layer.motion.scale.map((key) => ({
+                                  kind: 'scale' as const,
+                                  key,
+                                  at: layer.appearAt + layer.motion!.delay + key.at,
+                                })),
                               ] as const
                             ).map((mark) => (
                               <button
@@ -1263,7 +1458,9 @@ export function PageTimeline({
                                 aria-label={
                                   mark.kind === 'rotation'
                                     ? '旋转关键帧 ' + formatSeconds(mark.at)
-                                    : '位移关键帧 ' + formatSeconds(mark.at)
+                                    : mark.kind === 'scale'
+                                      ? '缩放关键帧 ' + formatSeconds(mark.at)
+                                      : '位置关键帧 ' + formatSeconds(mark.at)
                                 }
                                 title={
                                   mark.kind === 'rotation'
@@ -1271,12 +1468,17 @@ export function PageTimeline({
                                       (mark.key as { angle: number }).angle +
                                       '° @ ' +
                                       formatSeconds(mark.at)
-                                    : '位移 ' +
-                                      (mark.key as { x: number; y: number }).x +
-                                      ', ' +
-                                      (mark.key as { x: number; y: number }).y +
-                                      ' @ ' +
-                                      formatSeconds(mark.at)
+                                    : mark.kind === 'scale'
+                                      ? '缩放 ' +
+                                        Math.round((mark.key as { value: number }).value * 100) +
+                                        '% @ ' +
+                                        formatSeconds(mark.at)
+                                      : '位置 ' +
+                                        (mark.key as { x: number; y: number }).x +
+                                        ', ' +
+                                        (mark.key as { x: number; y: number }).y +
+                                        ' @ ' +
+                                        formatSeconds(mark.at)
                                 }
                                 style={{ left: mark.at * pxPerSecond }}
                                 onClick={() => {

@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { PanelTabs } from './WorkspaceFrame';
 import type { Command, Layer, Page, Project } from '../core/project';
-import { DurationField, LayerEffectSelect, TransitionSelect } from './EffectControls';
+import { DurationField, TransitionSelect } from './EffectControls';
+import { EffectStack } from './PageTimeline';
 import { imageMissing } from './media';
 import { Field } from './RibbonControls';
 
@@ -43,7 +44,7 @@ export function PageInspector({
             ['page', '页面'],
             ['layer', '图层'],
             ['transition', '转场'],
-            ['animation', '动画'],
+            ['animation', '效果'],
             ['audio', '音频'],
           ]}
           value={active}
@@ -51,7 +52,7 @@ export function PageInspector({
         />
       )}
       {!layer && ['layer', 'animation'].includes(active) && (
-        <p className="empty-note">选择一个图层以编辑属性或动画。</p>
+        <p className="empty-note">选择一个图层以编辑属性或效果。</p>
       )}
       <div className="panel-title">
         {
@@ -59,7 +60,7 @@ export function PageInspector({
             page: '页面属性',
             layer: '图层属性',
             transition: '页面转场',
-            animation: '进场动画',
+            animation: '效果组件',
             audio: '页面音频',
           }[active]
         }
@@ -219,30 +220,17 @@ export function PageInspector({
             </label>
           </div>
           <div hidden={active !== 'animation'}>
-            <LayerEffectSelect
-              value={layer.effect.type}
-              onChange={(type) =>
+            <EffectStack
+              layer={layer}
+              onPatch={(patch) =>
                 onCommand({
                   type: 'layer.patch',
                   pageId: page.id,
                   layerId: layer.id,
-                  patch: { effect: { ...layer.effect, type } },
+                  patch,
                 })
               }
             />
-            {layer.effect.type === 'fade' && (
-              <DurationField
-                value={layer.effect.duration}
-                onChange={(duration) =>
-                  onCommand({
-                    type: 'layer.patch',
-                    pageId: page.id,
-                    layerId: layer.id,
-                    patch: { effect: { ...layer.effect, duration } },
-                  })
-                }
-              />
-            )}
           </div>
           <div hidden={active !== 'layer'}>
             <div className="row">

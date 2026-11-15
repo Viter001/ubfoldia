@@ -96,6 +96,7 @@ test('delayed rotation and translation keyframes reach the preview transform', (
           { at: 0, x: 0, y: 0 },
           { at: 2, x: 100, y: 50 },
         ],
+        scale: [],
       },
     },
   });
@@ -129,12 +130,38 @@ test('delayed motion starts after the layer appears, not at page entry', () => {
           { at: 0, x: 0, y: 0 },
           { at: 2, x: 100, y: 50 },
         ],
+        scale: [],
       },
     },
   });
   assert.doesNotMatch(render(service, 2.5), /rotate\(/);
   assert.match(render(service, 4.5), /rotate\(67.5deg\)/);
   assert.match(render(service, 6), /rotate\(90deg\)/);
+});
+
+test('scale keyframes and the opacity effect reach the rendered layer', () => {
+  const { service, pageId, layerId } = sceneService();
+  service.execute({
+    type: 'layer.patch',
+    pageId,
+    layerId,
+    patch: {
+      opacity: { value: 0.45 },
+      motion: {
+        delay: 0,
+        duration: 2,
+        rotation: [],
+        translate: [],
+        scale: [
+          { at: 0, value: 0.5 },
+          { at: 2, value: 1.5 },
+        ],
+      },
+    },
+  });
+  const style = render(service, 1);
+  assert.match(style, /scale\(1\)/);
+  assert.match(style, /opacity:0\.45/);
 });
 
 test('hidden layers stay hidden in preview regardless of timing', () => {

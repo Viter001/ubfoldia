@@ -9,6 +9,8 @@ export type MotionSample = {
   /** Page-pixel translation applied after rotation around the pivot. */
   x: number;
   y: number;
+  /** Uniform scale around the pivot; 1 keeps the layer's authored size. */
+  scale: number;
   /** True while the delayed motion window is running. */
   active: boolean;
   /** True once the motion window has finished (the final frame is held). */
@@ -25,7 +27,14 @@ export type CropFrame = {
   top: number;
 };
 
-const identity = (): MotionSample => ({ angle: 0, x: 0, y: 0, active: false, done: false });
+const identity = (): MotionSample => ({
+  angle: 0,
+  x: 0,
+  y: 0,
+  scale: 1,
+  active: false,
+  done: false,
+});
 
 /**
  * Linear keyframe sampling. Values before the first key and after the last key
@@ -76,13 +85,48 @@ export function sampleMotion(motion: Motion | null | undefined, elapsed: number)
     (key) => ({ x: key.x, y: key.y }),
     (from, to, t) => ({ x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t }),
   ) ?? { x: 0, y: 0 };
+  const scale =
+    sampleKeyframes(
+      motion.scale,
+      local,
+      (key) => key.value,
+      (from, to, t) => from + (to - from) * t,
+    ) ?? 1;
   return {
     angle,
     x: translation.x,
     y: translation.y,
+    scale,
     active: elapsed >= start && elapsed < end,
     done: elapsed >= end,
   };
+}
+
+/**
+ * Inserts or updates one position keyframe inside an enabled motion effect.
+ * The keyframe time is local to the motion window and is sorted with existing
+ * keys so sampling stays deterministic. A full track updates the nearest key
+ * instead of silently exceeding the model limit.
+ */
+export function setMotionTranslationAt(
+  motion: Motion,
+  localAt: number,
+  x: number,
+  y: number,
+): Motion {
+  const at = Math.max(0, Math.min(motion.duration, Number.isFinite(localAt) ? localAt : 0));
+  const keys = motion.translate.map((key) => ({ ...key }));
+  const index = keys.findIndex((key) => Math.abs(key.at - at) < 0.005);
+  if (index >= 0) keys[index] = { at, x, y };
+  else if (keys.length < 64) keys.push({ at, x, y });
+  else {
+    let nearest = 0;
+    for (let position = 1; position < keys.length; position += 1)
+      if (Math.abs(keys[position].at - at) < Math.abs(keys[nearest].at - at)) nearest = position;
+    keys[nearest] = { at, x, y };
+  }
+  keys.sort((left, right) => left.at - right.at);
+  return { ...motion, translate: keys };
 }
 
 /** Playback visibility combines the authoring toggle with the start offset. */

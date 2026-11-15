@@ -25,6 +25,10 @@ const translationKeyframe = z
     y: number.min(-20000).max(20000),
   })
   .strict();
+const scaleKeyframe = z
+  .object({ at: number.min(0).max(PAGE_TIME_LIMIT), value: number.min(0.01).max(100) })
+  .strict();
+const opacity = z.object({ value: number.min(0).max(1) }).strict();
 const motion = z
   .object({
     delay: number.min(0).max(PAGE_TIME_LIMIT),
@@ -37,10 +41,14 @@ const motion = z
       .array(translationKeyframe)
       .max(64)
       .default(() => []),
+    scale: z
+      .array(scaleKeyframe)
+      .max(64)
+      .default(() => []),
   })
   .strict()
   .superRefine((value, ctx) => {
-    if (!value.rotation.length && !value.translate.length)
+    if (!value.rotation.length && !value.translate.length && !value.scale.length)
       ctx.addIssue({
         code: 'custom',
         path: ['rotation'],
@@ -49,6 +57,7 @@ const motion = z
     for (const [name, keys] of [
       ['rotation', value.rotation],
       ['translate', value.translate],
+      ['scale', value.scale],
     ] as const) {
       let previous = -Infinity;
       for (let index = 0; index < keys.length; index += 1) {
@@ -85,8 +94,10 @@ const layer = z
     crop: crop.nullable().default(null),
     /** Normalized rotation/scale origin inside the layer frame. */
     pivot: pivot.default(() => ({ x: 0.5, y: 0.5 })),
-    /** Delayed rotation and translation keyframes, relative to page entry. */
+    /** Delayed position, rotation and scale keyframes, relative to page entry. */
     motion: motion.nullable().default(null),
+    /** Optional opacity effect; null keeps the layer fully opaque. */
+    opacity: opacity.nullable().default(null),
     text: z.string().max(100000).optional(),
     assetId: id.optional(),
     fontSize: number.min(1).max(500),
@@ -176,6 +187,7 @@ const layerPatchSchema = z
     crop: crop.nullable(),
     pivot,
     motion: motion.nullable(),
+    opacity: opacity.nullable(),
     text: z.string().max(100000),
     assetId: id,
     fontSize: number.min(1).max(500),
@@ -282,8 +294,10 @@ export type Layer = Page['layers'][number];
 export type Asset = Project['assets'][number];
 /** Non-destructive source rectangle; all values are normalized to the image. */
 export type Crop = NonNullable<Layer['crop']>;
-/** Delayed rotation/translation keyframes, relative to page entry. */
+/** Delayed position/rotation/scale keyframes, relative to page entry. */
 export type Motion = NonNullable<Layer['motion']>;
+/** Optional static opacity effect. */
+export type OpacityEffect = NonNullable<Layer['opacity']>;
 /** Page audio track, including its page-local start offset. */
 export type Track = NonNullable<Page['music']>;
 /** Input track accepted by page.patch; startAt defaults to 0 when omitted. */
@@ -389,6 +403,7 @@ function newLayer(p: Project, kind: 'text' | 'image', assetId?: string): Layer {
     crop: null,
     pivot: { x: 0.5, y: 0.5 },
     motion: null,
+    opacity: null,
     ...(kind === 'image' ? { assetId } : { text: '在这里写下你的故事' }),
     fontSize: 40,
     color: '#283b35',

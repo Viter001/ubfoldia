@@ -3,6 +3,7 @@ import { WorkspacePanelGroup } from './WorkspacePanelGroup';
 import { WorkspaceFrame } from './WorkspaceFrame';
 import type { useWorkspaceLayout } from './useWorkspaceLayout';
 import type { Command, Layer, Page, Project } from '../core/project';
+import { sampleMotion, setMotionTranslationAt } from '../core/timeline';
 import { AssetLibrary } from './AssetLibrary';
 import { PageInspector } from './PageInspector';
 import { PageTimeline } from './PageTimeline';
@@ -109,6 +110,27 @@ export function PageWorkspace({
     />
   );
   const previewing = timelineTime !== null;
+  function moveLayer(layerId: string, patch: Partial<Layer>) {
+    const target = page.layers.find((item) => item.id === layerId);
+    const motion = target?.motion;
+    // With position keyframes enabled, a paused canvas edit writes the current
+    // position keyframe. Without them, the drag changes the layer's default
+    // position, matching an enabled effect with a static property.
+    if (previewing && timelineTime !== null && target && motion && motion.translate.length) {
+      const elapsed = timelineTime - target.appearAt;
+      const sample = sampleMotion(motion, elapsed);
+      const x = sample.x + (patch.x ?? target.x) - target.x;
+      const y = sample.y + (patch.y ?? target.y) - target.y;
+      onCommand({
+        type: 'layer.patch',
+        pageId: page.id,
+        layerId,
+        patch: { motion: setMotionTranslationAt(motion, elapsed - motion.delay, x, y) },
+      });
+      return;
+    }
+    onCommand({ type: 'layer.patch', pageId: page.id, layerId, patch });
+  }
   return (
     <WorkspaceFrame mode="page" {...workspace}>
       {group('left')}
@@ -129,9 +151,7 @@ export function PageWorkspace({
               selected={selectedLayerId}
               elapsed={previewing ? timelineTime : undefined}
               onSelect={onSelectLayer}
-              onMove={(layerId, patch) =>
-                onCommand({ type: 'layer.patch', pageId: page.id, layerId, patch })
-              }
+              onMove={moveLayer}
             />
             <div className="canvas-hint">
               {previewing
