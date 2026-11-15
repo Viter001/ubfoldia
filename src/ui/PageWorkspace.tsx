@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { WorkspacePanelGroup } from './WorkspacePanelGroup';
-import { WorkspaceFrame } from './WorkspaceFrame';
+import { PageFrame } from './PageHFrame';
 import type { useWorkspaceLayout } from './useWorkspaceLayout';
 import type { Command, Layer, Page, Project } from '../core/project';
 import { sampleMotion, setMotionTranslationAt } from '../core/timeline';
@@ -131,50 +131,60 @@ export function PageWorkspace({
     }
     onCommand({ type: 'layer.patch', pageId: page.id, layerId, patch });
   }
-  return (
-    <WorkspaceFrame mode="page" {...workspace}>
-      {group('left')}
-      <main className="editor-canvas" data-timeline-host="true">
-        <div className="timeline-host">
-          <div className="page-stage">
-            <div className="canvas-caption">
-              <span>{page.name}</span>
-              <span>
-                {project.width} × {project.height}
-              </span>
-            </div>
-            <Scene
-              project={project}
-              page={page}
-              missing={missing}
-              editing
-              selected={selectedLayerId}
-              elapsed={previewing ? timelineTime : undefined}
-              onSelect={onSelectLayer}
-              onMove={moveLayer}
-            />
-            <div className="canvas-hint">
-              {previewing
-                ? '预览中 · 可直接拖动图层 · 拖动播放头或按空格播放 · Esc 返回编辑'
-                : '拖动图层定位 · 右下角调整尺寸 · 下方时间线控制出现、裁剪与关键帧'}
-            </div>
+  const canvas = (
+    <main className="editor-canvas" data-timeline-host="true">
+      <div className="timeline-host">
+        <div className="page-stage">
+          <div className="canvas-caption">
+            <span>{page.name}</span>
+            <span>
+              {project.width} × {project.height}
+            </span>
           </div>
-          <PageTimeline
+          <Scene
             project={project}
             page={page}
-            selectedLayerId={selectedLayerId}
-            time={timelineTime ?? 0}
-            previewing={previewing}
-            onPreviewTime={setTimelineTime}
-            onSelectLayer={onSelectLayer}
-            onCommand={onCommand}
             missing={missing}
-            onPlay={onPlay}
-            onStop={onStop}
+            editing
+            selected={selectedLayerId}
+            elapsed={previewing ? timelineTime : undefined}
+            onSelect={onSelectLayer}
+            onMove={moveLayer}
           />
+          <div className="canvas-hint">
+            {previewing
+              ? '预览中 · 可直接拖动图层 · 拖动播放头或按空格播放 · Esc 返回编辑'
+              : '拖动图层定位 · 右下角调整尺寸 · 下方时间线控制出现、裁剪与关键帧'}
+          </div>
         </div>
-      </main>
-      {group('right')}
-    </WorkspaceFrame>
+      </div>
+    </main>
+  );
+  const timeline = (
+    <PageTimeline
+      project={project}
+      page={page}
+      selectedLayerId={selectedLayerId}
+      time={timelineTime ?? 0}
+      previewing={previewing}
+      onPreviewTime={setTimelineTime}
+      onSelectLayer={onSelectLayer}
+      onCommand={onCommand}
+      missing={missing}
+      onPlay={onPlay}
+      onStop={onStop}
+    />
+  );
+  return (
+    <PageFrame
+      layout={workspace.layout}
+      patch={workspace.patch}
+      regions={{
+        left: group('left'),
+        top: canvas,
+        bottom: timeline,
+        right: group('right'),
+      }}
+    />
   );
 }

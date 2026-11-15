@@ -5,6 +5,7 @@ import { applyTheme, loadTheme } from './themes';
 import './style.css';
 import './timeline.css';
 import './panel-lab.css';
+import './page-frame.css';
 
 applyTheme(loadTheme());
 createRoot(document.getElementById('root')!).render(

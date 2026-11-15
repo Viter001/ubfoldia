@@ -414,6 +414,7 @@ export function App() {
         <>
           <CommandRibbon
             workspaceControls={workspaceControls}
+            workspace={workspace}
             group={commandGroup}
             theme={theme}
             onTheme={(next) => setTheme(next)}

@@ -1,0 +1,186 @@
+/*
+ * Page editor H frame: canvas (center top), timeline (center bottom) and both panel
+ * groups share the accepted lab geometry. Regions are absolute percentages so hiding
+ * one hands its space to the neighbours instead of leaving a hole.
+ */
+
+.workspace-regions[data-page-h-frame] {
+  position: relative;
+  display: block;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.page-h-region {
+  position: absolute;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.page-h-region > * {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.page-h-region-left,
+.page-h-region-right {
+  background: var(--panel);
+}
+
+.page-region-leaf > .workspace-panel-group {
+  width: 100%;
+  min-width: 0;
+}
+
+.page-h-region-top .editor-canvas {
+  flex: 1;
+  padding: 0;
+}
+
+.page-h-region-bottom .page-timeline {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+
+.page-h-bar {
+  position: absolute;
+  z-index: 12;
+  background: transparent;
+  touch-action: none;
+}
+
+.page-h-bar::after {
+  content: '';
+  position: absolute;
+  background: color-mix(in srgb, var(--accent) 30%, var(--border-strong));
+  opacity: 0.55;
+}
+
+.page-h-bar:hover::after,
+.page-h-bar:focus-visible::after {
+  background: var(--accent);
+  opacity: 1;
+}
+
+.page-h-bar-left,
+.page-h-bar-right,
+.page-h-bar-side {
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  transform: translateX(-50%);
+  cursor: col-resize;
+}
+
+.page-h-bar-left::after,
+.page-h-bar-right::after,
+.page-h-bar-side::after {
+  top: 0;
+  bottom: 0;
+  left: 5px;
+  width: 2px;
+}
+
+.page-h-bar-middle {
+  height: 12px;
+  transform: translateY(-50%);
+  cursor: row-resize;
+}
+
+.page-h-bar-middle::after {
+  top: 5px;
+  right: 0;
+  left: 0;
+  height: 2px;
+}
+
+.page-h-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--muted);
+  text-align: center;
+  background:
+    radial-gradient(
+      circle at 50% 45%,
+      color-mix(in srgb, var(--accent) 8%, transparent),
+      transparent 58%
+    ),
+    repeating-linear-gradient(
+      45deg,
+      transparent 0 14px,
+      color-mix(in srgb, var(--border) 30%, transparent) 14px 15px
+    );
+}
+
+.page-h-empty strong {
+  color: var(--text);
+  font-size: 14px;
+  letter-spacing: 0.04em;
+}
+
+.page-h-empty small {
+  max-width: 360px;
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.page-frame-ribbon-note {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.page-region-leaf {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.page-region-leaf > :first-child {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.page-region-placeholder {
+  align-self: center;
+  text-align: center;
+  color: var(--muted);
+}
+.page-leaf-menu {
+  position: absolute;
+  z-index: 5;
+  right: 4px;
+  bottom: 4px;
+  font-size: 11px;
+}
+.page-leaf-menu summary {
+  cursor: pointer;
+  padding: 2px 5px;
+  background: var(--surface);
+  color: var(--muted);
+}
+.page-leaf-menu > div {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  display: grid;
+  width: max-content;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}

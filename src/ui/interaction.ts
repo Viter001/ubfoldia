@@ -1,6 +1,6 @@
 import type { Project } from '../core/project';
 
-export const COMMAND_GROUPS = ['文件', '开始', '插入', '转场', '动画', '视图'] as const;
+export const COMMAND_GROUPS = ['文件', '开始', '插入', '面板', '转场', '动画', '视图'] as const;
 export type CommandGroup = (typeof COMMAND_GROUPS)[number];
 export type WorkspaceMode = 'flow' | 'page';
 export type LibraryTab = 'layers' | 'assets';

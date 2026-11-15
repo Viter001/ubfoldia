@@ -140,10 +140,10 @@ try {
     .evaluate((el) => getComputedStyle(el).flexWrap);
   visual(toolsWrap === 'nowrap', `command-tools 应横向不换行，实际 flex-wrap: ${toolsWrap}`);
 
-  // 4. Six command tabs with real grouped DOM. Tabs stay pure; context and
+  // 4. Seven command tabs with real grouped DOM. Tabs stay pure; context and
   //    workspace/preview actions share the outer toolbar.
   const tabs = await page.locator('.command-tabs [role="tab"]').allInnerTexts();
-  assert.deepEqual(tabs, ['文件', '开始', '插入', '转场', '动画', '视图']);
+  assert.deepEqual(tabs, ['文件', '开始', '插入', '面板', '转场', '动画', '视图']);
   assert.equal(await page.locator('.workspace-toolbar > nav.command-tabs').count(), 1);
   assert.equal(await page.locator('.command-tabs .workspace-context').count(), 0);
   assert.equal(await page.locator('.workspace-toolbar > .workspace-context').count(), 1);
@@ -395,7 +395,7 @@ try {
   await page.locator('.editor-layout').waitFor();
 
   console.log(
-    'PASS: window chrome, platform bridge, six ribbon tabs, transition and animation edits',
+    'PASS: window chrome, platform bridge, seven ribbon tabs, transition and animation edits',
   );
 } finally {
   await app.evaluate(({ app: electronApp }) => electronApp.exit(0));

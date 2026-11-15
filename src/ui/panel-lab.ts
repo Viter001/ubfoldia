@@ -170,3 +170,25 @@ export function findPanel(node: LabNode, id: string): LabPanel | undefined {
   }
   return undefined;
 }
+
+/** Validate recursive layout data when restoring a local workspace or preset. */
+export function isLabTree(value: unknown): value is LabNode {
+  if (!value || typeof value !== 'object') return false;
+  const n = value as Record<string, unknown>;
+  if (typeof n.id !== 'string') return false;
+  if (n.type === 'panel') return typeof n.title === 'string' && typeof n.tone === 'number';
+  return (
+    n.type === 'split' &&
+    (n.axis === 'x' || n.axis === 'y') &&
+    Array.isArray(n.children) &&
+    n.children.length >= 2 &&
+    n.children.every(
+      (child) =>
+        child &&
+        typeof child.id === 'string' &&
+        Number.isFinite(child.size) &&
+        child.size > 0 &&
+        isLabTree(child.node),
+    )
+  );
+}

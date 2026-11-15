@@ -1,8 +1,11 @@
+import { isLabTree, type LabNode } from './panel-lab';
+import { H_REGION_ORDER, type HRegionKey } from './hFrame';
 export type WorkspaceMode = 'page' | 'flow';
 export type PanelSide = 'left' | 'right';
 export type PanelPlacement = PanelSide | 'hidden';
 
 export type WorkspaceLayout = {
+  regionTrees?: Partial<Record<HRegionKey, LabNode>>;
   leftWidth: number;
   rightWidth: number;
   leftCollapsed: boolean;
@@ -11,6 +14,14 @@ export type WorkspaceLayout = {
   rightPanels: string[];
   leftTab: string;
   rightTab: string;
+  /** H page frame: hide the canvas (center top) without discarding its split ratio. */
+  topCollapsed?: boolean;
+  /** H page frame: hide the timeline (center bottom) without discarding its split ratio. */
+  bottomCollapsed?: boolean;
+  /** H page frame: percent of the center column given to the canvas. */
+  middleSplit?: number;
+  /** H page frame: percent of the width given to the left region when both center regions are hidden. */
+  sideSplit?: number;
 };
 
 export type PanelDefinition = {
@@ -68,6 +79,15 @@ const bounded = (value: unknown, fallback: number, min: number, max: number) =>
     ? Math.round(Math.max(min, Math.min(max, value)))
     : fallback;
 
+export const DEFAULT_MIDDLE_SPLIT = 46;
+export const DEFAULT_SIDE_SPLIT = 50;
+
+/** Optional H-frame ratios survive storage/presets; an absent value means the default. */
+const splitRatio = (value: unknown, min: number, max: number): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value)
+    ? Math.round(Math.max(min, Math.min(max, value)))
+    : undefined;
+
 export function normalizeLayout(raw: unknown, mode: WorkspaceMode): WorkspaceLayout {
   const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
   const d = defaults(safeMode);
@@ -95,7 +115,7 @@ export function normalizeLayout(raw: unknown, mode: WorkspaceMode): WorkspaceLay
     typeof value.rightTab === 'string' && rightPanels.includes(value.rightTab)
       ? value.rightTab
       : (rightPanels[0] ?? '');
-  return {
+  const layout: WorkspaceLayout = {
     leftWidth: bounded(value.leftWidth, d.leftWidth, 180, 480),
     rightWidth: bounded(value.rightWidth, d.rightWidth, 240, 520),
     leftCollapsed: value.leftCollapsed === true,
@@ -105,6 +125,21 @@ export function normalizeLayout(raw: unknown, mode: WorkspaceMode): WorkspaceLay
     leftTab,
     rightTab,
   };
+  // Only store non-default frame state so defaults() stays the plain P1--P3 shape.
+  if (value.topCollapsed === true) layout.topCollapsed = true;
+  if (value.bottomCollapsed === true) layout.bottomCollapsed = true;
+  const middleSplit = splitRatio(value.middleSplit, 10, 90);
+  if (middleSplit !== undefined) layout.middleSplit = middleSplit;
+  const sideSplit = splitRatio(value.sideSplit, 12, 88);
+  if (sideSplit !== undefined) layout.sideSplit = sideSplit;
+  if (safeMode === 'page' && value.regionTrees && typeof value.regionTrees === 'object') {
+    const trees = value.regionTrees as Record<string, unknown>;
+    for (const region of H_REGION_ORDER) {
+      const tree = trees[region];
+      if (isLabTree(tree) && tree.type === 'split') (layout.regionTrees ??= {})[region] = tree;
+    }
+  }
+  return layout;
 }
 
 const sameList = (a: string[], b: string[]) =>
@@ -112,6 +147,7 @@ const sameList = (a: string[], b: string[]) =>
 
 export function layoutsEqual(a: WorkspaceLayout, b: WorkspaceLayout): boolean {
   return (
+    JSON.stringify(a.regionTrees) === JSON.stringify(b.regionTrees) &&
     a.leftWidth === b.leftWidth &&
     a.rightWidth === b.rightWidth &&
     a.leftCollapsed === b.leftCollapsed &&
@@ -119,7 +155,11 @@ export function layoutsEqual(a: WorkspaceLayout, b: WorkspaceLayout): boolean {
     a.leftTab === b.leftTab &&
     a.rightTab === b.rightTab &&
     sameList(a.leftPanels, b.leftPanels) &&
-    sameList(a.rightPanels, b.rightPanels)
+    sameList(a.rightPanels, b.rightPanels) &&
+    !!a.topCollapsed === !!b.topCollapsed &&
+    !!a.bottomCollapsed === !!b.bottomCollapsed &&
+    (a.middleSplit ?? DEFAULT_MIDDLE_SPLIT) === (b.middleSplit ?? DEFAULT_MIDDLE_SPLIT) &&
+    (a.sideSplit ?? DEFAULT_SIDE_SPLIT) === (b.sideSplit ?? DEFAULT_SIDE_SPLIT)
   );
 }
 
@@ -234,6 +274,8 @@ const reviewLayout = (): WorkspaceLayout => ({
   ...defaults('page'),
   leftCollapsed: true,
   rightCollapsed: true,
+  // Review keeps only the canvas: the H sides and the timeline are collapsed.
+  bottomCollapsed: true,
 });
 
 const BUILTIN_DEFINITIONS: Array<{

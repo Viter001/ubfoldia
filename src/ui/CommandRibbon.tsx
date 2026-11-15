@@ -6,6 +6,8 @@ import { ThemeMenu } from './ThemeMenu';
 import type { ThemeId } from './themes';
 import { RibbonGroup } from './RibbonControls';
 import { DurationField, LayerEffectSelect, TransitionSelect } from './EffectControls';
+import { PageFrameControls } from './PageFrameControls';
+import type { WorkspaceController } from './useWorkspaceLayout';
 
 export type CommandRibbonProps = {
   group: CommandGroup;
@@ -38,6 +40,8 @@ export type CommandRibbonProps = {
   /** Initial visual state; production keeps the local state and starts expanded. */
   defaultCollapsed?: boolean;
   workspaceControls?: ReactNode;
+  /** Page H-frame controller; the 「面板」 tab uses it for region hide/restore. */
+  workspace?: WorkspaceController;
   theme?: ThemeId;
   onTheme?: (theme: ThemeId) => void;
 };
@@ -74,6 +78,7 @@ export function CommandRibbon({
   onArrange,
   onOpenPanelLab,
   workspaceControls,
+  workspace,
   defaultCollapsed = false,
   theme,
   onTheme,
@@ -306,6 +311,15 @@ export function CommandRibbon({
               <small className="muted">
                 {page ? '把文字、图片与素材放进故事' : '先选择一张页面，再添加内容'}
               </small>
+            </>
+          )}
+          {group === '面板' && (
+            <>
+              {workspace ? (
+                <PageFrameControls workspace={workspace} mode={mode} />
+              ) : (
+                <small className="muted">页面分区控制不可用</small>
+              )}
             </>
           )}
           {group === '转场' && (

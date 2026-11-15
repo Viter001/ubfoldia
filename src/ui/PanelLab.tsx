@@ -12,6 +12,26 @@ import {
   type LabPanel,
   type LabSplitDirection,
 } from './panel-lab';
+import {
+  DEFAULT_BARS,
+  DEFAULT_SIDE_SPLIT,
+  H_REGION_ORDER,
+  H_REGIONS,
+  MAX_MIDDLE,
+  MAX_REGION,
+  MAX_SIDE,
+  MIN_MIDDLE,
+  MIN_REGION,
+  MIN_SIDE,
+  clamp,
+  layoutHFrame,
+  withBar,
+  type BarKind,
+  type FrameBarKind,
+  type HBars,
+  type HRegionKey,
+  type HVisibility,
+} from './hFrame';
 
 const TONES = ['#3fbf8b', '#d8d24a', '#69a7ff', '#d99aff', '#ef9f6d'];
 const SPLIT_LABELS: Array<{ direction: LabSplitDirection; label: string; glyph: string }> = [
@@ -141,17 +161,20 @@ function SplitDivider({
   );
 }
 
-function LocalTree({
+export function LocalTree({
+  renderLeaf,
   node,
   onSplit,
   onClose,
   onResize,
 }: {
   node: LabNode;
+  renderLeaf?: (panel: LabPanel) => React.ReactNode;
   onSplit: (panelId: string, direction: LabSplitDirection) => void;
   onClose: (panelId: string) => void;
   onResize: (splitId: string, index: number, delta: number) => void;
 }) {
+  if (node.type === 'panel' && renderLeaf) return renderLeaf(node);
   if (node.type === 'panel')
     return (
       <PanelBody
@@ -172,7 +195,13 @@ function LocalTree({
           className="lab-split-child"
           style={{ flexGrow: child.size, flexBasis: 0 }}
         >
-          <LocalTree node={child.node} onSplit={onSplit} onClose={onClose} onResize={onResize} />
+          <LocalTree
+            renderLeaf={renderLeaf}
+            node={child.node}
+            onSplit={onSplit}
+            onClose={onClose}
+            onResize={onResize}
+          />
           {index < node.children.length - 1 && (
             <SplitDivider
               axis={node.axis}
@@ -188,39 +217,7 @@ function LocalTree({
   );
 }
 
-type HRegionKey = 'left' | 'top' | 'bottom' | 'right';
-type HBars = { left: number; right: number; middle: number };
-type BarKind = keyof HBars;
-type FrameBarKind = BarKind | 'side';
 type HRegionMap = Record<HRegionKey, LabNode | null>;
-type HVisibility = Record<HRegionKey, boolean>;
-type LabFrameRect = { left: number; top: number; width: number; height: number };
-
-const H_REGION_ORDER: HRegionKey[] = ['left', 'top', 'bottom', 'right'];
-
-const H_REGIONS: Record<HRegionKey, { title: string; tone: number }> = {
-  left: { title: '左区', tone: 1 },
-  top: { title: '中上区', tone: 3 },
-  bottom: { title: '中下区', tone: 2 },
-  right: { title: '右区', tone: 4 },
-};
-
-const DEFAULT_BARS: HBars = { left: 24, right: 76, middle: 46 };
-const DEFAULT_SIDE_SPLIT = 50;
-const MIN_REGION = 8;
-const MAX_REGION = 92;
-const MIN_MIDDLE = 10;
-const MAX_MIDDLE = 90;
-const MIN_SIDE = 12;
-const MAX_SIDE = 88;
-
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-
-function withBar(bars: HBars, kind: BarKind, value: number): HBars {
-  if (kind === 'left') return { ...bars, left: value };
-  if (kind === 'right') return { ...bars, right: value };
-  return { ...bars, middle: value };
-}
 
 function createHRegions(): HRegionMap {
   return {
@@ -245,48 +242,6 @@ function computeVisibility(regions: HRegionMap, hidden: HVisibility): HVisibilit
     bottom: !hidden.bottom && regions.bottom !== null,
     right: !hidden.right && regions.right !== null,
   };
-}
-
-/**
- * Absolute percentages for the visible regions. Every visible pixel belongs to exactly one
- * region, so hiding a region hands its space to its neighbours instead of leaving a hole.
- */
-function layoutHFrame(bars: HBars, visible: HVisibility, sideSplit: number) {
-  const regions: Partial<Record<HRegionKey, LabFrameRect>> = {};
-  const centerVisible = visible.top || visible.bottom;
-  const centerLeft = visible.left ? bars.left : 0;
-  const centerRight = visible.right ? bars.right : 100;
-  if (centerVisible) {
-    if (visible.left) regions.left = { left: 0, top: 0, width: bars.left, height: 100 };
-    if (visible.right)
-      regions.right = { left: bars.right, top: 0, width: 100 - bars.right, height: 100 };
-    if (visible.top && visible.bottom) {
-      regions.top = {
-        left: centerLeft,
-        top: 0,
-        width: centerRight - centerLeft,
-        height: bars.middle,
-      };
-      regions.bottom = {
-        left: centerLeft,
-        top: bars.middle,
-        width: centerRight - centerLeft,
-        height: 100 - bars.middle,
-      };
-    } else if (visible.top) {
-      regions.top = { left: centerLeft, top: 0, width: centerRight - centerLeft, height: 100 };
-    } else if (visible.bottom) {
-      regions.bottom = { left: centerLeft, top: 0, width: centerRight - centerLeft, height: 100 };
-    }
-  } else if (visible.left && visible.right) {
-    regions.left = { left: 0, top: 0, width: sideSplit, height: 100 };
-    regions.right = { left: sideSplit, top: 0, width: 100 - sideSplit, height: 100 };
-  } else if (visible.left) {
-    regions.left = { left: 0, top: 0, width: 100, height: 100 };
-  } else if (visible.right) {
-    regions.right = { left: 0, top: 0, width: 100, height: 100 };
-  }
-  return { regions, centerVisible, centerLeft, centerRight };
 }
 
 type BarSpec = {
@@ -615,7 +570,9 @@ export function PanelLab({ onClose }: { onClose: () => void }) {
         <div>
           <span className="eyebrow">PANEL FRAMEWORK LAB</span>
           <strong>H 型空白占位</strong>
-          <small>{count} 个区域面板 · {openCount}/4 区域展开</small>
+          <small>
+            {count} 个区域面板 · {openCount}/4 区域展开
+          </small>
         </div>
         <div className="panel-lab-actions">
           <div className="lab-region-switches" role="group" aria-label="区域开关">

@@ -145,8 +145,8 @@ async function assertFixedPreview(page) {
   const layout = await toolbarLayout(page);
   assert.equal(layout.topbars, 0, 'no duplicate topbar');
   assert.equal(layout.toolbars, 1, 'one workspace toolbar');
-  assert.equal(layout.navTabs, 6, 'six tab buttons');
-  assert.equal(layout.navButtons, 6, 'tablist contains only tab buttons');
+  assert.equal(layout.navTabs, 7, 'seven tab buttons');
+  assert.equal(layout.navButtons, 7, 'tablist contains only tab buttons');
   assert.equal(layout.navStrayChildren, 0, 'no context or actions inside the tablist');
   assert.equal(layout.context, true, 'workspace-context remains in the outer toolbar');
   assert.equal(layout.actions, true, 'workspace-actions remains in the outer toolbar');
@@ -225,7 +225,7 @@ try {
   await assertWindowChrome(page, { title: baseTitle, dirty: false });
   await assertFixedPreview(page);
 
-  for (const tab of ['文件', '开始', '插入', '转场', '动画', '视图']) {
+  for (const tab of ['文件', '开始', '插入', '面板', '转场', '动画', '视图']) {
     await page.locator('.command-tabs').getByRole('tab', { name: tab, exact: true }).click();
     await page.locator('#command-ribbon').waitFor();
     await assertFixedPreview(page);

@@ -71,8 +71,8 @@ test('the workspace toolbar keeps the tablist pure and preview beside the worksp
     )?.[1] ?? '';
   assert.equal(
     (nav.match(/<button/g) ?? []).length,
-    6,
-    'only the six tab buttons live in the tablist',
+    7,
+    'only the seven tab buttons live in the tablist',
   );
   assert.doesNotMatch(nav, /workspace-context|workspace-switch|preview-control/);
 
@@ -176,7 +176,7 @@ test('view ribbon exposes one-click arrange and fit without adding a duplicate t
   const html = ribbon('视图');
   assert.match(html, /<button type="button">整理排序<\/button>/);
   assert.match(html, /<button type="button">适应画布<\/button>/);
-  assert.equal((html.match(/role="tab"/g) ?? []).length, 6);
+  assert.equal((html.match(/role="tab"/g) ?? []).length, 7);
 });
 
 test('preview groups are gone from 开始/转场/动画 while their edit controls remain', () => {
