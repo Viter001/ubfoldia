@@ -94,6 +94,8 @@ npm run package
 - [全局设计与发展规划](docs/product-roadmap.md)
 - [MVP 实施基线 v0.7](docs/product-plan-mvp.md)
 - [外部 Agent 工具说明](docs/agent-tools.md)
+- [面板框架设计草案](docs/design/panel-framework.md)
+- [图层效果组件设计草案](docs/design/layer-effects-system.md)
 - [GitHub Issues](https://github.com/Viter001/ubfoldia/issues)：同步当前待裁决、反馈和待办。
 
 项目协作约定、决策全文、反馈详情、开发/讨论记录、实施计划、验收证据和截图属于本地管理记录，已加入 `.gitignore`，不提交到 GitHub。本地维护以 Q／FB 主记录为准；GitHub Issues 是对外同步入口，尚未同步的事项可能不在远程清单中。DSH 已提供接入步骤，尚无已安装或连接成功的实测记录；见 [DSH 接入](docs/agent-tools.md#dsh)。
