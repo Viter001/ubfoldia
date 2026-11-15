@@ -86,6 +86,23 @@ try {
     (count) => document.querySelectorAll('[data-lab-panel]').length === count + 1,
     regionsBefore,
   );
+  const leaves = topRegion.locator('[data-lab-panel]');
+  const dragLocal = async (axis, dx, dy) => {
+    const divider = topRegion.locator('.lab-divider-' + axis);
+    const box = await divider.boundingBox();
+    assert.ok(box && box.width >= 4 && box.height >= 4, axis + ' divider has a pointer target');
+    const dimension = dx ? 'width' : 'height';
+    const size = async (index) => (await leaves.nth(index).boundingBox())[dimension];
+    const before = [await size(0), await size(1)];
+    await dragBy(divider, dx, dy);
+    assert.ok(await size(0) > before[0] + 5);
+    assert.ok(await size(1) < before[1] - 5);
+  };
+  await dragLocal('x', 22, 0);
+  const neighbor = await leaves.nth(1).boundingBox();
+  await leaves.first().getByTitle('向下拆分').click();
+  await dragLocal('y', 0, 18);
+  assert.deepEqual(await leaves.nth(2).boundingBox(), neighbor, 'nested drag stays inside its subtree');
   await page.screenshot({ path: join(dir, 'panel-lab-h.png') });
   console.log('PASS H frame: three draggable bars, region isolation, inner split. ' + dir);
 } finally {

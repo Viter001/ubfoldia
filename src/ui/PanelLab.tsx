@@ -113,7 +113,7 @@ function SplitDivider({
         event.preventDefault();
         event.currentTarget.focus();
         event.currentTarget.setPointerCapture(event.pointerId);
-        const rect = event.currentTarget.parentElement?.getBoundingClientRect();
+        const rect = event.currentTarget.closest('.lab-split')?.getBoundingClientRect();
         drag.current = {
           last: axis === 'x' ? event.clientX : event.clientY,
           size: Math.max(1, axis === 'x' ? (rect?.width ?? 1) : (rect?.height ?? 1)),
