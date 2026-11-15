@@ -34,6 +34,7 @@ export type CommandRibbonProps = {
   onShowPage: () => void;
   onFit: () => void;
   onArrange: () => void;
+  onOpenPanelLab?: () => void;
   /** Initial visual state; production keeps the local state and starts expanded. */
   defaultCollapsed?: boolean;
   workspaceControls?: ReactNode;
@@ -71,6 +72,7 @@ export function CommandRibbon({
   onShowPage,
   onFit,
   onArrange,
+  onOpenPanelLab,
   workspaceControls,
   defaultCollapsed = false,
   theme,
@@ -181,6 +183,17 @@ export function CommandRibbon({
             onPreview={onPreview}
           />
           {theme && onTheme && <ThemeMenu theme={theme} onTheme={onTheme} />}
+          {onOpenPanelLab && (
+            <button
+              type="button"
+              className="ribbon-lab-entry"
+              data-testid="open-panel-lab-editor"
+              onClick={onOpenPanelLab}
+              title="打开空白面板布局实验"
+            >
+              ▦ 布局实验
+            </button>
+          )}
           {workspaceControls}
         </div>
       </div>
