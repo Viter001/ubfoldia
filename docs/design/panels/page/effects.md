@@ -1,6 +1,6 @@
 # 效果控件面板设计（草案）
 
-**状态：待设计。** 模块 ID：`effects`。框架规则见[面板框架设计](../panel-framework.md)，效果模型与冲突见[图层效果组件设计](../layer-effects-system.md)。
+**状态：待设计。** 模块 ID：`effects`。框架规则见[面板框架设计](../../panel-framework.md)，效果模型与冲突见[图层效果组件设计](../../layer-effects-system.md)。
 
 ## 1. 用户任务
 
