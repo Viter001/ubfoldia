@@ -104,6 +104,31 @@ try {
   await dragLocal('y', 0, 18);
   assert.deepEqual(await leaves.nth(2).boundingBox(), neighbor, 'nested drag stays inside its subtree');
   await page.screenshot({ path: join(dir, 'panel-lab-h.png') });
+  await page.getByRole('button', { name: '重置 H 型' }).click();
+  await leftRegion.getByTitle('关闭面板').click();
+  await rightRegion.getByTitle('关闭面板').click();
+  const frame = page.getByTestId('lab-h-frame');
+  const bottomRegion = page.getByTestId('lab-region-bottom');
+  assert.equal(await frame.getByRole('separator').count(), 1, 'only the middle bar remains');
+  const fullWidth = await frame.evaluate((el) => el.clientWidth);
+  for (const region of [topRegion, bottomRegion]) {
+    assert.ok(Math.abs((await region.boundingBox()).width - fullWidth) < 1, 'center fills width');
+  }
+  const height = (await topRegion.boundingBox()).height;
+  await dragBy(page.getByTestId('lab-h-middle-bar'), 0, 30);
+  assert.ok((await topRegion.boundingBox()).height > height + 10, 'full-width bar still drags');
+  await page.screenshot({ path: join(dir, 'panel-lab-sides-closed.png') });
+  await page.getByTestId('lab-toggle-left').click();
+  await leftRegion.getByTitle('向下拆分').click();
+  const ids = () => leftRegion.locator('[data-lab-panel]').evaluateAll((els) => els.map((el) => el.dataset.labPanel));
+  const savedIds = await ids();
+  for (const region of ['left', 'top', 'bottom']) {
+    await page.getByTestId('lab-toggle-' + region).click();
+  }
+  assert.equal(await frame.locator('.lab-h-region').count(), 0, 'all regions can close');
+  await page.getByTestId('lab-toggle-all').click();
+  assert.deepEqual(await ids(), savedIds, 'restoring the hidden region retains both split leaves');
+  assert.equal(await frame.locator('.lab-h-region').count(), 4);
   console.log('PASS H frame: three draggable bars, region isolation, inner split. ' + dir);
 } finally {
   await app.evaluate(({ app: electronApp }) => electronApp.exit(0)).catch(() => {});

@@ -191,6 +191,12 @@ function LocalTree({
 type HRegionKey = 'left' | 'top' | 'bottom' | 'right';
 type HBars = { left: number; right: number; middle: number };
 type BarKind = keyof HBars;
+type FrameBarKind = BarKind | 'side';
+type HRegionMap = Record<HRegionKey, LabNode | null>;
+type HVisibility = Record<HRegionKey, boolean>;
+type LabFrameRect = { left: number; top: number; width: number; height: number };
+
+const H_REGION_ORDER: HRegionKey[] = ['left', 'top', 'bottom', 'right'];
 
 const H_REGIONS: Record<HRegionKey, { title: string; tone: number }> = {
   left: { title: '左区', tone: 1 },
@@ -199,7 +205,24 @@ const H_REGIONS: Record<HRegionKey, { title: string; tone: number }> = {
   right: { title: '右区', tone: 4 },
 };
 
-function createHRegions(): Record<HRegionKey, LabNode> {
+const DEFAULT_BARS: HBars = { left: 24, right: 76, middle: 46 };
+const DEFAULT_SIDE_SPLIT = 50;
+const MIN_REGION = 8;
+const MAX_REGION = 92;
+const MIN_MIDDLE = 10;
+const MAX_MIDDLE = 90;
+const MIN_SIDE = 12;
+const MAX_SIDE = 88;
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+function withBar(bars: HBars, kind: BarKind, value: number): HBars {
+  if (kind === 'left') return { ...bars, left: value };
+  if (kind === 'right') return { ...bars, right: value };
+  return { ...bars, middle: value };
+}
+
+function createHRegions(): HRegionMap {
   return {
     left: makePanel('h-left', '左区', H_REGIONS.left.tone),
     top: makePanel('h-top', '中上区', H_REGIONS.top.tone),
@@ -208,48 +231,169 @@ function createHRegions(): Record<HRegionKey, LabNode> {
   };
 }
 
-const clampBars = (kind: BarKind, bars: HBars, delta: number): HBars => {
-  const next = { ...bars };
-  if (kind === 'left') next.left = Math.max(8, Math.min(next.right - 8, next.left + delta));
-  else if (kind === 'right') next.right = Math.max(next.left + 8, Math.min(92, next.right + delta));
-  else next.middle = Math.max(10, Math.min(90, next.middle + delta));
-  return next;
+function regionSwitchTitle(region: HRegionKey, open: boolean, hasTree: boolean) {
+  const title = H_REGIONS[region].title;
+  if (open) return `收起${title}（保留子树与分隔比例）`;
+  if (hasTree) return `恢复${title}（还原子树与分隔比例）`;
+  return `恢复${title}（新建空白占位）`;
+}
+
+function computeVisibility(regions: HRegionMap, hidden: HVisibility): HVisibility {
+  return {
+    left: !hidden.left && regions.left !== null,
+    top: !hidden.top && regions.top !== null,
+    bottom: !hidden.bottom && regions.bottom !== null,
+    right: !hidden.right && regions.right !== null,
+  };
+}
+
+/**
+ * Absolute percentages for the visible regions. Every visible pixel belongs to exactly one
+ * region, so hiding a region hands its space to its neighbours instead of leaving a hole.
+ */
+function layoutHFrame(bars: HBars, visible: HVisibility, sideSplit: number) {
+  const regions: Partial<Record<HRegionKey, LabFrameRect>> = {};
+  const centerVisible = visible.top || visible.bottom;
+  const centerLeft = visible.left ? bars.left : 0;
+  const centerRight = visible.right ? bars.right : 100;
+  if (centerVisible) {
+    if (visible.left) regions.left = { left: 0, top: 0, width: bars.left, height: 100 };
+    if (visible.right)
+      regions.right = { left: bars.right, top: 0, width: 100 - bars.right, height: 100 };
+    if (visible.top && visible.bottom) {
+      regions.top = {
+        left: centerLeft,
+        top: 0,
+        width: centerRight - centerLeft,
+        height: bars.middle,
+      };
+      regions.bottom = {
+        left: centerLeft,
+        top: bars.middle,
+        width: centerRight - centerLeft,
+        height: 100 - bars.middle,
+      };
+    } else if (visible.top) {
+      regions.top = { left: centerLeft, top: 0, width: centerRight - centerLeft, height: 100 };
+    } else if (visible.bottom) {
+      regions.bottom = { left: centerLeft, top: 0, width: centerRight - centerLeft, height: 100 };
+    }
+  } else if (visible.left && visible.right) {
+    regions.left = { left: 0, top: 0, width: sideSplit, height: 100 };
+    regions.right = { left: sideSplit, top: 0, width: 100 - sideSplit, height: 100 };
+  } else if (visible.left) {
+    regions.left = { left: 0, top: 0, width: 100, height: 100 };
+  } else if (visible.right) {
+    regions.right = { left: 0, top: 0, width: 100, height: 100 };
+  }
+  return { regions, centerVisible, centerLeft, centerRight };
+}
+
+type BarSpec = {
+  kind: FrameBarKind;
+  label: string;
+  orientation: 'vertical' | 'horizontal';
+  value: number;
+  min: number;
+  max: number;
+  style: React.CSSProperties;
 };
 
 function HFrame({
   regions,
+  visible,
   bars,
+  sideSplit,
   onBars,
+  onSideSplit,
   onSplit,
   onClose,
   onResize,
 }: {
-  regions: Record<HRegionKey, LabNode>;
+  regions: HRegionMap;
+  visible: HVisibility;
   bars: HBars;
-  onBars: (bars: HBars) => void;
+  sideSplit: number;
+  onBars: (kind: BarKind, value: number) => void;
+  onSideSplit: (value: number) => void;
   onSplit: (region: HRegionKey, panelId: string, direction: LabSplitDirection) => void;
   onClose: (region: HRegionKey, panelId: string) => void;
   onResize: (region: HRegionKey, splitId: string, index: number, delta: number) => void;
 }) {
+  const frame = useRef<HTMLDivElement>(null);
   const drag = useRef<{
-    kind: BarKind;
-    bars: HBars;
+    spec: BarSpec;
     clientX: number;
     clientY: number;
     width: number;
     height: number;
   } | null>(null);
-  const frame = useRef<HTMLDivElement>(null);
+  const layout = layoutHFrame(bars, visible, sideSplit);
+  const anyVisible = H_REGION_ORDER.some((region) => visible[region]);
 
-  function beginBar(kind: BarKind, event: React.PointerEvent<HTMLDivElement>) {
+  const specs: BarSpec[] = [];
+  if (layout.centerVisible && visible.left) {
+    specs.push({
+      kind: 'left',
+      label: '左竖栏',
+      orientation: 'vertical',
+      value: bars.left,
+      min: MIN_REGION,
+      max: Math.max(MIN_REGION, bars.right - MIN_REGION),
+      style: { left: `${bars.left}%` },
+    });
+  }
+  if (layout.centerVisible && visible.right) {
+    specs.push({
+      kind: 'right',
+      label: '右竖栏',
+      orientation: 'vertical',
+      value: bars.right,
+      min: Math.min(MAX_REGION, Math.max(MIN_REGION, bars.left + MIN_REGION)),
+      max: MAX_REGION,
+      style: { left: `${bars.right}%` },
+    });
+  }
+  if (visible.top && visible.bottom) {
+    specs.push({
+      kind: 'middle',
+      label: '中横栏',
+      orientation: 'horizontal',
+      value: bars.middle,
+      min: MIN_MIDDLE,
+      max: MAX_MIDDLE,
+      style: {
+        left: `${layout.centerLeft}%`,
+        width: `${layout.centerRight - layout.centerLeft}%`,
+        top: `${bars.middle}%`,
+      },
+    });
+  }
+  if (!layout.centerVisible && visible.left && visible.right) {
+    specs.push({
+      kind: 'side',
+      label: '侧区分隔栏',
+      orientation: 'vertical',
+      value: sideSplit,
+      min: MIN_SIDE,
+      max: MAX_SIDE,
+      style: { left: `${sideSplit}%` },
+    });
+  }
+
+  function commit(kind: FrameBarKind, value: number) {
+    if (kind === 'side') onSideSplit(value);
+    else onBars(kind, value);
+  }
+
+  function beginBar(spec: BarSpec, event: React.PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
     event.preventDefault();
     event.currentTarget.focus();
     event.currentTarget.setPointerCapture(event.pointerId);
     const rect = frame.current?.getBoundingClientRect();
     drag.current = {
-      kind,
-      bars: { ...bars },
+      spec,
       clientX: event.clientX,
       clientY: event.clientY,
       width: Math.max(1, rect?.width ?? 1),
@@ -260,154 +404,209 @@ function HFrame({
   function moveBar(event: React.PointerEvent<HTMLDivElement>) {
     const current = drag.current;
     if (!current) return;
+    const { spec } = current;
     const dx = ((event.clientX - current.clientX) / current.width) * 100;
     const dy = ((event.clientY - current.clientY) / current.height) * 100;
-    onBars(clampBars(current.kind, current.bars, current.kind === 'middle' ? dy : dx));
+    const delta = spec.orientation === 'horizontal' ? dy : dx;
+    commit(spec.kind, clamp(spec.value + delta, spec.min, spec.max));
   }
 
-  function keyBar(kind: BarKind, delta: number) {
-    onBars(clampBars(kind, bars, delta));
+  function endDrag() {
+    drag.current = null;
   }
 
-  const regionStyle = (region: HRegionKey): React.CSSProperties => {
-    if (region === 'left') return { left: 0, width: `${bars.left}%`, top: 0, bottom: 0 };
-    if (region === 'right')
-      return { left: `${bars.right}%`, width: `${100 - bars.right}%`, top: 0, bottom: 0 };
-    if (region === 'top')
-      return {
-        left: `${bars.left}%`,
-        width: `${bars.right - bars.left}%`,
-        top: 0,
-        height: `${bars.middle}%`,
-      };
-    return {
-      left: `${bars.left}%`,
-      width: `${bars.right - bars.left}%`,
-      top: `${bars.middle}%`,
-      height: `${100 - bars.middle}%`,
-    };
-  };
-
-  function bar(
-    kind: BarKind,
-    label: string,
-    extraStyle: React.CSSProperties,
-    orientation: 'vertical' | 'horizontal',
-  ) {
-    return (
-      <div
-        className={`lab-h-bar lab-h-bar-${kind}`}
-        role="separator"
-        tabIndex={0}
-        aria-label={label}
-        aria-orientation={orientation}
-        aria-valuenow={Math.round(bars[kind])}
-        aria-valuemin={kind === 'middle' ? 10 : 8}
-        aria-valuemax={kind === 'middle' ? 90 : 92}
-        data-testid={`lab-h-${kind}-bar`}
-        style={extraStyle}
-        onKeyDown={(event) => {
-          const negative =
-            (orientation === 'vertical' && event.key === 'ArrowLeft') ||
-            (orientation === 'horizontal' && event.key === 'ArrowUp');
-          const positive =
-            (orientation === 'vertical' && event.key === 'ArrowRight') ||
-            (orientation === 'horizontal' && event.key === 'ArrowDown');
-          if (!negative && !positive) return;
-          event.preventDefault();
-          keyBar(kind, (positive ? 1 : -1) * (event.shiftKey ? 5 : 2));
-        }}
-        onPointerDown={(event) => beginBar(kind, event)}
-        onPointerMove={moveBar}
-        onPointerUp={() => {
-          drag.current = null;
-        }}
-        onPointerCancel={() => {
-          drag.current = null;
-        }}
-        onLostPointerCapture={() => {
-          drag.current = null;
-        }}
-      />
-    );
+  function keyBar(spec: BarSpec, event: React.KeyboardEvent<HTMLDivElement>) {
+    const negative =
+      (spec.orientation === 'vertical' && event.key === 'ArrowLeft') ||
+      (spec.orientation === 'horizontal' && event.key === 'ArrowUp');
+    const positive =
+      (spec.orientation === 'vertical' && event.key === 'ArrowRight') ||
+      (spec.orientation === 'horizontal' && event.key === 'ArrowDown');
+    if (!negative && !positive) return;
+    event.preventDefault();
+    const step = (positive ? 1 : -1) * (event.shiftKey ? 5 : 2);
+    commit(spec.kind, clamp(spec.value + step, spec.min, spec.max));
   }
 
   return (
     <div className="lab-h-frame" ref={frame} data-testid="lab-h-frame">
-      {(Object.keys(H_REGIONS) as HRegionKey[]).map((region) => (
-        <div
-          key={region}
-          className={`lab-h-region lab-h-region-${region}`}
-          data-testid={`lab-region-${region}`}
-          style={regionStyle(region)}
-        >
-          <LocalTree
-            node={regions[region]}
-            onSplit={(panelId, direction) => onSplit(region, panelId, direction)}
-            onClose={(panelId) => onClose(region, panelId)}
-            onResize={(splitId, index, delta) => onResize(region, splitId, index, delta)}
-          />
+      {H_REGION_ORDER.map((region) => {
+        const node = regions[region];
+        const rect = layout.regions[region];
+        if (!node || !rect) return null;
+        return (
+          <div
+            key={region}
+            className={`lab-h-region lab-h-region-${region}`}
+            data-testid={`lab-region-${region}`}
+            style={{
+              left: `${rect.left}%`,
+              top: `${rect.top}%`,
+              width: `${rect.width}%`,
+              height: `${rect.height}%`,
+            }}
+          >
+            <LocalTree
+              node={node}
+              onSplit={(panelId, direction) => onSplit(region, panelId, direction)}
+              onClose={(panelId) => onClose(region, panelId)}
+              onResize={(splitId, index, delta) => onResize(region, splitId, index, delta)}
+            />
+          </div>
+        );
+      })}
+      {!anyVisible && (
+        <div className="lab-h-empty" data-testid="lab-h-empty" role="status">
+          <strong>四个区域都已收起</strong>
+          <small>用顶栏「区域」开关恢复任意区域；保留的子树与分隔比例会原样回来。</small>
         </div>
-      ))}
-      {bar('left', '左竖栏', { left: `${bars.left}%` }, 'vertical')}
-      {bar('right', '右竖栏', { left: `${bars.right}%` }, 'vertical')}
-      {bar(
-        'middle',
-        '中横栏',
-        {
-          left: `${bars.left}%`,
-          width: `${bars.right - bars.left}%`,
-          top: `${bars.middle}%`,
-        },
-        'horizontal',
       )}
+      {specs.map((spec) => (
+        <div
+          key={spec.kind}
+          className={`lab-h-bar lab-h-bar-${spec.kind}`}
+          role="separator"
+          tabIndex={0}
+          title={spec.label}
+          aria-label={spec.label}
+          aria-orientation={spec.orientation}
+          aria-valuenow={Math.round(spec.value)}
+          aria-valuemin={spec.min}
+          aria-valuemax={spec.max}
+          data-testid={`lab-h-${spec.kind}-bar`}
+          style={spec.style}
+          onKeyDown={(event) => keyBar(spec, event)}
+          onPointerDown={(event) => beginBar(spec, event)}
+          onPointerMove={moveBar}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onLostPointerCapture={endDrag}
+        />
+      ))}
     </div>
   );
 }
 
 export function PanelLab({ onClose }: { onClose: () => void }) {
-  const [regions, setRegions] = useState<Record<HRegionKey, LabNode>>(() => createHRegions());
-  const [bars, setBars] = useState<HBars>({ left: 24, right: 76, middle: 46 });
+  const [regions, setRegions] = useState<HRegionMap>(() => createHRegions());
+  const [hidden, setHidden] = useState<HVisibility>({
+    left: false,
+    top: false,
+    bottom: false,
+    right: false,
+  });
+  const [bars, setBars] = useState<HBars>(DEFAULT_BARS);
+  const [sideSplit, setSideSplit] = useState(DEFAULT_SIDE_SPLIT);
   const [notice, setNotice] = useState(
-    '标准 H 型：左竖栏、右竖栏、中横栏。竖栏改变两侧与中间宽度，中横栏只改变中上／中下高度。',
+    '整区可在顶栏随时收起或恢复：收起只隐藏区域，子树与分隔比例都保留；关闭某区最后一个面板时该区自动收起。',
   );
-  const count = (Object.keys(H_REGIONS) as HRegionKey[]).reduce(
-    (total, region) => total + collectPanels(regions[region]).length,
-    0,
-  );
+  const toggleRefs = useRef<Record<HRegionKey, HTMLButtonElement | null>>({
+    left: null,
+    top: null,
+    bottom: null,
+    right: null,
+  });
+
+  const visible = computeVisibility(regions, hidden);
+  const openCount = H_REGION_ORDER.filter((region) => visible[region]).length;
+  const count = H_REGION_ORDER.reduce((total, region) => {
+    const node = regions[region];
+    return total + (node ? collectPanels(node).length : 0);
+  }, 0);
+
+  function toggleRegion(region: HRegionKey) {
+    const title = H_REGIONS[region].title;
+    if (visible[region]) {
+      setHidden((current) => ({ ...current, [region]: true }));
+      setNotice(`已收起${title}；子树与分隔比例保留，可从顶栏区域开关恢复。`);
+      return;
+    }
+    const restoring = regions[region] !== null;
+    if (!restoring) {
+      const fresh = makePanel(nextLabId('panel'), title, H_REGIONS[region].tone);
+      setRegions((current) => ({ ...current, [region]: current[region] ?? fresh }));
+    }
+    setHidden((current) => ({ ...current, [region]: false }));
+    setNotice(
+      restoring
+        ? `已恢复${title}，原有子树与分隔比例保持不变。`
+        : `已恢复${title}，放入新的空白占位面板。`,
+    );
+  }
+
+  function showAllRegions() {
+    const fresh = new Map<HRegionKey, LabPanel>();
+    for (const region of H_REGION_ORDER) {
+      if (!regions[region])
+        fresh.set(
+          region,
+          makePanel(nextLabId('panel'), H_REGIONS[region].title, H_REGIONS[region].tone),
+        );
+    }
+    setRegions((current) => {
+      const next = { ...current };
+      for (const region of H_REGION_ORDER) {
+        next[region] =
+          next[region] ??
+          fresh.get(region) ??
+          makePanel(nextLabId('panel'), H_REGIONS[region].title, H_REGIONS[region].tone);
+      }
+      return next;
+    });
+    setHidden({ left: false, top: false, bottom: false, right: false });
+    setNotice('已展开全部区域；保留的子树与分隔比例不变，缺失的区域补回空白占位。');
+  }
 
   function addPanel(region: HRegionKey, panelId: string, direction: LabSplitDirection) {
-    const target = findPanel(regions[region], panelId);
+    const node = regions[region];
+    if (!node) return;
+    const target = findPanel(node, panelId);
     if (!target) return;
     const panel = makePanel(
       nextLabId('panel'),
-      `${H_REGIONS[region].title} P${collectPanels(regions[region]).length + 1}`,
+      `${H_REGIONS[region].title} P${collectPanels(node).length + 1}`,
       count,
     );
-    setRegions((current) => ({
-      ...current,
-      [region]: splitPanel(current[region], panelId, direction, panel, nextLabId('split')),
-    }));
+    const splitId = nextLabId('split');
+    setRegions((current) => {
+      const tree = current[region];
+      if (!tree) return current;
+      return { ...current, [region]: splitPanel(tree, panelId, direction, panel, splitId) };
+    });
     setNotice(`已在${H_REGIONS[region].title}的 ${target.title} 内加入 ${panel.title}。`);
   }
 
   function removePanel(region: HRegionKey, panelId: string) {
-    const target = findPanel(regions[region], panelId);
-    setRegions((current) => {
-      const next = closePanel(current[region], panelId);
-      return {
-        ...current,
-        [region]:
-          next ?? makePanel(nextLabId('panel'), H_REGIONS[region].title, H_REGIONS[region].tone),
-      };
-    });
-    setNotice(target ? `已关闭 ${target.title}；该区域保留为空白占位。` : '已关闭面板。');
+    const node = regions[region];
+    const target = node ? findPanel(node, panelId) : undefined;
+    const nextTree = node ? closePanel(node, panelId) : null;
+    if (nextTree) {
+      setRegions((current) => {
+        const tree = current[region];
+        if (!tree) return current;
+        return { ...current, [region]: closePanel(tree, panelId) ?? tree };
+      });
+      setNotice(
+        target
+          ? `已关闭 ${target.title}；${H_REGIONS[region].title}仍保留其他面板。`
+          : '已关闭面板。',
+      );
+      return;
+    }
+    setRegions((current) => ({ ...current, [region]: null }));
+    setHidden((current) => ({ ...current, [region]: true }));
+    setNotice(
+      `已关闭${H_REGIONS[region].title}的最后一个面板，该区自动收起；可从顶栏区域开关恢复。`,
+    );
+    requestAnimationFrame(() => toggleRefs.current[region]?.focus());
   }
 
   function resetH() {
     setRegions(createHRegions());
-    setBars({ left: 24, right: 76, middle: 46 });
-    setNotice('已恢复标准 H 型：三条栏重新居中，四个区域恢复为空白占位。');
+    setHidden({ left: false, top: false, bottom: false, right: false });
+    setBars(DEFAULT_BARS);
+    setSideSplit(DEFAULT_SIDE_SPLIT);
+    setNotice('已恢复标准 H 型：四个区域全部展开，三条分隔栏回到初始位置。');
   }
 
   return (
@@ -416,18 +615,43 @@ export function PanelLab({ onClose }: { onClose: () => void }) {
         <div>
           <span className="eyebrow">PANEL FRAMEWORK LAB</span>
           <strong>H 型空白占位</strong>
-          <small>{count} 个区域面板</small>
+          <small>{count} 个区域面板 · {openCount}/4 区域展开</small>
         </div>
         <div className="panel-lab-actions">
-          <button type="button" aria-pressed="true" data-testid="lab-mode-h">
-            H 型框架
-          </button>
-          <button type="button" disabled title="标准 H 型稳定后接入">
-            十字变种（后续）
-          </button>
-          <button type="button" disabled title="标准 H 型稳定后接入">
-            一字变种（后续）
-          </button>
+          <div className="lab-region-switches" role="group" aria-label="区域开关">
+            <span className="lab-switch-label">区域</span>
+            {H_REGION_ORDER.map((region) => {
+              const open = visible[region];
+              const title = H_REGIONS[region].title;
+              const hasTree = regions[region] !== null;
+              return (
+                <button
+                  key={region}
+                  type="button"
+                  className="lab-region-switch"
+                  aria-pressed={open}
+                  data-testid={`lab-toggle-${region}`}
+                  title={regionSwitchTitle(region, open, hasTree)}
+                  ref={(node) => {
+                    toggleRefs.current[region] = node;
+                  }}
+                  onClick={() => toggleRegion(region)}
+                >
+                  {title}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              className="lab-region-all"
+              data-testid="lab-toggle-all"
+              disabled={openCount === H_REGION_ORDER.length}
+              title="展开全部区域，保留原有子树与比例"
+              onClick={showAllRegions}
+            >
+              全部恢复
+            </button>
+          </div>
           <button type="button" onClick={resetH}>
             重置 H 型
           </button>
@@ -443,24 +667,28 @@ export function PanelLab({ onClose }: { onClose: () => void }) {
       <div className="panel-lab-canvas">
         <HFrame
           regions={regions}
+          visible={visible}
           bars={bars}
-          onBars={setBars}
+          sideSplit={sideSplit}
+          onBars={(kind, value) => setBars((current) => withBar(current, kind, value))}
+          onSideSplit={setSideSplit}
           onSplit={addPanel}
           onClose={removePanel}
           onResize={(region, splitId, index, delta) =>
-            setRegions((current) => ({
-              ...current,
-              [region]: resizePair(current[region], splitId, index, delta),
-            }))
+            setRegions((current) => {
+              const tree = current[region];
+              if (!tree) return current;
+              return { ...current, [region]: resizePair(tree, splitId, index, delta) };
+            })
           }
         />
       </div>
       <footer className="panel-lab-footer">
-        <span>左竖栏：改左区与中区宽度。</span>
-        <span>右竖栏：改右区与中区宽度。</span>
-        <span>中横栏：只改中上／中下，不改变左右区。</span>
-        <span>区域内可继续拆分。</span>
-        <span>十字／一字变种待标准 H 型确认后接入。</span>
+        <span>顶栏区域开关：随时收起或恢复任一区；子树与栏位比例保留，恢复后回到原位。</span>
+        <span>左右都收起：中上／中下铺满，只剩一条可拖中横栏。</span>
+        <span>中区全收起：左右区平分，可拖侧区分隔栏。</span>
+        <span>关闭区域最后一个面板：该区自动收起，其余区域重排不留洞。</span>
+        <span>区域内仍可继续拆分与拖动。</span>
       </footer>
     </section>
   );

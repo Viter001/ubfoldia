@@ -61,6 +61,52 @@
   color: var(--accent);
 }
 
+.lab-region-switches {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 4px 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--raised) 55%, transparent);
+}
+
+.lab-region-switches .lab-switch-label {
+  padding-right: 2px;
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+}
+
+.panel-lab-actions .lab-region-switches button {
+  min-width: 0;
+  padding: 3px 7px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.panel-lab-actions .lab-region-switches button:hover {
+  border-color: var(--accent-border);
+  background: var(--menu-hover);
+  color: var(--text);
+}
+
+.panel-lab-actions .lab-region-switches button[aria-pressed='true'] {
+  border-style: solid;
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.panel-lab-actions .lab-region-switches .lab-region-all {
+  margin-left: 2px;
+  border-style: solid;
+}
+
 .panel-lab-note {
   flex: none;
   display: flex;
@@ -330,6 +376,10 @@
     width: 100%;
   }
 
+  .lab-region-switches {
+    flex-wrap: wrap;
+  }
+
   .lab-panel-kind {
     display: none;
   }
@@ -388,7 +438,8 @@
 }
 
 .lab-h-bar-left,
-.lab-h-bar-right {
+.lab-h-bar-right,
+.lab-h-bar-side {
   top: 0;
   bottom: 0;
   width: 12px;
@@ -397,7 +448,8 @@
 }
 
 .lab-h-bar-left::after,
-.lab-h-bar-right::after {
+.lab-h-bar-right::after,
+.lab-h-bar-side::after {
   top: 0;
   bottom: 0;
   left: 5px;
@@ -428,4 +480,40 @@
   line-height: 1.2;
   white-space: nowrap;
   pointer-events: none;
+}
+
+.lab-h-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--muted);
+  text-align: center;
+  background:
+    radial-gradient(
+      circle at 50% 45%,
+      color-mix(in srgb, var(--accent) 8%, transparent),
+      transparent 58%
+    ),
+    repeating-linear-gradient(
+      45deg,
+      transparent 0 14px,
+      color-mix(in srgb, var(--border) 30%, transparent) 14px 15px
+    );
+}
+
+.lab-h-empty strong {
+  color: var(--text);
+  font-size: 14px;
+  letter-spacing: 0.04em;
+}
+
+.lab-h-empty small {
+  max-width: 320px;
+  font-size: 11px;
+  line-height: 1.7;
 }
