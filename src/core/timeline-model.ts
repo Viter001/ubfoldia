@@ -1,0 +1,279 @@
+import { uid } from './ids';
+import type { AudioClip, AudioTrack, Layer, ObjectTrack, Page } from './project';
+
+/** Default number of object and audio tracks on a fresh page. */
+export const DEFAULT_OBJECT_TRACKS = 3;
+export const DEFAULT_AUDIO_TRACKS = 3;
+/** New image and text clips last this long; legacy clips without duration stay open-ended. */
+export const DEFAULT_CLIP_SECONDS = 5;
+export const MIN_CLIP_SECONDS = 0.1;
+/** Time comparisons need a tolerance because drag maths is floating point. */
+export const TIME_EPSILON = 0.0005;
+
+export type TimeRange = { start: number; end: number };
+
+export function newObjectTrack(name = '对象'): ObjectTrack {
+  return { id: uid(), name, locked: false, visible: true };
+}
+
+export function newAudioTrack(name = '音频'): AudioTrack {
+  return { id: uid(), name, muted: false, locked: false };
+}
+
+export function newAudioClip(input: {
+  trackId: string;
+  assetId: string;
+  startAt: number;
+  duration: number;
+  offset?: number;
+  volume?: number;
+  loop?: boolean;
+}): AudioClip {
+  return {
+    id: uid(),
+    trackId: input.trackId,
+    assetId: input.assetId,
+    startAt: input.startAt,
+    duration: input.duration,
+    offset: input.offset ?? 0,
+    volume: input.volume ?? 0.8,
+    loop: input.loop ?? false,
+  };
+}
+
+export function finite(value: number, fallback = 0): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
+export function overlaps(left: TimeRange, right: TimeRange, epsilon = TIME_EPSILON): boolean {
+  return left.start < right.end - epsilon && right.start < left.end - epsilon;
+}
+
+/** Latest page-local second touched by a clip, motion window or track. */
+export function pageExtent(page: Page, minimum = 0): number {
+  let end = minimum;
+  for (const layer of page.layers) {
+    end = Math.max(end, layer.appearAt);
+    if (layer.duration !== null) end = Math.max(end, layer.appearAt + layer.duration);
+    if (layer.motion)
+      end = Math.max(end, layer.appearAt + layer.motion.delay + layer.motion.duration);
+  }
+  for (const clip of page.audioClips) end = Math.max(end, clip.startAt + clip.duration);
+  for (const track of [page.music, page.voice]) {
+    if (!track) continue;
+    end = Math.max(end, track.startAt);
+  }
+  return end;
+}
+
+export function layerClipEnd(page: Page, layer: Layer, extent = pageExtent(page)): number {
+  if (layer.duration !== null) return layer.appearAt + layer.duration;
+  return Math.max(extent, layer.appearAt);
+}
+
+export function layerClipRange(page: Page, layer: Layer, extent = pageExtent(page)): TimeRange {
+  return { start: layer.appearAt, end: layerClipEnd(page, layer, extent) };
+}
+
+export function layerTrack(page: Page, layer: Layer): ObjectTrack | undefined {
+  return page.objectTracks.find((track) => track.id === layer.trackId);
+}
+
+export function layerTrackVisible(page: Page, layer: Layer): boolean {
+  const track = layerTrack(page, layer);
+  return track ? track.visible : true;
+}
+
+export function audioTrackMuted(page: Page, trackId: string): boolean {
+  return page.audioTracks.find((track) => track.id === trackId)?.muted ?? false;
+}
+
+export function objectTrackIndex(page: Page, trackId: string): number {
+  return page.objectTracks.findIndex((track) => track.id === trackId);
+}
+
+/** Keep the flat layer list aligned with track order; later entries draw in front. */
+export function sortLayersByTrack(page: Page): void {
+  const rank = new Map(page.objectTracks.map((track, index) => [track.id, index]));
+  const stable = page.layers.map((layer, index) => ({ layer, index }));
+  stable.sort((left, right) => {
+    const a = rank.get(left.layer.trackId) ?? page.objectTracks.length;
+    const b = rank.get(right.layer.trackId) ?? page.objectTracks.length;
+    // Bottom tracks first: a larger track index is further back.
+    if (a !== b) return b - a;
+    return left.index - right.index;
+  });
+  page.layers = stable.map((item) => item.layer);
+}
+
+export function layersOnTrack(page: Page, trackId: string): Layer[] {
+  return page.layers.filter((layer) => layer.trackId === trackId);
+}
+
+function occupancyRange(layer: Layer): TimeRange {
+  return {
+    start: layer.appearAt,
+    end: layer.duration === null ? Number.POSITIVE_INFINITY : layer.appearAt + layer.duration,
+  };
+}
+
+function hasObjectRoom(
+  page: Page,
+  trackId: string,
+  range: TimeRange,
+  extent: number,
+  ignoreLayerId?: string,
+): boolean {
+  return !layersOnTrack(page, trackId).some(
+    (layer) => layer.id !== ignoreLayerId && overlaps(occupancyRange(layer), range),
+  );
+}
+
+/** Nearest preferred track order: the requested track, then by distance from it. */
+function candidateOrder<T extends { id: string }>(tracks: T[], preferredId?: string): T[] {
+  if (!preferredId) return [...tracks];
+  const index = tracks.findIndex((track) => track.id === preferredId);
+  if (index < 0) return [...tracks];
+  return [tracks[index], ...tracks.slice(0, index).reverse(), ...tracks.slice(index + 1)];
+}
+
+export function findFreeObjectTrack(
+  page: Page,
+  start: number,
+  duration: number,
+  preferredId?: string,
+  ignoreLayerId?: string,
+): ObjectTrack | null {
+  const extent = pageExtent(page);
+  const range = { start, end: start + duration };
+  for (const track of candidateOrder(page.objectTracks, preferredId)) {
+    if (track.locked) continue;
+    if (hasObjectRoom(page, track.id, range, extent, ignoreLayerId)) return track;
+  }
+  return null;
+}
+
+/** Finds a free track for a new object clip, adding a top track when none fits. */
+export function placeObjectTrack(
+  page: Page,
+  start: number,
+  duration: number,
+  preferredId?: string,
+): ObjectTrack {
+  const found = findFreeObjectTrack(page, start, duration, preferredId);
+  if (found) return found;
+  const track = newObjectTrack();
+  page.objectTracks.unshift(track);
+  return track;
+}
+
+export function audioClipRange(clip: AudioClip, extent = 0): TimeRange {
+  return { start: clip.startAt, end: clip.startAt + Math.max(clip.duration, extent) };
+}
+
+function hasAudioRoom(
+  page: Page,
+  trackId: string,
+  range: TimeRange,
+  ignoreClipId?: string,
+): boolean {
+  return !page.audioClips.some(
+    (clip) =>
+      clip.id !== ignoreClipId && clip.trackId === trackId && overlaps(audioClipRange(clip), range),
+  );
+}
+
+export function findFreeAudioTrack(
+  page: Page,
+  start: number,
+  duration: number,
+  preferredId?: string,
+  ignoreClipId?: string,
+): AudioTrack | null {
+  const range = { start, end: start + duration };
+  for (const track of candidateOrder(page.audioTracks, preferredId)) {
+    if (!track.locked && hasAudioRoom(page, track.id, range, ignoreClipId)) return track;
+  }
+  return null;
+}
+
+/** Audio tracks are added at the bottom, matching the design's downward numbering. */
+export function placeAudioTrack(
+  page: Page,
+  start: number,
+  duration: number,
+  preferredId?: string,
+): AudioTrack {
+  const found = findFreeAudioTrack(page, start, duration, preferredId);
+  if (found) return found;
+  const track = newAudioTrack();
+  page.audioTracks.push(track);
+  return track;
+}
+
+/**
+ * The free interval around a clip on one track. Returning null means the target
+ * track already has a clip at the original position, so a cross-track move must
+ * stay where it is instead of jumping through it.
+ */
+export function trackGap(
+  page: Page,
+  trackId: string,
+  layerId: string | null,
+  start: number,
+  end: number,
+  extent = pageExtent(page),
+): TimeRange | null {
+  if (layerId) {
+    const layer = page.layers.find((item) => item.id === layerId);
+    if (layer && layer.trackId !== trackId) {
+      const range = { start, end };
+      if (layersOnTrack(page, trackId).some((other) => overlaps(occupancyRange(other), range)))
+        return null;
+    }
+  }
+  let left = 0;
+  let right = Number.POSITIVE_INFINITY;
+  for (const layer of layersOnTrack(page, trackId)) {
+    if (layer.id === layerId) continue;
+    const range = occupancyRange(layer);
+    if (range.end <= start + TIME_EPSILON) left = Math.max(left, range.end);
+    else if (range.start >= end - TIME_EPSILON) right = Math.min(right, range.start);
+    else return null;
+  }
+  return { start: left, end: right };
+}
+
+export function audioTrackGap(
+  page: Page,
+  trackId: string,
+  clipId: string | null,
+  start: number,
+  end: number,
+): TimeRange | null {
+  if (clipId) {
+    const clip = page.audioClips.find((item) => item.id === clipId);
+    if (clip && clip.trackId !== trackId) {
+      const range = { start, end };
+      if (
+        page.audioClips.some(
+          (other) =>
+            other.id !== clipId &&
+            other.trackId === trackId &&
+            overlaps(audioClipRange(other), range),
+        )
+      )
+        return null;
+    }
+  }
+  let left = 0;
+  let right = Number.POSITIVE_INFINITY;
+  for (const clip of page.audioClips) {
+    if (clip.id === clipId || clip.trackId !== trackId) continue;
+    const range = audioClipRange(clip);
+    if (range.end <= start + TIME_EPSILON) left = Math.max(left, range.end);
+    else if (range.start >= end - TIME_EPSILON) right = Math.min(right, range.start);
+    else return null;
+  }
+  return { start: left, end: right };
+}

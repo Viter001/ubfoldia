@@ -226,6 +226,10 @@ test('page workspace and inspector keep their stable classes and controls', () =
       page,
       layer,
       selectedLayerId: layerId,
+      selectedTrackId: page.objectTracks[0].id,
+      time: 0,
+      onTime: noop,
+      onSelectTrack: noop,
       workspace: {
         layout: { ...defaults('page'), rightTab: 'layer' },
         patch: noop,

@@ -89,9 +89,19 @@ export function AssetLibrary({
       {tab === 'layers' ? (
         <>
           <p className="help padded">上方图层显示在前。隐藏后仍可从列表恢复。</p>
-          {[...page.layers].reverse().map((layer) => (
+          {[...page.layers].reverse().map((layer) => {
+            const trackIndex = page.objectTracks.findIndex(
+              (track) => track.id === layer.trackId,
+            );
+            const track = trackIndex >= 0 ? page.objectTracks[trackIndex] : undefined;
+            return (
             <div
-              className={`layer-row ${layer.id === selectedLayerId ? 'active' : ''}`}
+              className={
+                'layer-row' +
+                (layer.id === selectedLayerId ? ' active' : '') +
+                (track && !track.visible ? ' muted' : '') +
+                (track?.locked ? ' locked' : '')
+              }
               key={layer.id}
             >
               <button className="layer-name" onClick={() => onSelectLayer(layer.id)}>
@@ -100,6 +110,12 @@ export function AssetLibrary({
                 {imageMissing(project, layer, missing) && (
                   <span className="layer-warn" title="图片文件缺失，需要替换">
                     ⚠
+                  </span>
+                )}
+                {track && (
+                  <span className="layer-track" title={track.visible ? '所在对象轨' : '所在对象轨已隐藏'}>
+                    对象 {page.objectTracks.length - trackIndex}
+                    {track.locked ? ' · 锁' : ''}
                   </span>
                 )}
               </button>
@@ -127,7 +143,8 @@ export function AssetLibrary({
                 {layer.visible ? '◉' : '○'}
               </button>
             </div>
-          ))}
+            );
+          })}
           {!page.layers.length && (
             <p className="empty-note">添加文字或从素材库选择图片，开始制作这一页。</p>
           )}

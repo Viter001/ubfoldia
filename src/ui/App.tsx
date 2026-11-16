@@ -65,6 +65,14 @@ export function App() {
   );
   const edge = edgePage?.exits.find((exit) => exit.id === edgeId);
   const [preview, setPreview] = useState<{ snapshot: Project; startId: string } | null>(null);
+  // The playhead and selected track are shared by the canvas, timeline and
+  // ribbon insertion commands; both reset when the page identity changes.
+  const [playhead, setPlayhead] = useState(0);
+  const [selectedTrackId, setSelectedTrackId] = useState('');
+  useEffect(() => {
+    setPlayhead(0);
+    setSelectedTrackId('');
+  }, [pageId, project?.id]);
   const [newDialog, setNewDialog] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const flowRef = useRef<FlowInstance | null>(null);
@@ -171,16 +179,23 @@ export function App() {
   async function addLayer(kind: 'text' | 'image', assetId?: string) {
     if (!page) return;
     const ids = new Set(page.layers.map((item) => item.id));
+    const preferredTrack =
+      selectedTrackId || page.layers.find((item) => item.id === layerId)?.trackId || undefined;
     const result = await invoke('command', {
       type: 'layer.add',
       pageId: page.id,
       kind,
       assetId,
+      at: playhead,
+      trackId: preferredTrack,
     });
     const created = result?.project?.pages
       .find((item) => item.id === page.id)
       ?.layers.find((item) => !ids.has(item.id));
-    if (created) dispatch({ type: 'select-layer', layerId: created.id });
+    if (created) {
+      dispatch({ type: 'select-layer', layerId: created.id });
+      setSelectedTrackId(created.trackId);
+    }
   }
   function addText() {
     if (!page) return;
@@ -468,6 +483,10 @@ export function App() {
                 page={page}
                 layer={layer}
                 selectedLayerId={layerId}
+                selectedTrackId={selectedTrackId}
+                time={playhead}
+                onTime={setPlayhead}
+                onSelectTrack={setSelectedTrackId}
                 workspace={workspace}
                 missing={state.missing}
                 onSelectLayer={(id) => dispatch({ type: 'select-layer', layerId: id })}

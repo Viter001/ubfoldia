@@ -4,6 +4,7 @@ import { App } from './App';
 import { applyTheme, loadTheme } from './themes';
 import './style.css';
 import './timeline.css';
+import './timeline-window.css';
 import './page-frame.css';
 
 applyTheme(loadTheme());

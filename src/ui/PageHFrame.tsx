@@ -33,15 +33,18 @@ export function PageFrame({
   layout,
   patch,
   regions,
+  detachedTimeline = false,
 }: {
   layout: WorkspaceLayout;
   patch: (patch: Partial<WorkspaceLayout>) => void;
+  detachedTimeline?: boolean;
   regions: Record<HRegionKey, ReactNode>;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1200);
   const drag = useRef<DragState | null>(null);
   const visible = pageRegionVisibility(layout);
+  if (detachedTimeline && !layout.regionTrees?.bottom) visible.bottom = false;
   const centerVisible = visible.top || visible.bottom;
   const sideSplit = layout.sideSplit ?? 50;
   const middleSplit = layout.middleSplit ?? 46;
@@ -209,7 +212,7 @@ export function PageFrame({
                 height: `${rect.height}%`,
               }}
             >
-              <PageRegionTree region={region} layout={layout} patch={patch}>
+              <PageRegionTree omitContent={region === 'bottom' && detachedTimeline} region={region} layout={layout} patch={patch}>
                 {regions[region]}
               </PageRegionTree>
             </div>

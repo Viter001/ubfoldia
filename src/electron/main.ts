@@ -86,7 +86,18 @@ else {
       });
       win.on('closed', () => app.quit());
       win.removeMenu();
-      win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      win.webContents.setWindowOpenHandler(({url, frameName}) => {
+        if (url !== 'about:blank' || frameName !== 'ubfoldia-page-timeline') return {action:'deny'};
+        return { action:'allow', overrideBrowserWindowOptions:{
+          title:'页内时间线 · 未视之视', autoHideMenuBar:true, minWidth:480, minHeight:180,
+          webPreferences:{ sandbox:true, contextIsolation:true, nodeIntegration:false },
+        }};
+      });
+      win.webContents.on('did-create-window', (child) => {
+        child.removeMenu();
+        child.webContents.setWindowOpenHandler(() => ({action:'deny'}));
+        child.webContents.on('will-navigate', (event) => event.preventDefault());
+      });
       win.webContents.on('will-navigate', (e) => e.preventDefault());
 
       const session = new ProjectSession();

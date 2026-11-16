@@ -4,6 +4,7 @@ import {
   layerCropFrame,
   layerPlaybackEnd,
   layerVisibleAt,
+  layerVisibleOnTrack,
   pagePlaybackDuration,
   sampleMotion,
   SoundSchedule,
@@ -105,7 +106,11 @@ export function Scene({
           onPointerDown={() => onSelect?.('')}
         >
           {page.layers.map((original) => {
-            const visible = playback ? layerVisibleAt(original, elapsed) : original.visible;
+            const track = page.objectTracks.find((item) => item.id === original.trackId);
+            const trackVisible = track ? track.visible : true;
+            const visible = playback
+              ? layerVisibleOnTrack(page, original, elapsed)
+              : original.visible && trackVisible;
             if (!visible) return null;
             const l = drag?.id === original.id ? { ...original, ...drag } : original;
             const motion = playback
@@ -252,22 +257,26 @@ export function Player({
     setError('');
     const bag = new SoundSchedule();
     schedule.current = bag;
-    for (const [track, loop] of [
-      [page.music, true],
-      [page.voice, false],
-    ] as const) {
-      if (!track) continue;
+    const audible = new Set(
+      page.audioTracks.filter((track) => !track.muted).map((track) => track.id),
+    );
+    const clips = page.audioClips.filter((clip) => !clip.trackId || audible.has(clip.trackId));
+    for (const clip of clips) {
+      const asset = snapshot.assets.find((item) => item.id === clip.assetId);
+      if (!asset) continue;
       const start = () => {
         if (cancelled) return;
-        const a = new Audio(assetURL(snapshot, track.assetId));
-        a.loop = loop;
-        a.volume = track.volume;
+        const a = new Audio(assetURL(snapshot, clip.assetId));
+        a.loop = clip.loop;
+        a.volume = clip.volume;
+        if (clip.offset > 0) a.currentTime = clip.offset;
         audio.current.push(a);
         a.play().catch(() => {
           if (!cancelled) setError('部分音频无法播放，请检查素材。');
         });
+        if (!clip.untilPageExit) bag.after(clip.duration, () => a.pause());
       };
-      if (track.startAt > 0) bag.after(track.startAt, start);
+      if (clip.startAt > 0) bag.after(clip.startAt, start);
       else start();
     }
     return () => {
@@ -276,9 +285,7 @@ export function Player({
       bag.dispose();
       clearAudio();
     };
-  }, [pageId, entry, nextId, snapshot]);
-
-  // Drive only the scene window; delayed audio is handled by SoundSchedule.
+  }, [pageId, entry, nextId, snapshot, page]);  // Drive only the scene window; delayed audio is handled by SoundSchedule.
   useEffect(() => {
     if (nextId) return;
     if (clock.current !== null) cancelAnimationFrame(clock.current);

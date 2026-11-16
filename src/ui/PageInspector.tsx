@@ -311,66 +311,55 @@ export function PageInspector({
           )}
         </div>
         <div hidden={active !== 'audio'}>
-          {(['music', 'voice'] as const).map((kind) => (
-            <div className="audio-track" key={kind}>
-              <strong>{kind === 'music' ? '♫ 背景音频' : '♩ 人物配音'}</strong>
-              <small>
-                {page[kind] ? `从第 ${page[kind]?.startAt ?? 0} 秒开始` : '从时间线指定的位置开始'}{' '}
-                · {kind === 'music' ? '循环播放' : '播放一次'}
-              </small>
-              <select
-                aria-label={kind === 'music' ? '背景音频' : '人物配音'}
-                value={page[kind]?.assetId ?? ''}
-                onChange={(event) =>
-                  onCommand({
-                    type: 'page.patch',
-                    pageId: page.id,
-                    patch: {
-                      [kind]: event.target.value
-                        ? {
-                            ...page[kind],
-                            assetId: event.target.value,
-                            volume: page[kind]?.volume ?? 0.8,
-                          }
-                        : null,
-                    },
-                  })
-                }
-              >
-                <option value="">未绑定音频</option>
-                {project.assets
-                  .filter((asset) => asset.kind === 'audio')
-                  .map((asset) => (
-                    <option key={asset.id} value={asset.id}>
-                      {asset.name}
-                    </option>
-                  ))}
-              </select>
-              {page[kind] && (
-                <>
-                  <Field
-                    label="音量 0—1"
-                    type="number"
-                    min={0}
-                    max={1}
-                    step={0.1}
-                    value={page[kind]!.volume}
-                    onChange={(volume) =>
+          {page.audioTracks.map((track, index) => {
+            const clips = page.audioClips.filter((clip) => clip.trackId === track.id);
+            return (
+              <div className="audio-track" key={track.id}>
+                <strong>♫ 音频 {index + 1}</strong>
+                <small>{track.locked ? '已锁定 · ' : ''}{track.muted ? '已静音' : '可播放'}</small>
+                <label className="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={track.muted}
+                    onChange={(event) =>
                       onCommand({
-                        type: 'page.patch',
+                        type: 'track.patch',
                         pageId: page.id,
-                        patch: { [kind]: { ...page[kind]!, volume } },
+                        group: 'audio',
+                        trackId: track.id,
+                        patch: { muted: event.target.checked },
                       })
                     }
                   />
-                  <div className="row">
-                    <button onClick={() => onPlay(page[kind]!.assetId)}>试听</button>
-                    <button onClick={onStop}>停止</button>
-                  </div>
-                </>
-              )}
-            </div>
-          ))}
+                  静音
+                </label>
+                {clips.length ? (
+                  clips.map((clip) => {
+                    const asset = project.assets.find((item) => item.id === clip.assetId);
+                    return (
+                      <div className="row" key={clip.id}>
+                        <small>
+                          {asset?.name ?? '⚠ 素材缺失'} · 从 {clip.startAt.toFixed(1)} 秒
+                          {clip.loop ? ' · 循环' : ''}
+                        </small>
+                        <button onClick={() => onPlay(clip.assetId)}>试听</button>
+                        <button
+                          disabled={track.locked}
+                          onClick={() =>
+                            onCommand({ type: 'audio.delete', pageId: page.id, clipId: clip.id })
+                          }
+                        >
+                          移除
+                        </button>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <small>从下方时间线把音频拖入这条轨道。</small>
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
     </aside>

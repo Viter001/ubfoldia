@@ -129,9 +129,16 @@ export function setMotionTranslationAt(
   return { ...motion, translate: keys };
 }
 
-/** Playback visibility combines the authoring toggle with the start offset. */
+/** Playback visibility combines the authoring toggle with the clip window. */
 export function layerVisibleAt(layer: Layer, elapsed: number): boolean {
-  return layer.visible && elapsed >= layer.appearAt;
+  if (!layer.visible || elapsed < layer.appearAt) return false;
+  return layer.duration === null || elapsed < layer.appearAt + layer.duration;
+}
+
+/** Visibility including the owning object track's eye and explicit clip end. */
+export function layerVisibleOnTrack(page: Page, layer: Layer, elapsed: number): boolean {
+  const track = page.objectTracks.find((item) => item.id === layer.trackId);
+  return (track ? track.visible : true) && layerVisibleAt(layer, elapsed);
 }
 
 export function layerPlaybackState(layer: Layer, elapsed: number): LayerPlaybackState {
@@ -158,7 +165,7 @@ export function trackStartSeconds(track: Track | null | undefined): number {
 export function layerPlaybackEnd(layer: Layer): number {
   if (!layer.visible) return 0;
   const motionEnd = layer.motion ? layer.motion.delay + layer.motion.duration : 0;
-  return layer.appearAt + motionEnd;
+  return layer.appearAt + Math.max(layer.duration ?? 0, motionEnd);
 }
 
 function trackPlaybackEnd(project: Project, track: Track | null | undefined): number {
@@ -168,13 +175,20 @@ function trackPlaybackEnd(project: Project, track: Track | null | undefined): nu
 }
 
 /**
- * Page-local completion time for the preview status. Looping music is ambient
- * and intentionally does not finish a page; voice and scene motion do.
+ * Page-local completion time for the preview status. Looping audio is ambient
+ * and intentionally does not finish a page; one-shot clips and scene motion do.
  */
 export function pagePlaybackDuration(project: Project, page: Page): number {
   let end = 0;
   for (const layer of page.layers) end = Math.max(end, layerPlaybackEnd(layer));
-  return Math.max(end, trackPlaybackEnd(project, page.voice));
+  for (const clip of page.audioClips) {
+    if (clip.loop) continue;
+    end = Math.max(end, clip.startAt + clip.duration);
+  }
+  // Legacy fields are normally migrated on validation, but keep the fallback
+  // so older in-memory pages still report a sensible duration.
+  end = Math.max(end, trackPlaybackEnd(project, page.voice));
+  return end;
 }
 
 /**

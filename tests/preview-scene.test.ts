@@ -25,6 +25,7 @@ function sceneService() {
     pageId,
     kind: 'image',
     assetId: 'image-1',
+    duration: 10,
   }).id!;
   return { service, pageId, layerId };
 }

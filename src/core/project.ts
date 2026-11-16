@@ -1,4 +1,17 @@
 import { z } from 'zod';
+import { uid } from './ids';
+import {
+  DEFAULT_CLIP_SECONDS,
+  MIN_CLIP_SECONDS,
+  layersOnTrack,
+  newAudioClip,
+  newAudioTrack,
+  newObjectTrack,
+  overlaps,
+  placeAudioTrack,
+  placeObjectTrack,
+  sortLayersByTrack,
+} from './timeline-model';
 const id = z.string().min(1).max(128);
 const number = z.number().finite();
 const effect = z
@@ -88,8 +101,12 @@ const layer = z
     width: number.positive().max(20000),
     height: number.positive().max(20000),
     visible: z.boolean(),
-    /** Page-local second at which the layer becomes visible during playback. */
+    /** Page-local second at which the layer's clip starts. */
     appearAt: number.min(0).max(PAGE_TIME_LIMIT).default(0),
+    /** Clip length; null keeps legacy open-ended clips alive until the page ends. */
+    duration: number.min(0.1).max(PAGE_TIME_LIMIT).nullable().default(null),
+    /** Object track that owns this clip; '' is normalised to a default track. */
+    trackId: z.string().max(128).default(''),
     /** Normalized source rectangle for a non-destructive image crop. */
     crop: crop.nullable().default(null),
     /** Normalized rotation/scale origin inside the layer frame. */
@@ -115,6 +132,36 @@ const track = z
   })
   .strict()
   .nullable();
+const objectTrack = z
+  .object({
+    id,
+    name: z.string().min(1).max(300),
+    locked: z.boolean().default(false),
+    visible: z.boolean().default(true),
+  })
+  .strict();
+const audioTrack = z
+  .object({
+    id,
+    name: z.string().min(1).max(300),
+    muted: z.boolean().default(false),
+    locked: z.boolean().default(false),
+  })
+  .strict();
+const audioClip = z
+  .object({
+    id,
+    trackId: id,
+    assetId: id,
+    startAt: number.min(0).max(PAGE_TIME_LIMIT),
+    duration: number.min(0.1).max(PAGE_TIME_LIMIT),
+    offset: number.min(0).max(PAGE_TIME_LIMIT).default(0),
+    volume: number.min(0).max(1).default(0.8),
+    loop: z.boolean().default(false),
+    legacyCue: z.enum(['music', 'voice']).optional(),
+    untilPageExit: z.boolean().optional(),
+  })
+  .strict();
 const page = z
   .object({
     id,
@@ -126,6 +173,21 @@ const page = z
       .max(1000),
     music: track,
     voice: track,
+    /** Object tracks, ordered front-most first. */
+    objectTracks: z
+      .array(objectTrack)
+      .max(1000)
+      .default(() => []),
+    /** Audio tracks, ordered top-most first; new tracks are appended. */
+    audioTracks: z
+      .array(audioTrack)
+      .max(64)
+      .default(() => []),
+    /** Saved audio cues; each one references a generic audio track. */
+    audioClips: z
+      .array(audioClip)
+      .max(4000)
+      .default(() => []),
     transition: effect,
     background: z.string().regex(/^#[0-9a-f]{6}$/i),
   })
@@ -184,6 +246,8 @@ const layerPatchSchema = z
     height: number.positive().max(20000),
     visible: z.boolean(),
     appearAt: number.min(0).max(PAGE_TIME_LIMIT),
+    duration: number.min(0.1).max(PAGE_TIME_LIMIT).nullable(),
+    trackId: z.string().min(1).max(128),
     crop: crop.nullable(),
     pivot,
     motion: motion.nullable(),
@@ -232,6 +296,10 @@ const commandSchema = z.discriminatedUnion('type', [
       pageId: id,
       kind: z.enum(['text', 'image']),
       assetId: id.optional(),
+      /** Playhead second used as the new clip start. */
+      at: number.min(0).max(PAGE_TIME_LIMIT).optional(),
+      duration: number.min(0.1).max(PAGE_TIME_LIMIT).optional(),
+      trackId: id.optional(),
     })
     .strict(),
   z
@@ -263,6 +331,61 @@ const commandSchema = z.discriminatedUnion('type', [
     })
     .strict(),
   z.object({ type: z.literal('asset.add'), asset }).strict(),
+  z
+    .object({
+      type: z.literal('track.add'),
+      pageId: id,
+      group: z.enum(['object', 'audio']),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('track.patch'),
+      pageId: id,
+      group: z.enum(['object', 'audio']),
+      trackId: id,
+      patch: z
+        .object({
+          name: z.string().min(1).max(300),
+          locked: z.boolean(),
+          visible: z.boolean(),
+          muted: z.boolean(),
+        })
+        .partial()
+        .strict(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('audio.add'),
+      pageId: id,
+      assetId: id,
+      trackId: id.optional(),
+      at: number.min(0).max(PAGE_TIME_LIMIT).optional(),
+      duration: number.min(0.1).max(PAGE_TIME_LIMIT).optional(),
+      volume: number.min(0).max(1).optional(),
+      loop: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('audio.patch'),
+      pageId: id,
+      clipId: id,
+      patch: z
+        .object({
+          trackId: id,
+          startAt: number.min(0).max(PAGE_TIME_LIMIT),
+          duration: number.min(0.1).max(PAGE_TIME_LIMIT),
+          offset: number.min(0).max(PAGE_TIME_LIMIT),
+          volume: number.min(0).max(1),
+          loop: z.boolean(),
+        })
+        .partial()
+        .strict(),
+    })
+    .strict(),
+  z.object({ type: z.literal('audio.delete'), pageId: id, clipId: id }).strict(),
 ]);
 const commandTypes = new Set([
   'page.add',
@@ -279,6 +402,11 @@ const commandTypes = new Set([
   'pages.move',
   'pages.patch',
   'asset.add',
+  'track.add',
+  'track.patch',
+  'audio.add',
+  'audio.patch',
+  'audio.delete',
 ]);
 function parseCommand(input: unknown): Command {
   const type =
@@ -300,6 +428,9 @@ export type Motion = NonNullable<Layer['motion']>;
 export type OpacityEffect = NonNullable<Layer['opacity']>;
 /** Page audio track, including its page-local start offset. */
 export type Track = NonNullable<Page['music']>;
+export type ObjectTrack = Page['objectTracks'][number];
+export type AudioTrack = Page['audioTracks'][number];
+export type AudioClip = Page['audioClips'][number];
 /** Input track accepted by page.patch; startAt defaults to 0 when omitted. */
 export type TrackInput = Omit<Track, 'startAt'> & { startAt?: number };
 export type Envelope = { projectId: string; requestId: string; expectedRevision: number };
@@ -318,7 +449,15 @@ export type Command =
   | { type: 'exit.add'; pageId: string; label: string; target: string | null }
   | { type: 'exit.patch'; pageId: string; exitId: string; label?: string; target?: string | null }
   | { type: 'exit.delete'; pageId: string; exitId: string }
-  | { type: 'layer.add'; pageId: string; kind: 'text' | 'image'; assetId?: string }
+  | {
+      type: 'layer.add';
+      pageId: string;
+      kind: 'text' | 'image';
+      assetId?: string;
+      at?: number;
+      duration?: number;
+      trackId?: string;
+    }
   | {
       type: 'layer.patch';
       pageId: string;
@@ -336,8 +475,36 @@ export type Command =
       pageIds: string[];
       patch: { transition?: Page['transition']; background?: string };
     }
-  | { type: 'asset.add'; asset: Asset };
-export const uid = () => crypto.randomUUID();
+  | { type: 'asset.add'; asset: Asset }
+  | { type: 'track.add'; pageId: string; group: 'object' | 'audio' }
+  | {
+      type: 'track.patch';
+      pageId: string;
+      group: 'object' | 'audio';
+      trackId: string;
+      patch: Partial<Pick<ObjectTrack, 'name' | 'locked' | 'visible'>> &
+        Partial<Pick<AudioTrack, 'name' | 'muted'>>;
+    }
+  | {
+      type: 'audio.add';
+      pageId: string;
+      assetId: string;
+      trackId?: string;
+      at?: number;
+      duration?: number;
+      volume?: number;
+      loop?: boolean;
+    }
+  | {
+      type: 'audio.patch';
+      pageId: string;
+      clipId: string;
+      patch: Partial<
+        Pick<AudioClip, 'trackId' | 'startAt' | 'duration' | 'offset' | 'volume' | 'loop'>
+      >;
+    }
+  | { type: 'audio.delete'; pageId: string; clipId: string };
+export { uid };
 export function createProject(name: string, width: number, height: number): Project {
   return validateProject({
     schemaVersion: 1,
@@ -351,14 +518,79 @@ export function createProject(name: string, width: number, height: number): Proj
     assets: [],
   });
 }
+function assignDefaultTracks(page: Page, assets: Map<string, Asset>) {
+  if (!page.objectTracks.length)
+    page.objectTracks = Array.from({ length: Math.max(3, page.layers.length) }, () =>
+      newObjectTrack(),
+    );
+  if (!page.audioTracks.length) page.audioTracks = Array.from({ length: 3 }, () => newAudioTrack());
+  // Old pages stored one music and one voice cue. Move them onto the generic
+  // tracks once; after that the legacy fields stay empty for compatibility.
+  for (const [kind, track] of [
+    ['music', page.music],
+    ['voice', page.voice],
+  ] as const) {
+    if (!track) continue;
+    const index = kind === 'music' ? 0 : 1;
+    const duration = Math.max(
+      MIN_CLIP_SECONDS,
+      Math.min(PAGE_TIME_LIMIT, assets.get(track.assetId)?.duration || DEFAULT_CLIP_SECONDS),
+    );
+    while (!page.audioTracks[index]) page.audioTracks.push(newAudioTrack());
+    page.audioClips.push({
+      ...newAudioClip({
+        trackId: page.audioTracks[index].id,
+        assetId: track.assetId,
+        startAt: track.startAt,
+        duration,
+        volume: track.volume,
+        loop: kind === 'music',
+      }),
+      legacyCue: kind,
+      untilPageExit: kind === 'music',
+    });
+    page[kind] = null;
+  }
+  const valid = new Set(page.objectTracks.map((track) => track.id));
+  for (const layer of page.layers) if (!valid.has(layer.trackId)) layer.trackId = '';
+  // Assign from the front-most layer backwards so the old flat stack keeps its
+  // visual order while each legacy layer lands on a distinct track.
+  const missing = page.layers.filter((layer) => !layer.trackId);
+  for (let index = missing.length - 1; index >= 0; index -= 1) {
+    const layer = missing[index];
+    let track = page.objectTracks.find((candidate) => !layersOnTrack(page, candidate.id).length);
+    if (!track) {
+      track = newObjectTrack();
+      page.objectTracks.push(track);
+    }
+    layer.trackId = track.id;
+  }
+  sortLayersByTrack(page);
+  const audioTracks = new Set(page.audioTracks.map((track) => track.id));
+  for (const clip of page.audioClips) if (!audioTracks.has(clip.trackId)) clip.trackId = '';
+  const missingAudio = page.audioClips.filter((clip) => !clip.trackId);
+  for (const clip of missingAudio) {
+    const track = placeAudioTrack(page, clip.startAt, clip.duration);
+    clip.trackId = track.id;
+  }
+}
+
 export function validateProject(input: unknown): Project {
   const p = projectSchema.parse(input);
+  const legacyAssets = new Map(p.assets.map((asset) => [asset.id, asset]));
+  for (const page of p.pages) assignDefaultTracks(page, legacyAssets);
   const ids = new Set<string>();
   for (const item of [
     p,
     ...p.pages,
     ...p.assets,
-    ...p.pages.flatMap((x) => [...x.layers, ...x.exits]),
+    ...p.pages.flatMap((x) => [
+      ...x.layers,
+      ...x.exits,
+      ...x.objectTracks,
+      ...x.audioTracks,
+      ...x.audioClips,
+    ]),
   ]) {
     if (ids.has(item.id)) throw Error('DUPLICATE_ID');
     ids.add(item.id);
@@ -369,7 +601,9 @@ export function validateProject(input: unknown): Project {
   for (const page of p.pages) {
     for (const e of page.exits)
       if (e.target === page.id || (e.target && !pages.has(e.target))) throw Error('INVALID_TARGET');
+    const trackIds = new Set(page.objectTracks.map((track) => track.id));
     for (const l of page.layers) {
+      if (!trackIds.has(l.trackId)) throw Error('INVALID_TRACK');
       if (l.type === 'image' && (!l.assetId || assets.get(l.assetId)?.kind !== 'image'))
         throw Error('INVALID_IMAGE');
       if (l.crop) {
@@ -380,10 +614,22 @@ export function validateProject(input: unknown): Project {
     }
     for (const t of [page.music, page.voice])
       if (t && assets.get(t.assetId)?.kind !== 'audio') throw Error('INVALID_AUDIO');
+    const audioTrackIds = new Set(page.audioTracks.map((track) => track.id));
+    for (const clip of page.audioClips) {
+      if (!audioTrackIds.has(clip.trackId)) throw Error('INVALID_AUDIO_TRACK');
+      if (assets.get(clip.assetId)?.kind !== 'audio') throw Error('INVALID_AUDIO');
+    }
   }
   return p;
 }
-function newLayer(p: Project, kind: 'text' | 'image', assetId?: string): Layer {
+
+function newLayer(
+  p: Project,
+  kind: 'text' | 'image',
+  assetId?: string,
+  at = 0,
+  duration = DEFAULT_CLIP_SECONDS,
+): Layer {
   const a = p.assets.find((x) => x.id === assetId);
   if (kind === 'image' && a?.kind !== 'image') throw Error('图片素材不存在');
   const ratio =
@@ -399,7 +645,9 @@ function newLayer(p: Project, kind: 'text' | 'image', assetId?: string): Layer {
     width: kind === 'text' ? Math.min(640, p.width - 80) : (a!.width || p.width) * ratio,
     height: kind === 'text' ? 120 : (a!.height || p.height) * ratio,
     visible: true,
-    appearAt: 0,
+    appearAt: at,
+    duration,
+    trackId: '',
     crop: null,
     pivot: { x: 0.5, y: 0.5 },
     motion: null,
@@ -473,10 +721,17 @@ export class CommandService {
           exits: [],
           music: null,
           voice: null,
+          objectTracks: Array.from({ length: 3 }, () => newObjectTrack()),
+          audioTracks: Array.from({ length: 3 }, () => newAudioTrack()),
+          audioClips: [],
           transition: { type: 'none', duration: 0.5 },
           background: '#faf8f2',
         };
-        if (command.assetId) n.layers.push(newLayer(p, 'image', command.assetId));
+        if (command.assetId) {
+          const l = newLayer(p, 'image', command.assetId);
+          l.trackId = placeObjectTrack(n, 0, l.duration ?? DEFAULT_CLIP_SECONDS).id;
+          n.layers.push(l);
+        }
         p.pages.push(n);
         if (p.pages.length === 1) p.startPageId = n.id;
         resultId = n.id;
@@ -488,9 +743,48 @@ export class CommandService {
         for (const pg of p.pages) pg.exits = pg.exits.filter((e) => e.target !== command.pageId);
         if (p.startPageId === command.pageId) p.startPageId = null;
         break;
-      case 'page.patch':
-        Object.assign(getPage(command.pageId), command.patch);
+      case 'page.patch': {
+        const pg = getPage(command.pageId);
+        const { music, voice, ...rest } = command.patch;
+        Object.assign(pg, rest);
+        for (const [kind, input] of [
+          ['music', music],
+          ['voice', voice],
+        ] as const) {
+          if (input === undefined) continue;
+          pg.audioClips = pg.audioClips.filter((clip) => clip.legacyCue !== kind);
+          if (input) {
+            const duration = Math.max(
+              MIN_CLIP_SECONDS,
+              Math.min(
+                PAGE_TIME_LIMIT,
+                p.assets.find((asset) => asset.id === input.assetId)?.duration ||
+                  DEFAULT_CLIP_SECONDS,
+              ),
+            );
+            const startAt = input.startAt ?? 0;
+            const track = placeAudioTrack(
+              pg,
+              startAt,
+              duration,
+              pg.audioTracks[kind === 'music' ? 0 : 1]?.id,
+            );
+            pg.audioClips.push({
+              ...newAudioClip({
+                trackId: track.id,
+                assetId: input.assetId,
+                startAt,
+                duration,
+                volume: input.volume,
+                loop: kind === 'music',
+              }),
+              legacyCue: kind,
+              untilPageExit: kind === 'music',
+            });
+          }
+        }
         break;
+      }
       case 'start.set':
         if (command.pageId) getPage(command.pageId);
         p.startPageId = command.pageId;
@@ -516,30 +810,190 @@ export class CommandService {
         break;
       }
       case 'layer.add': {
-        const l = newLayer(p, command.kind, command.assetId);
-        getPage(command.pageId).layers.push(l);
+        const pg = getPage(command.pageId);
+        const at = command.at ?? 0;
+        const duration = command.duration ?? DEFAULT_CLIP_SECONDS;
+        const l = newLayer(p, command.kind, command.assetId, at, duration);
+        l.trackId = placeObjectTrack(pg, at, duration, command.trackId).id;
+        pg.layers.push(l);
+        sortLayersByTrack(pg);
         resultId = l.id;
         break;
       }
       case 'layer.patch': {
-        const l = getPage(command.pageId).layers.find((x) => x.id === command.layerId);
+        const pg = getPage(command.pageId);
+        const l = pg.layers.find((x) => x.id === command.layerId);
         if (!l) throw Error('图层不存在');
+        const currentTrack = pg.objectTracks.find((track) => track.id === l.trackId);
+        const targetTrack =
+          command.patch.trackId !== undefined
+            ? pg.objectTracks.find((track) => track.id === command.patch.trackId)
+            : undefined;
+        if (command.patch.trackId !== undefined && !targetTrack) throw Error('INVALID_TRACK');
+        const movesClip =
+          command.patch.trackId !== undefined ||
+          command.patch.appearAt !== undefined ||
+          command.patch.duration !== undefined;
+        if (movesClip && currentTrack?.locked) throw Error('LOCKED_TRACK');
+        if (targetTrack && targetTrack.id !== l.trackId && targetTrack.locked)
+          throw Error('LOCKED_TRACK');
+        if (movesClip) {
+          const moved = { ...l, ...command.patch };
+          const range = {
+            start: moved.appearAt,
+            end: moved.appearAt + (moved.duration ?? Infinity),
+          };
+          if (
+            layersOnTrack(pg, moved.trackId).some(
+              (other) =>
+                other.id !== l.id &&
+                overlaps(range, {
+                  start: other.appearAt,
+                  end: other.appearAt + (other.duration ?? Infinity),
+                }),
+            )
+          )
+            throw Error('CLIP_OVERLAP');
+        }
         Object.assign(l, command.patch);
+        if (command.patch.trackId !== undefined) sortLayersByTrack(pg);
         break;
       }
       case 'layer.delete': {
         const pg = getPage(command.pageId);
-        if (!pg.layers.some((l) => l.id === command.layerId)) throw Error('图层不存在');
-        pg.layers = pg.layers.filter((l) => l.id !== command.layerId);
+        const l = pg.layers.find((item) => item.id === command.layerId);
+        if (!l) throw Error('图层不存在');
+        if (pg.objectTracks.find((track) => track.id === l.trackId)?.locked)
+          throw Error('LOCKED_TRACK');
+        pg.layers = pg.layers.filter((item) => item.id !== command.layerId);
         break;
       }
       case 'layer.move': {
-        const pg = getPage(command.pageId),
-          i = pg.layers.findIndex((x) => x.id === command.layerId);
-        if (i < 0) throw Error('图层不存在');
-        const j = Math.max(0, Math.min(pg.layers.length - 1, i + Math.sign(command.delta)));
-        const [l] = pg.layers.splice(i, 1);
-        pg.layers.splice(j, 0, l);
+        const pg = getPage(command.pageId);
+        const l = pg.layers.find((item) => item.id === command.layerId);
+        if (!l) throw Error('图层不存在');
+        const index = pg.objectTracks.findIndex((track) => track.id === l.trackId);
+        if (index < 0) throw Error('INVALID_TRACK');
+        const target = index - Math.sign(command.delta);
+        if (target < 0 || target >= pg.objectTracks.length || target === index) break;
+        if (pg.objectTracks[index].locked || pg.objectTracks[target].locked)
+          throw Error('LOCKED_TRACK');
+        const targetId = pg.objectTracks[target].id;
+        const range = { start: l.appearAt, end: l.appearAt + (l.duration ?? Infinity) };
+        const occupied = layersOnTrack(pg, targetId).some((other) =>
+          overlaps(range, {
+            start: other.appearAt,
+            end: other.appearAt + (other.duration ?? Infinity),
+          }),
+        );
+        if (occupied) {
+          const track = newObjectTrack();
+          pg.objectTracks.splice(target + (target > index ? 1 : 0), 0, track);
+          l.trackId = track.id;
+        } else l.trackId = targetId;
+        sortLayersByTrack(pg);
+        break;
+      }
+      case 'track.add': {
+        const pg = getPage(command.pageId);
+        if (command.group === 'object') {
+          const track = newObjectTrack();
+          pg.objectTracks.unshift(track);
+          resultId = track.id;
+        } else {
+          const track = newAudioTrack();
+          pg.audioTracks.push(track);
+          resultId = track.id;
+        }
+        break;
+      }
+      case 'track.patch': {
+        const pg = getPage(command.pageId);
+        if (command.group === 'object') {
+          const track = pg.objectTracks.find((item) => item.id === command.trackId);
+          if (!track) throw Error('INVALID_TRACK');
+          if (command.patch.name !== undefined) track.name = command.patch.name;
+          if (command.patch.locked !== undefined) track.locked = command.patch.locked;
+          if (command.patch.visible !== undefined) track.visible = command.patch.visible;
+        } else {
+          const track = pg.audioTracks.find((item) => item.id === command.trackId);
+          if (!track) throw Error('INVALID_TRACK');
+          if (command.patch.name !== undefined) track.name = command.patch.name;
+          if (command.patch.locked !== undefined) track.locked = command.patch.locked;
+          if (command.patch.muted !== undefined) track.muted = command.patch.muted;
+        }
+        break;
+      }
+      case 'audio.add': {
+        const pg = getPage(command.pageId);
+        const asset = p.assets.find((item) => item.id === command.assetId);
+        if (asset?.kind !== 'audio') throw Error('INVALID_AUDIO');
+        const at = command.at ?? 0;
+        const duration =
+          command.duration ??
+          (asset.duration && asset.duration > 0 ? asset.duration : DEFAULT_CLIP_SECONDS);
+        if (command.trackId) {
+          const preferred = pg.audioTracks.find((item) => item.id === command.trackId);
+          if (!preferred) throw Error('INVALID_AUDIO_TRACK');
+          if (preferred.locked) throw Error('LOCKED_TRACK');
+        }
+        const track = placeAudioTrack(pg, at, duration, command.trackId);
+        const clip = newAudioClip({
+          trackId: track.id,
+          assetId: command.assetId,
+          startAt: at,
+          duration,
+          volume: command.volume,
+          loop: command.loop ?? false,
+        });
+        pg.audioClips.push(clip);
+        resultId = clip.id;
+        break;
+      }
+      case 'audio.patch': {
+        const pg = getPage(command.pageId);
+        const clip = pg.audioClips.find((item) => item.id === command.clipId);
+        if (!clip) throw Error('音频片段不存在');
+        if (command.patch.trackId !== undefined) {
+          if (!pg.audioTracks.some((track) => track.id === command.patch.trackId))
+            throw Error('INVALID_AUDIO_TRACK');
+        }
+        const changesTiming = ['trackId', 'startAt', 'offset', 'duration'].some(
+          (key) => key in command.patch,
+        );
+        if (
+          changesTiming &&
+          pg.audioTracks.some(
+            (track) =>
+              track.locked && (track.id === clip.trackId || track.id === command.patch.trackId),
+          )
+        )
+          throw Error('LOCKED_TRACK');
+        const moved = { ...clip, ...command.patch };
+        if (
+          pg.audioClips.some(
+            (other) =>
+              other.id !== clip.id &&
+              other.trackId === moved.trackId &&
+              overlaps(
+                { start: moved.startAt, end: moved.startAt + moved.duration },
+                { start: other.startAt, end: other.startAt + other.duration },
+              ),
+          )
+        )
+          throw Error('CLIP_OVERLAP');
+        if (command.patch.duration !== undefined || command.patch.loop !== undefined)
+          delete clip.untilPageExit;
+        Object.assign(clip, command.patch);
+        break;
+      }
+      case 'audio.delete': {
+        const pg = getPage(command.pageId);
+        const target = pg.audioClips.find((clip) => clip.id === command.clipId);
+        if (!target) throw Error('音频片段不存在');
+        if (pg.audioTracks.find((track) => track.id === target.trackId)?.locked)
+          throw Error('LOCKED_TRACK');
+        pg.audioClips = pg.audioClips.filter((clip) => clip.id !== command.clipId);
         break;
       }
       case 'pages.move': {

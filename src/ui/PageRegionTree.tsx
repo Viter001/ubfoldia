@@ -17,11 +17,13 @@ import type { WorkspaceLayout } from './workspaceLayout';
 
 export function PageRegionTree({
   region,
+  omitContent = false,
   layout,
   patch,
   children,
 }: {
   region: HRegionKey;
+  omitContent?: boolean;
   layout: WorkspaceLayout;
   patch: (patch: Partial<WorkspaceLayout>) => void;
   children: ReactNode;
@@ -48,9 +50,11 @@ export function PageRegionTree({
     );
   }
   const close = (id: string) => update(closePanel(tree, id));
+  const shownTree = omitContent ? closePanel(tree, contentId) : tree;
+  if (!shownTree) return null;
   return (
     <LocalTree
-      node={tree}
+      node={shownTree}
       onResize={(id, index, delta) => update(resizePair(tree, id, index, delta))}
       renderLeaf={(leaf) => (
         <div className="page-region-leaf" data-page-leaf={leaf.id}>

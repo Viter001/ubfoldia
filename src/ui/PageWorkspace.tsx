@@ -1,3 +1,6 @@
+import { createPortal } from 'react-dom';
+import { useTimelineWindow } from './useTimelineWindow';
+import { TimelineWindowContext } from './TimelineWindowControls';
 import { useEffect, useRef, useState } from 'react';
 import { WorkspacePanelGroup } from './WorkspacePanelGroup';
 import { PageFrame } from './PageHFrame';
@@ -15,6 +18,10 @@ export function PageWorkspace({
   page,
   layer,
   selectedLayerId,
+  selectedTrackId,
+  time,
+  onTime,
+  onSelectTrack,
   workspace,
   missing,
   onSelectLayer,
@@ -32,6 +39,11 @@ export function PageWorkspace({
   page: Page;
   layer: Layer | undefined;
   selectedLayerId: string;
+  selectedTrackId: string;
+  /** Shared playhead in page-local seconds. */
+  time: number;
+  onTime: (time: number) => void;
+  onSelectTrack: (trackId: string) => void;
   workspace: Pick<
     ReturnType<typeof useWorkspaceLayout>,
     'layout' | 'patch' | 'selectPanel' | 'placePanel'
@@ -49,16 +61,28 @@ export function PageWorkspace({
   importHint?: string;
   importPercent?: number | null;
 }) {
+  const tw = useTimelineWindow();
+  const [compactHost, setCompactHost] = useState<HTMLDivElement | null>(null);
   const previousLayer = useRef(selectedLayerId);
-  const [timelineTime, setTimelineTime] = useState<number | null>(null);
-  useEffect(() => {
-    setTimelineTime(null);
-  }, [page.id]);
   useEffect(() => {
     if (previousLayer.current !== selectedLayerId)
       workspace.selectPanel(selectedLayerId ? 'layer' : 'page');
     previousLayer.current = selectedLayerId;
   }, [selectedLayerId, workspace.selectPanel]);
+  // Selecting a clip whose window does not contain the playhead would otherwise
+  // leave the canvas showing nothing; bring the playhead to its start.
+  const selectedLayer = page.layers.find((item) => item.id === selectedLayerId);
+  const selectedStart = selectedLayer?.appearAt;
+  const selectedEnd =
+    selectedLayer?.duration === null || selectedLayer?.duration === undefined
+      ? Number.POSITIVE_INFINITY
+      : selectedLayer.appearAt + selectedLayer.duration;
+  useEffect(() => {
+    if (selectedLayer && (time < selectedLayer.appearAt || time >= selectedEnd))
+      onTime(selectedLayer.appearAt);
+    // The time is intentionally read only when the selection changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedLayerId, selectedStart, selectedEnd]);
   function renderPanel(id: string) {
     return id === 'layers' || id === 'assets' ? (
       <AssetLibrary
@@ -109,15 +133,13 @@ export function PageWorkspace({
       renderPanel={renderPanel}
     />
   );
-  const previewing = timelineTime !== null;
   function moveLayer(layerId: string, patch: Partial<Layer>) {
     const target = page.layers.find((item) => item.id === layerId);
     const motion = target?.motion;
-    // With position keyframes enabled, a paused canvas edit writes the current
-    // position keyframe. Without them, the drag changes the layer's default
-    // position, matching an enabled effect with a static property.
-    if (previewing && timelineTime !== null && target && motion && motion.translate.length) {
-      const elapsed = timelineTime - target.appearAt;
+    // A paused canvas edit writes the current position keyframe when the layer
+    // has position animation; without it the drag changes the base position.
+    if (target && motion && motion.translate.length) {
+      const elapsed = time - target.appearAt;
       const sample = sampleMotion(motion, elapsed);
       const x = sample.x + (patch.x ?? target.x) - target.x;
       const y = sample.y + (patch.y ?? target.y) - target.y;
@@ -147,17 +169,16 @@ export function PageWorkspace({
             missing={missing}
             editing
             selected={selectedLayerId}
-            elapsed={previewing ? timelineTime : undefined}
+            elapsed={time}
             onSelect={onSelectLayer}
             onMove={moveLayer}
           />
           <div className="canvas-hint">
-            {previewing
-              ? '预览中 · 可直接拖动图层 · 拖动播放头或按空格播放 · Esc 返回编辑'
-              : '拖动图层定位 · 右下角调整尺寸 · 下方时间线控制出现、裁剪与关键帧'}
+            播放头 {time.toFixed(2)} 秒 · 拖动图层定位 · 空格播放 · 下方时间线控制片段与关键帧
           </div>
         </div>
       </div>
+      {tw.detached && <div ref={setCompactHost} />}
     </main>
   );
   const timeline = (
@@ -165,9 +186,10 @@ export function PageWorkspace({
       project={project}
       page={page}
       selectedLayerId={selectedLayerId}
-      time={timelineTime ?? 0}
-      previewing={previewing}
-      onPreviewTime={setTimelineTime}
+      selectedTrackId={selectedTrackId}
+      time={time}
+      onTime={onTime}
+      onSelectTrack={onSelectTrack}
       onSelectLayer={onSelectLayer}
       onCommand={onCommand}
       missing={missing}
@@ -176,15 +198,21 @@ export function PageWorkspace({
     />
   );
   return (
-    <PageFrame
-      layout={workspace.layout}
-      patch={workspace.patch}
-      regions={{
-        left: group('left'),
-        top: canvas,
-        bottom: timeline,
-        right: group('right'),
-      }}
-    />
+    <TimelineWindowContext.Provider value={{ ...tw, compactHost }}>
+      <PageFrame
+        detachedTimeline={tw.detached}
+        layout={workspace.layout}
+        patch={workspace.patch}
+        regions={{
+          left: group('left'),
+          top: canvas,
+          bottom: tw.host ? <div className="timeline-module-slot" ref={tw.setSlot} /> : timeline,
+          right: group('right'),
+        }}
+      />
+      {tw.host &&
+        (tw.detached || !workspace.layout.bottomCollapsed) &&
+        createPortal(timeline, tw.host)}
+    </TimelineWindowContext.Provider>
   );
 }
