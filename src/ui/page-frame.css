@@ -144,6 +144,7 @@
 }
 
 .page-region-leaf {
+  flex-direction: column;
   position: relative;
   display: flex;
   flex: 1;
@@ -151,7 +152,7 @@
   min-height: 0;
   overflow: hidden;
 }
-.page-region-leaf > :first-child {
+.page-region-leaf > :last-child {
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -161,26 +162,101 @@
   text-align: center;
   color: var(--muted);
 }
-.page-leaf-menu {
-  position: absolute;
-  z-index: 5;
-  right: 4px;
-  bottom: 4px;
-  font-size: 11px;
+.lab-split {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
 }
-.page-leaf-menu summary {
-  cursor: pointer;
-  padding: 2px 5px;
-  background: var(--surface);
-  color: var(--muted);
+
+.lab-split-x {
+  flex-direction: row;
 }
-.page-leaf-menu > div {
+
+.lab-split-y {
+  flex-direction: column;
+}
+
+.lab-split-child {
+  position: relative;
+  display: flex;
+  flex-direction: inherit;
+  min-width: 0;
+  min-height: 0;
+}
+
+.lab-split-child > .lab-split {
+  flex: 1;
+}
+
+.lab-divider {
+  position: relative;
+  z-index: 4;
+  flex: none;
+  background: transparent;
+  touch-action: none;
+}
+
+.lab-divider::after {
+  content: '';
   position: absolute;
+  background: color-mix(in srgb, var(--lab-tone, var(--accent)) 35%, var(--border-strong));
+  opacity: 0.7;
+}
+
+.lab-divider:hover::after,
+.lab-divider:focus-visible::after {
+  background: var(--accent);
+  opacity: 1;
+}
+
+.lab-divider-x {
+  width: 8px;
+  cursor: col-resize;
+}
+
+.lab-divider-x::after {
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+}
+
+.lab-divider-y {
+  height: 8px;
+  cursor: row-resize;
+}
+
+.lab-divider-y::after {
+  top: 3px;
   right: 0;
-  bottom: 100%;
-  display: grid;
-  width: max-content;
-  padding: 4px;
-  background: var(--surface);
-  border: 1px solid var(--border);
+  left: 0;
+  height: 2px;
+}
+
+.page-region-leaf .workspace-panel-heading {
+  box-sizing: border-box;
+  height: 24px;
+  flex: 0 0 24px;
+  align-items: center;
+  padding: 0 4px;
+  gap: 2px;
+}
+.page-region-leaf .workspace-panel-heading .workspace-tabs button,
+.page-region-leaf .workspace-panel-actions .workspace-menu-trigger {
+  box-sizing: border-box;
+  min-height: 0;
+  height: 22px;
+  padding: 0 4px;
+  line-height: 20px;
+}
+.page-leaf-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--muted);
 }

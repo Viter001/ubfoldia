@@ -65,8 +65,11 @@ try {
   assert.equal(await frame.locator('.page-h-region').count(), 4);
   const leaf = top.locator('.page-region-leaf').first();
   for (const direction of ['左右拆分', '上下拆分']) {
-    await leaf.locator('summary').click();
-    await leaf.getByRole('button', { name: direction }).click();
+    await leaf.getByRole('button', { name: '添加分格' }).click();
+    await page
+      .getByRole('dialog', { name: '添加分格' })
+      .getByRole('button', { name: direction })
+      .click();
   }
   const localBar = top.locator('.lab-divider-y');
   const localBox = await localBar.boundingBox();
@@ -82,6 +85,24 @@ try {
   await toggle('top');
   await toggle('top');
   assert.equal(await top.locator('.page-region-leaf').count(), 3);
+  const blank = top.locator('.page-region-leaf').last();
+  await blank.getByRole('button', { name: '面板操作', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: '面板操作', exact: true })
+    .getByRole('button', { name: '关闭面板' })
+    .click();
+  assert.equal(await top.locator('.page-region-leaf').count(), 2);
+  const side = page.getByTestId('page-h-region-left');
+  assert.equal(await side.locator('.workspace-panel-heading').count(), 1);
+  for (const region of [side, top]) {
+    const header = await region.locator('.workspace-panel-heading').first().boundingBox();
+    assert.ok(Math.abs(header.height - 24) < 0.1, "24 CSS pixel header");
+  }
+  await side.getByRole('button', { name: '向左侧栏添加面板' }).click();
+  const sideMenu = page.getByRole('dialog', { name: '向左侧栏添加面板' });
+  await sideMenu.getByRole('button', { name: '上下拆分' }).click();
+  assert.equal(await side.locator('.page-region-leaf').count(), 2);
+  assert.equal(await page.getByRole('button', { name: /布局实验/ }).count(), 0);
   await ribbon.getByTestId('page-h-reset').click();
   assert.equal(await top.locator('.page-region-leaf').count(), 1);
   assert.equal(await revision(), before);

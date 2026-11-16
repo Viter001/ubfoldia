@@ -1,5 +1,7 @@
+import { LeafCommands, LeafMenuItems } from './LeafCommands';
+import { WorkspacePopover } from './WorkspacePopover';
 import type { ReactNode } from 'react';
-import { LocalTree } from './PanelLab';
+import { LocalTree } from './LocalTree';
 import { H_REGIONS, type HRegionKey } from './hFrame';
 import { togglePageRegion } from './pageFrame';
 import {
@@ -49,34 +51,29 @@ export function PageRegionTree({
   return (
     <LocalTree
       node={tree}
-      onSplit={split}
-      onClose={close}
       onResize={(id, index, delta) => update(resizePair(tree, id, index, delta))}
       renderLeaf={(leaf) => (
         <div className="page-region-leaf" data-page-leaf={leaf.id}>
-          {leaf.id === contentId ? (
-            children
-          ) : (
-            <span className="page-region-placeholder">空白面板</span>
-          )}
-          <details className="page-leaf-menu">
-            <summary aria-label={H_REGIONS[region].title + '面板布局'} title="面板布局">
-              布局
-            </summary>
-            <div
-              onClick={(event) => event.currentTarget.closest('details')?.removeAttribute('open')}
-            >
-              <button type="button" onClick={() => split(leaf.id, 'right')}>
-                左右拆分
-              </button>
-              <button type="button" onClick={() => split(leaf.id, 'down')}>
-                上下拆分
-              </button>
-              <button type="button" onClick={() => close(leaf.id)}>
-                关闭面板
-              </button>
-            </div>
-          </details>
+          <LeafCommands.Provider
+            value={{ split: (direction) => split(leaf.id, direction), close: () => close(leaf.id) }}
+          >
+            {!(leaf.id === contentId && (region === 'left' || region === 'right')) && (
+              <div className="workspace-panel-heading">
+                <span className="page-leaf-title">
+                  {leaf.id !== contentId ? '空白面板' : region === 'top' ? '画布' : '时间线'}
+                </span>
+                <div className="workspace-panel-actions">
+                  <WorkspacePopover label="添加分格" trigger="＋">
+                    {(dismiss) => <LeafMenuItems kind="split" dismiss={dismiss} />}
+                  </WorkspacePopover>
+                  <WorkspacePopover label="面板操作" trigger="⋯">
+                    {(dismiss) => <LeafMenuItems kind="close" dismiss={dismiss} />}
+                  </WorkspacePopover>
+                </div>
+              </div>
+            )}
+            {leaf.id === contentId ? children : <div className="page-region-placeholder" />}
+          </LeafCommands.Provider>
         </div>
       )}
     />

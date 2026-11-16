@@ -30,7 +30,7 @@
     "test:import-lock": "node scripts/import-lock-acceptance.mjs",
     "test:paused-drag": "node scripts/paused-drag-acceptance.mjs",
     "test:effects": "node scripts/effects-panel-acceptance.mjs",
-    "test:panel-lab": "node scripts/panel-lab-acceptance.mjs"
+    "test:page-panels": "node scripts/page-panel-acceptance.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",

@@ -1,3 +1,4 @@
+import { LeafMenuItems } from './LeafCommands';
 import { useId, type ReactNode } from 'react';
 import {
   PANEL_REGISTRY,
@@ -67,6 +68,7 @@ export function WorkspacePanelGroup({
           <WorkspacePopover label={`向${sideName}栏添加面板`} trigger="＋">
             {(close) => (
               <>
+                <LeafMenuItems kind="split" dismiss={close} />
                 <div className="workspace-menu-heading">添加到{sideName}栏</div>
                 {PANEL_REGISTRY.filter((panel) => panel.modes.includes(mode)).map((panel) => {
                   const exists = panels.includes(panel.id);
@@ -114,6 +116,7 @@ export function WorkspacePanelGroup({
                   >
                     移到{side === 'left' ? '右侧' : '左侧'}
                   </button>
+                  <LeafMenuItems kind="close" dismiss={close} label="关闭分格" />
                   <hr />
                   <button
                     type="button"

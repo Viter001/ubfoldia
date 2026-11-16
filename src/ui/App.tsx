@@ -21,7 +21,6 @@ import { ImportController, importProgressLabel, importProgressPercent } from './
 import { FlowWorkspace, type FlowInstance } from './FlowWorkspace';
 import { FlowInspector, type BatchPageDraft } from './FlowInspector';
 import { PageWorkspace } from './PageWorkspace';
-import { PanelLab } from './PanelLab';
 import { NewProjectDialog } from './NewProjectDialog';
 import { DeletePageDialog } from './DeletePageDialog';
 import { initialInteraction, interactionReducer } from './interaction';
@@ -68,7 +67,6 @@ export function App() {
   const [preview, setPreview] = useState<{ snapshot: Project; startId: string } | null>(null);
   const [newDialog, setNewDialog] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [panelLab, setPanelLab] = useState(false);
   const flowRef = useRef<FlowInstance | null>(null);
   // Owned above the conditionally rendered canvas so pan/zoom and the one-shot
   // fit survive page-workspace and preview round trips.
@@ -344,14 +342,6 @@ export function App() {
     />
   ) : null;
 
-  if (panelLab)
-    return (
-      <div className="app panel-lab-shell">
-        <WindowTitleBar projectName={project?.name} dirty={state.dirty} />
-        <PanelLab onClose={() => setPanelLab(false)} />
-      </div>
-    );
-
   if (preview)
     return (
       <div className="app player-shell">
@@ -405,9 +395,6 @@ export function App() {
           <button className="large" onClick={openProject}>
             打开已有工程
           </button>
-          <button className="large" data-testid="open-panel-lab" onClick={() => setPanelLab(true)}>
-            ▦ 面板框架实验
-          </button>
           <RecentProjects onOpen={openRecent} />
         </main>
       ) : (
@@ -444,7 +431,6 @@ export function App() {
             }}
             onFit={flowView.requestFit}
             onArrange={flowView.requestArrange}
-            onOpenPanelLab={() => setPanelLab(true)}
           />
           <ImportProgress view={importView} />
           {mode === 'flow' ? (
