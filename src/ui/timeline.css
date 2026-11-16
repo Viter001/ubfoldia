@@ -1665,8 +1665,9 @@
 
 /* Narrow docks keep the ruler and the clock first; icons shrink before they clip. */
 @container timeline (max-width: 620px) {
-  .page-timeline {
-    --timeline-header-width: 148px;
+  /* A container cannot restyle itself, so narrow widths set the column directly. */
+  .timeline-left {
+    width: 148px;
   }
   .timeline-clock-row {
     padding-inline: 5px;
@@ -1685,8 +1686,8 @@
   }
 }
 @container timeline (max-width: 460px) {
-  .page-timeline {
-    --timeline-header-width: 116px;
+  .timeline-left {
+    width: 116px;
   }
   .timeline-clock-row span {
     display: none;
@@ -1696,6 +1697,7 @@
   }
   .timeline-tools > button {
     width: 20px;
+    font-size: 12px;
   }
 }
 

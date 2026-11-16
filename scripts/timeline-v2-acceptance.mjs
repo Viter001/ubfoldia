@@ -38,6 +38,12 @@ try {
   await page.getByRole('button', { name: /页面编辑/ }).click();
   const timeline = page.getByTestId('page-timeline');
   await timeline.waitFor();
+  // Show the outer tracks as well as the two tracks anchored to the divider.
+  const dockBar = await page.getByTestId('page-h-middle-bar').boundingBox();
+  await page.mouse.move(dockBar.x + dockBar.width / 2, dockBar.y + dockBar.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(dockBar.x + dockBar.width / 2, dockBar.y - 240, {steps:8});
+  await page.mouse.up();
   const state = () => page.evaluate(async () => (await window.studio.invoke('state')).value);
   const projectState = async () => (await state()).project;
   const currentPage = async () => (await projectState()).pages[0];
@@ -333,9 +339,8 @@ try {
   const draggedAudio = afterGroupDrag.audioClips.find((item) => item.id === audioId);
   assert.ok(draggedLayer.appearAt > beforeLayerStart + 0.01, 'group drag moves the layer');
   assert.ok(
-    Math.abs(
-      draggedAudio.startAt - beforeAudioStart - (draggedLayer.appearAt - beforeLayerStart),
-    ) < 0.002,
+    Math.abs(draggedAudio.startAt - beforeAudioStart - (draggedLayer.appearAt - beforeLayerStart)) <
+      0.002,
     'group members keep their spacing',
   );
 
@@ -343,7 +348,9 @@ try {
   const snapMarker = (await currentPage()).markers[0];
   assert.ok(snapMarker, 'the page marker exists');
   const rulerBox = await page.getByTestId('timeline-ruler').boundingBox();
-  const rangeText = await page.getByTestId('timeline-range-horizontal').getAttribute('aria-valuetext');
+  const rangeText = await page
+    .getByTestId('timeline-range-horizontal')
+    .getAttribute('aria-valuetext');
   const [viewStart, viewEnd] = rangeText.split(' 至 ').map((value) => parseFloat(value));
   const pxPerSecond = rulerBox.width / (viewEnd - viewStart);
   const audioClipLocator = page.locator(
@@ -404,8 +411,12 @@ try {
   );
   const beforePaste = await currentPage();
   const earliest = Math.min(
-    ...beforePaste.layers.filter((item) => item.groupId === groupedLayerState.groupId).map((item) => item.appearAt),
-    ...beforePaste.audioClips.filter((item) => item.groupId === groupedLayerState.groupId).map((item) => item.startAt),
+    ...beforePaste.layers
+      .filter((item) => item.groupId === groupedLayerState.groupId)
+      .map((item) => item.appearAt),
+    ...beforePaste.audioClips
+      .filter((item) => item.groupId === groupedLayerState.groupId)
+      .map((item) => item.startAt),
   );
   const sourceLayer = beforePaste.layers.find((item) => item.id === layerId);
   const sourceAudio = beforePaste.audioClips.find((item) => item.id === audioId);

@@ -1,12 +1,16 @@
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
-import { cp, mkdir } from 'node:fs/promises';
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 const dir = resolve('.agent/runs/20261116-timeline-v1', 'check-' + Date.now());
 const project = join(dir, 'project');
 await mkdir(dir, { recursive: true });
 await cp('examples/林间来信', project, { recursive: true });
+const projectFile = join(project, 'project.json');
+const fixture = JSON.parse(await readFile(projectFile, 'utf8'));
+fixture.pages[0].layers[0].duration = 6;
+await writeFile(projectFile, JSON.stringify(fixture));
 const env = { ...process.env, STUDIO_USER_DATA: join(dir, 'profile') };
 delete env.ELECTRON_RUN_AS_NODE;
 const app = await electron.launch({
@@ -42,6 +46,50 @@ try {
     await page.getByRole('slider', { name: '紧凑播放头' }).waitFor();
     return child;
   }
+  const ruler = page.getByTestId('timeline-ruler');
+  const clock = page.getByRole('textbox', { name: '当前时间' });
+  assert.equal(Number(await ruler.getAttribute('aria-valuemax')), 6);
+  const rulerBox = await ruler.boundingBox();
+  const edge = rulerBox.x + rulerBox.width - 2;
+  await page.mouse.move(edge - 40, rulerBox.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(edge, rulerBox.y + 12, { steps: 4 });
+  await page.waitForFunction(
+    () =>
+      Number(
+        document.querySelector('[data-testid="timeline-ruler"]')?.getAttribute('aria-valuenow'),
+      ) >= 8,
+    null,
+    { timeout: 5000 },
+  );
+  await page.mouse.up();
+  await page.locator('button:visible').filter({ hasText: '添加文字' }).first().click();
+  await clock.fill('00:00:05.900');
+  await clock.press('Enter');
+  await top.locator('.canvas-caption').click();
+  await page.keyboard.press('Space');
+  await page.waitForFunction(
+    () =>
+      Number(
+        document.querySelector('[data-testid="timeline-ruler"]')?.getAttribute('aria-valuenow'),
+      ) > 6.1,
+    null,
+    { timeout: 3500 },
+  );
+  await page.keyboard.press('Space');
+  assert.equal(await page.getByTestId('timeline-play').getAttribute('aria-pressed'), 'false');
+  assert.ok(Number(await ruler.getAttribute('aria-valuemax')) >= 12);
+  const middleBar = await page.getByTestId('page-h-middle-bar').boundingBox();
+  await page.mouse.move(middleBar.x + middleBar.width / 2, middleBar.y + middleBar.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(middleBar.x + middleBar.width / 2, middleBar.y - 90, { steps: 6 });
+  await page.mouse.up();
+  const objectBottom = await page.getByTestId('timeline-object-track').last().boundingBox();
+  const divider = await page.getByTestId('timeline-divider').boundingBox();
+  assert.ok(
+    Math.abs(objectBottom.y + objectBottom.height - divider.y) < 3,
+    'object 1 meets divider after resizing the dock',
+  );
   const height = (await top.boundingBox()).height;
   let child = await detach();
   await app.evaluate(({ BrowserWindow }) =>
@@ -49,14 +97,24 @@ try {
       .find((win) => win.getParentWindow() || win.webContents.getURL() === 'about:blank')
       ?.setSize(980, 760),
   );
+  await child.getByTestId('timeline-ruler').focus();
+  await child.keyboard.press('Space');
+  await child.locator('[data-testid="timeline-play"][aria-pressed="true"]').waitFor();
+  await page.locator('.canvas-caption').click();
+  await page.keyboard.press('Space');
+  await child.locator('[data-testid="timeline-play"][aria-pressed="false"]').waitFor();
   const group = child.getByTestId('timeline-object-group');
+  await child.waitForFunction(() => {
+    const g = document.querySelector('[data-testid="timeline-object-group"]');
+    const last = g?.querySelector('[data-testid="timeline-object-track"]:last-child');
+    return (
+      last && Math.abs(g.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom) < 3
+    );
+  });
   const bounds = await group.boundingBox();
   const lastRow = await group.getByTestId('timeline-object-track').last().boundingBox();
-  assert.ok(
-    bounds.y + bounds.height > lastRow.y + lastRow.height + 2,
-    'unoccupied group area is visible',
-  );
-  await child.mouse.click(bounds.x + 30, bounds.y + bounds.height - 3, { button: 'right' });
+  assert.ok(lastRow.y > bounds.y + 2, 'unoccupied group area is visible');
+  await child.mouse.click(bounds.x + 30, bounds.y + 3, { button: 'right' });
   await child.getByRole('menuitem', { name: '添加对象轨' }).click();
   await child.getByTestId('timeline-object-track-head').nth(3).waitFor();
   const head = child.getByTestId('timeline-object-track-head').first();

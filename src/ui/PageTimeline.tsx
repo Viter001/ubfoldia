@@ -1,6 +1,7 @@
-import { TimelineWindowControls } from './TimelineWindowControls';
+import { scrubTimeline } from './scrubTimeline';
+import { TimelineWindowContext, TimelineWindowControls } from './TimelineWindowControls';
 import { createPortal } from 'react-dom';
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DragEvent as ReactDragEvent,
   KeyboardEvent as ReactKeyboardEvent,
@@ -54,8 +55,9 @@ function roundTime(value: number, step = 0.001) {
   return Math.round(value / step) * step;
 }
 
+/** Millisecond-precise seconds for labels; whole seconds stay short ("5s"). */
 function formatSeconds(value: number) {
-  const rounded = Math.round(finite(value) * 100) / 100;
+  const rounded = Math.round(finite(value) * 1000) / 1000;
   return rounded + 's';
 }
 
@@ -123,6 +125,29 @@ function isTyping(target: EventTarget | null) {
       element.tagName === 'SELECT' ||
       element.isContentEditable),
   );
+}
+
+/**
+ * Space plays or pauses the page timeline. It is a document-level shortcut, so
+ * it must keep native space semantics on form controls, buttons, menus and
+ * dialogs — including dialogs that only share the backdrop class.
+ */
+function isPlaybackSpace(event: KeyboardEvent, doc: Document) {
+  if (event.key !== ' ' && event.key !== 'Spacebar') return false;
+  if (event.defaultPrevented || event.isComposing) return false;
+  if (event.ctrlKey || event.metaKey || event.altKey) return false;
+  const target = event.target as Element | null;
+  const element = target && typeof target.closest === 'function' ? (target as HTMLElement) : null;
+  if (element) {
+    if (isTyping(element)) return false;
+    if (
+      element.closest(
+        'button, [role="button"]:not(.timeline-clip), a[href], summary, [role="menu"], [role="menubar"], [role="listbox"], [role="dialog"], [role="alertdialog"], [aria-modal="true"]',
+      )
+    )
+      return false;
+  }
+  return !doc.querySelector('.modal-backdrop');
 }
 
 function blankMotion(): Motion {
@@ -621,7 +646,9 @@ export function LayerTimelineControls({
             <p className="help">
               {localTime === null
                 ? '播放头不在运动窗口内，先移到片段运动时段再添加关键帧。'
-                : '播放头在运动内 ' + localTime.toFixed(3) + ' 秒；关键帧之间线性过渡，结束保持末帧。'}
+                : '播放头在运动内 ' +
+                  localTime.toFixed(3) +
+                  ' 秒；关键帧之间线性过渡，结束保持末帧。'}
             </p>
             <div className="timeline-keyframes">
               <div className="timeline-keyframes-head">
@@ -1071,8 +1098,11 @@ export function PageTimeline({
     [project.assets],
   );
   const [view, setView] = useState({ start: 0, end: MIN_EXTENT_SECONDS });
+  const editingEnd = Math.max(duration, view.end, time);
   const [width, setWidth] = useState(640);
   const [playing, setPlaying] = useState(false);
+  const timelineWindow = useContext(TimelineWindowContext);
+  const timelineDetached = Boolean(timelineWindow?.detached);
   const [selection, setSelection] = useState<TimelineSelection>(
     selectedLayerId ? { kind: 'layer', id: selectedLayerId } : null,
   );
@@ -1084,6 +1114,11 @@ export function PageTimeline({
   const [objectRowHeight, setObjectRowHeight] = useState(34);
   const [audioRowHeight, setAudioRowHeight] = useState(34);
   const [objectScroll, setObjectScroll] = useState(0);
+  const objectOverflow = Math.max(
+    0,
+    page.objectTracks.length * objectRowHeight - objectViewportHeight,
+  );
+  const objectBottomOffset = Math.min(objectScroll, objectOverflow);
   const [audioScroll, setAudioScroll] = useState(0);
   const [split, setSplit] = useState(0.5);
   const [snapEnabled, setSnapEnabled] = useState(true);
@@ -1148,6 +1183,7 @@ export function PageTimeline({
   const rightRef = useRef<HTMLDivElement>(null);
   const rangeRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLElement>(null);
   const durationRef = useRef(duration);
   durationRef.current = duration;
 
@@ -1293,7 +1329,14 @@ export function PageTimeline({
 
   function seek(next: number) {
     setPlaying(false);
-    onTime(clamp(roundMilliseconds(next), 0, duration));
+    const position = clamp(roundMilliseconds(next), 0, PAGE_TIME_LIMIT);
+    onTime(position);
+    if (position > view.end)
+      setView((current) =>
+        position > current.end
+          ? { start: position - (current.end - current.start), end: position }
+          : current,
+      );
   }
 
   /** Report the layer the canvas/inspector should follow without re-syncing back. */
@@ -1314,6 +1357,31 @@ export function PageTimeline({
     if (time >= duration) onTime(0);
     setPlaying(true);
   }
+
+  // The panel lives in the main window or in the detached window, and the canvas
+  // sits outside it: listen on both documents so one Space press toggles playback
+  // wherever focus is. `isPlaybackSpace` keeps Space native elsewhere.
+  const togglePlayRef = useRef(togglePlay);
+  useEffect(() => {
+    togglePlayRef.current = togglePlay;
+  });
+  useEffect(() => {
+    const section = rootRef.current;
+    const documents = new Set<Document>();
+    if (typeof document !== 'undefined') documents.add(document);
+    if (section?.ownerDocument) documents.add(section.ownerDocument);
+    const handle = (event: KeyboardEvent) => {
+      const doc = event.currentTarget as Document;
+      if (!isPlaybackSpace(event, doc)) return;
+      // One press, one toggle: holding Space must not strobe playback, and the
+      // page must not scroll while it is held.
+      event.preventDefault();
+      if (event.repeat) return;
+      togglePlayRef.current();
+    };
+    documents.forEach((doc) => doc.addEventListener('keydown', handle));
+    return () => documents.forEach((doc) => doc.removeEventListener('keydown', handle));
+  }, [timelineDetached]);
 
   /**
    * A horizontal drag on the clock browses time; typing stays the precise entry.
@@ -1421,20 +1489,7 @@ export function PageTimeline({
     if (!refs.length) return;
     const locked = refs.find((ref) => clipLocked(page, ref));
     if (locked) {
-      const track =
-        page.objectTracks.find(
-          (item) =>
-            item.id ===
-            (locked.kind === 'layer' ? page.layers.find((x) => x.id === locked.id)?.trackId : ''),
-        ) ??
-        page.audioTracks.find(
-          (item) =>
-            item.id ===
-            (locked.kind === 'audio'
-              ? page.audioClips.find((x) => x.id === locked.id)?.trackId
-              : ''),
-        );
-      setNotice('所在轨道已锁定' + (track ? '：' + track.name : ''));
+      setNotice('所在轨道已锁定：' + trackLabelOf(locked));
       return;
     }
     onCommand({ type: 'clips.delete', pageId: page.id, clips: refs });
@@ -1474,6 +1529,17 @@ export function PageTimeline({
     return ref.kind === 'layer' ? (clip as Layer).appearAt : (clip as AudioClip).startAt;
   }
 
+  /** `对象 2` / `音频 1`: the label refusals point at, matching the track heads. */
+  function trackLabelOf(ref: ClipRef) {
+    const clip = findClip(page, ref);
+    if (!clip) return '';
+    const trackId = (clip as Layer | AudioClip).trackId;
+    const objectIndex = page.objectTracks.findIndex((track) => track.id === trackId);
+    if (objectIndex >= 0) return trackLabel(page.objectTracks.length, objectIndex);
+    const audioIndex = page.audioTracks.findIndex((track) => track.id === trackId);
+    return audioIndex >= 0 ? audioTrackLabel(audioIndex) : '';
+  }
+
   /**
    * One uniform delta for a multi-clip move, clamped once against the deepest
    * member so a group never loses its internal spacing at 0 s or the page end.
@@ -1488,8 +1554,9 @@ export function PageTimeline({
   function nudgeSelection(delta: number) {
     const refs = expandGroups(selectedRefs);
     if (refs.length > 1) {
-      if (refs.some((ref) => clipLocked(page, ref))) {
-        setNotice('所选内容包含锁定轨道，无法整体移动');
+      const locked = refs.find((ref) => clipLocked(page, ref));
+      if (locked) {
+        setNotice('所选内容包含锁定轨道（' + trackLabelOf(locked) + '），无法整体移动');
         return;
       }
       const shift = groupDelta(refs, delta);
@@ -1504,8 +1571,9 @@ export function PageTimeline({
     if (selection?.kind === 'layer') {
       const layer = page.layers.find((item) => item.id === selection.id);
       if (!layer) return;
-      if (page.objectTracks.find((track) => track.id === layer.trackId)?.locked) {
-        setNotice('对象轨已锁定');
+      const objectIndex = page.objectTracks.findIndex((track) => track.id === layer.trackId);
+      if (page.objectTracks[objectIndex]?.locked) {
+        setNotice(trackLabel(page.objectTracks.length, objectIndex) + ' 已锁定');
         return;
       }
       onCommand({
@@ -1519,8 +1587,9 @@ export function PageTimeline({
     } else if (selection?.kind === 'audio') {
       const clip = page.audioClips.find((item) => item.id === selection.id);
       if (!clip) return;
-      if (page.audioTracks.find((track) => track.id === clip.trackId)?.locked) {
-        setNotice('音频轨已锁定');
+      const audioIndex = page.audioTracks.findIndex((track) => track.id === clip.trackId);
+      if (page.audioTracks[audioIndex]?.locked) {
+        setNotice(audioTrackLabel(audioIndex) + ' 已锁定');
         return;
       }
       onCommand({
@@ -1536,7 +1605,6 @@ export function PageTimeline({
 
   function onTimelineKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
     if (isTyping(event.target)) return;
-    const target = event.target as HTMLElement;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
       const payload = captureClipboard(page, project.id, expandGroups(selectedRefs));
       if (payload) {
@@ -1564,9 +1632,9 @@ export function PageTimeline({
       onCommand({ type: 'marker.add', pageId: page.id, at: time });
       return;
     }
-    if (event.key === ' ' && !target.closest('button') && !target.closest('[role="button"]')) {
+    if (isPlaybackSpace(event.nativeEvent, event.currentTarget.ownerDocument)) {
       event.preventDefault();
-      togglePlay();
+      if (!event.repeat) togglePlay();
       return;
     }
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
@@ -1596,29 +1664,6 @@ export function PageTimeline({
     }
   }
 
-  function rulerSeek(clientX: number) {
-    const rect = rightRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    seek(view.start + (clientX - rect.left) / cssPx);
-  }
-
-  function beginScrub(event: ReactPointerEvent<HTMLDivElement>) {
-    const inputWindow = event.currentTarget.ownerDocument.defaultView ?? window;
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.currentTarget.focus();
-    rulerSeek(event.clientX);
-    const move = (moveEvent: PointerEvent) => rulerSeek(moveEvent.clientX);
-    const end = () => {
-      inputWindow.removeEventListener('pointermove', move);
-      inputWindow.removeEventListener('pointerup', end);
-      inputWindow.removeEventListener('pointercancel', end);
-    };
-    inputWindow.addEventListener('pointermove', move);
-    inputWindow.addEventListener('pointerup', end);
-    inputWindow.addEventListener('pointercancel', end);
-  }
-
   function beginRangeDrag(event: ReactPointerEvent<HTMLElement>, mode: 'pan' | 'left' | 'right') {
     const inputWindow = event.currentTarget.ownerDocument.defaultView ?? window;
     if (event.button !== 0) return;
@@ -1628,11 +1673,11 @@ export function PageTimeline({
     if (!rect) return;
     const startX = event.clientX;
     const original = { ...view };
-    const minimum = Math.min(duration, 0.5);
+    const minimum = Math.min(editingEnd, 0.5);
     const move = (moveEvent: PointerEvent) => {
-      const delta = ((moveEvent.clientX - startX) / rect.width) * duration;
+      const delta = ((moveEvent.clientX - startX) / rect.width) * editingEnd;
       if (mode === 'pan') {
-        const shift = clamp(delta, -original.start, duration - original.end);
+        const shift = clamp(delta, -original.start, editingEnd - original.end);
         setView({ start: original.start + shift, end: original.end + shift });
       } else if (mode === 'left') {
         setView({
@@ -1642,7 +1687,7 @@ export function PageTimeline({
       } else {
         setView({
           start: original.start,
-          end: clamp(original.end + delta, original.start + minimum, duration),
+          end: clamp(original.end + delta, original.start + minimum, editingEnd),
         });
       }
     };
@@ -1682,10 +1727,14 @@ export function PageTimeline({
   function trackAtPointer(kind: 'object' | 'audio', clientY: number): string | null {
     const group = kind === 'object' ? objectGroupRef.current : audioGroupRef.current;
     if (!group) return null;
-    const rect = group.getBoundingClientRect();
-    const scroll = kind === 'object' ? objectScroll : audioScroll;
+    const rect = group.querySelector('.timeline-rows')?.getBoundingClientRect();
+    if (!rect) return null;
     const rowHeight = kind === 'object' ? objectRowHeight : audioRowHeight;
-    const index = Math.floor((clientY - rect.top + scroll) / rowHeight);
+    const index = Math.floor(
+      (clientY - rect.top) /
+        (rect.height / (kind === 'object' ? page.objectTracks.length : page.audioTracks.length) ||
+          rowHeight),
+    );
     const tracks = kind === 'object' ? page.objectTracks : page.audioTracks;
     return tracks[index]?.id ?? null;
   }
@@ -1956,8 +2005,9 @@ export function PageTimeline({
     const preview = gesture.preview;
     const refs = expandGroups(selectedRefs);
     if (gesture.mode === 'move' && refs.length > 1) {
-      if (refs.some((ref) => clipLocked(page, ref))) {
-        setNotice('所选内容包含锁定轨道，无法整体移动');
+      const locked = refs.find((ref) => clipLocked(page, ref));
+      if (locked) {
+        setNotice('所选内容包含锁定轨道（' + trackLabelOf(locked) + '），无法整体移动');
         return;
       }
       const sourceTracks = gesture.kind === 'layer' ? page.objectTracks : page.audioTracks;
@@ -2042,7 +2092,8 @@ export function PageTimeline({
       if (!layer) return;
       const track = page.objectTracks.find((item) => item.id === layer.trackId);
       if (track?.locked) {
-        setNotice('对象轨已锁定，先解锁再移动或裁剪');
+        const index = page.objectTracks.findIndex((item) => item.id === layer.trackId);
+        setNotice(trackLabel(page.objectTracks.length, index) + ' 已锁定，先解锁再移动或裁剪');
         return;
       }
       // Shift toggles the clip in the selection; a plain press on an already
@@ -2100,7 +2151,8 @@ export function PageTimeline({
     if (!clip) return;
     const audioTrack = page.audioTracks.find((item) => item.id === clip.trackId);
     if (audioTrack?.locked) {
-      setNotice('音频轨已锁定，先解锁再移动或裁剪');
+      const index = page.audioTracks.findIndex((item) => item.id === clip.trackId);
+      setNotice(audioTrackLabel(index) + ' 已锁定，先解锁再移动或裁剪');
       return;
     }
     if (additive) selectAudioClip(clip, true);
@@ -2371,6 +2423,7 @@ export function PageTimeline({
 
   return (
     <section
+      ref={rootRef}
       className={'page-timeline' + (playing ? ' previewing' : '')}
       aria-label="时间线"
       data-testid="page-timeline"
@@ -2482,9 +2535,8 @@ export function PageTimeline({
               <div
                 className="timeline-heads-inner"
                 style={{
-                  top:
-                    Math.max(0, objectViewportHeight - page.objectTracks.length * objectRowHeight) -
-                    objectScroll,
+                  top: 'auto',
+                  bottom: -objectBottomOffset,
                 }}
               >
                 {page.objectTracks.map((track, index) => {
@@ -2593,7 +2645,7 @@ export function PageTimeline({
                 tabIndex={0}
                 aria-label="时间范围"
                 aria-valuemin={0}
-                aria-valuemax={duration}
+                aria-valuemax={editingEnd}
                 aria-valuenow={Number(view.start.toFixed(2))}
                 aria-valuetext={formatSeconds(view.start) + ' 至 ' + formatSeconds(view.end)}
                 onKeyDown={(event) => {
@@ -2601,14 +2653,14 @@ export function PageTimeline({
                   if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                     event.preventDefault();
                     const direction = event.key === 'ArrowRight' ? 1 : -1;
-                    const start = clamp(view.start + direction * step, 0, duration - span);
+                    const start = clamp(view.start + direction * step, 0, editingEnd - span);
                     setView({ start, end: start + span });
                   } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
                     event.preventDefault();
                     const delta = event.key === 'ArrowDown' ? step : -step;
                     setView({
                       start: view.start,
-                      end: clamp(view.end + delta, view.start + 0.5, duration),
+                      end: clamp(view.end + delta, view.start + 0.5, editingEnd),
                     });
                   }
                 }}
@@ -2617,8 +2669,8 @@ export function PageTimeline({
                   <div
                     className="timeline-range-thumb"
                     style={{
-                      left: (view.start / duration) * 100 + '%',
-                      width: ((view.end - view.start) / duration) * 100 + '%',
+                      left: (view.start / editingEnd) * 100 + '%',
+                      width: ((view.end - view.start) / editingEnd) * 100 + '%',
                     }}
                     onPointerDown={(event) => beginRangeDrag(event, 'pan')}
                   >
@@ -2636,7 +2688,7 @@ export function PageTimeline({
                     />
                     <span
                       className="timeline-range-playhead"
-                      style={{ left: (time / duration) * 100 + '%' }}
+                      style={{ left: (time / editingEnd) * 100 + '%' }}
                     />
                   </div>
                 </div>
@@ -2649,10 +2701,20 @@ export function PageTimeline({
               tabIndex={0}
               aria-label="播放头"
               aria-valuemin={0}
-              aria-valuemax={duration}
+              aria-valuemax={editingEnd}
               aria-valuenow={Number(time.toFixed(3))}
               aria-valuetext={formatTimecode(time)}
-              onPointerDown={beginScrub}
+              onPointerDown={(event) =>
+                scrubTimeline(
+                  event,
+                  view,
+                  (value) => {
+                    setPlaying(false);
+                    onTime(roundMilliseconds(value));
+                  },
+                  setView,
+                )
+              }
             >
               {minorTicks.map((tick) => (
                 <span
@@ -2714,15 +2776,14 @@ export function PageTimeline({
               ref={objectGroupRef}
               style={{ flexGrow: split, flexBasis: 0 }}
               onWheel={(event) => {
-                setObjectScroll((value) => clampScroll('object', value + event.deltaY));
+                setObjectScroll((value) => clampScroll('object', value - event.deltaY));
               }}
             >
               <div
                 className="timeline-rows"
                 style={{
-                  top:
-                    Math.max(0, objectViewportHeight - page.objectTracks.length * objectRowHeight) -
-                    objectScroll,
+                  top: 'auto',
+                  bottom: -objectBottomOffset,
                 }}
               >
                 {page.objectTracks.map((track) => (
@@ -2836,8 +2897,8 @@ export function PageTimeline({
                 testId="timeline-vbar-object"
                 rows={page.objectTracks.length}
                 rowHeight={objectRowHeight}
-                scroll={objectScroll}
-                onScroll={(value) => setObjectScroll(clampScroll('object', value))}
+                scroll={objectOverflow - objectBottomOffset}
+                onScroll={(value) => setObjectScroll(objectOverflow - clampScroll('object', value))}
                 onRowHeight={setObjectRowHeight}
               />
             </div>
