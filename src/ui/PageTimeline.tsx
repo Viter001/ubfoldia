@@ -17,9 +17,28 @@ import {
   pageExtent,
   trackGap,
 } from '../core/timeline-model';
-import { DEFAULT_PIVOT, sampleMotion } from '../core/timeline';
+import { DEFAULT_PIVOT, motionLocalTimeAt, sampleMotion } from '../core/timeline';
 import { Field } from './RibbonControls';
 import { playTimelineSound } from './timeline-sound';
+import { TimelineWaveform } from './TimelineWaveform';
+import { snapEdges } from './timeline-snap';
+import { uniformShift } from './timeline-move';
+import { assetURL } from './api';
+import type { ClipRef } from '../core/timeline-model';
+import {
+  clipGroupId,
+  clipLocked,
+  clipRefKey,
+  findClip,
+  groupMembers,
+  roundMilliseconds,
+} from '../core/timeline-model';
+import {
+  captureClipboard,
+  planClipboardPaste,
+  pasteRefusalMessage,
+} from '../core/timeline-clipboard';
+import type { TimelineClipboard } from '../core/timeline-clipboard';
 
 type LayerPatch = Partial<Omit<Layer, 'id' | 'type'>>;
 
@@ -31,7 +50,7 @@ function finite(value: number, fallback = 0) {
   return Number.isFinite(value) ? value : fallback;
 }
 
-function roundTime(value: number, step = 0.05) {
+function roundTime(value: number, step = 0.001) {
   return Math.round(value / step) * step;
 }
 
@@ -41,24 +60,47 @@ function formatSeconds(value: number) {
 }
 
 function formatTimecode(value: number) {
-  const total = Math.max(0, Math.round(finite(value) * 10) / 10);
-  const minutes = Math.floor(total / 60);
-  const seconds = total - minutes * 60;
-  return minutes + ':' + seconds.toFixed(1).padStart(4, '0');
+  const totalMs = Math.max(0, Math.round(finite(value) * 1000));
+  const hours = Math.floor(totalMs / 3_600_000);
+  const minutes = Math.floor((totalMs % 3_600_000) / 60_000);
+  const seconds = Math.floor((totalMs % 60_000) / 1000);
+  const ms = totalMs % 1000;
+  return (
+    [hours, minutes, seconds].map((value) => String(value).padStart(2, '0')).join(':') +
+    '.' +
+    String(ms).padStart(3, '0')
+  );
+}
+function parseTimecode(value: string) {
+  const input = value.trim();
+  if (/^\d+(\.\d{1,3})?$/.test(input)) return Number(input);
+  const match = input.match(/^(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?$/);
+  if (!match) return null;
+  return (
+    Number(match[1]) * 3600 +
+    Number(match[2]) * 60 +
+    Number(match[3]) +
+    Number((match[4] ?? '').padEnd(3, '0')) / 1000
+  );
 }
 
 function percent(value: number) {
   return Math.round(finite(value) * 1000) / 10;
 }
 
+/**
+ * Major label step. 88 px keeps "4s"-style labels apart and, at the default
+ * fit-to-page zoom, lands on one label per second with four 200 ms short lines
+ * between them (the design sample is five equal divisions).
+ */
 function chooseTickStep(pxPerSecond: number) {
   for (const step of [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300])
-    if (step * pxPerSecond >= 64) return step;
+    if (step * pxPerSecond >= 88) return step;
   return 600;
 }
 
 const MIN_EXTENT_SECONDS = 6;
-const RANGE_BAR_HEIGHT = 18;
+const RANGE_BAR_HEIGHT = 26;
 const RULER_HEIGHT = 28;
 const DIVIDER_HEIGHT = 7;
 
@@ -97,9 +139,10 @@ function normalizeRotation(keys: Motion['rotation'], duration: number): Motion['
     .sort((left, right) => left.at - right.at);
   const result: Motion['rotation'] = [];
   for (const key of sorted) {
-    const at = clamp(roundTime(key.at, 0.01), 0, duration);
+    const at = clamp(roundMilliseconds(key.at), 0, duration);
     const previous = result[result.length - 1];
-    if (previous && Math.abs(previous.at - at) < 0.005) result[result.length - 1] = { ...key, at };
+    // Same millisecond means the same keyframe; finer differences stay distinct.
+    if (previous && Math.abs(previous.at - at) < 0.0005) result[result.length - 1] = { ...key, at };
     else result.push({ ...key, at });
     if (result.length >= 64) break;
   }
@@ -112,9 +155,9 @@ function normalizeTranslate(keys: Motion['translate'], duration: number): Motion
     .sort((left, right) => left.at - right.at);
   const result: Motion['translate'] = [];
   for (const key of sorted) {
-    const at = clamp(roundTime(key.at, 0.01), 0, duration);
+    const at = clamp(roundMilliseconds(key.at), 0, duration);
     const previous = result[result.length - 1];
-    if (previous && Math.abs(previous.at - at) < 0.005) result[result.length - 1] = { ...key, at };
+    if (previous && Math.abs(previous.at - at) < 0.0005) result[result.length - 1] = { ...key, at };
     else result.push({ ...key, at });
     if (result.length >= 64) break;
   }
@@ -127,10 +170,10 @@ function normalizeScale(keys: Motion['scale'], duration: number): Motion['scale'
     .sort((left, right) => left.at - right.at);
   const result: Motion['scale'] = [];
   for (const key of sorted) {
-    const at = clamp(roundTime(key.at, 0.01), 0, duration);
+    const at = clamp(roundMilliseconds(key.at), 0, duration);
     const value = clamp(key.value, 0.01, 100);
     const previous = result[result.length - 1];
-    if (previous && Math.abs(previous.at - at) < 0.005)
+    if (previous && Math.abs(previous.at - at) < 0.0005)
       result[result.length - 1] = { ...key, at, value };
     else result.push({ ...key, at, value });
     if (result.length >= 64) break;
@@ -153,7 +196,7 @@ function CommitNumber({
   label,
   min,
   max,
-  step = 0.01,
+  step = 0.001,
   onCommit,
 }: {
   value: number;
@@ -319,18 +362,24 @@ export function LayerTimelineControls({
   const pivot = layer.pivot ?? DEFAULT_PIVOT;
   const crop = layer.crop;
   const opacity = layer.opacity;
-  const localTime = motion ? clamp(time - layer.appearAt - motion.delay, 0, motion.duration) : 0;
+  // Page time -> motion-local second (delay included); null means the playhead sits
+  // outside the motion window, so no keyframe can be written here.
+  const localTime = motion ? motionLocalTimeAt(layer, time) : null;
 
   function commitMotion(next: Motion | null) {
     onPatch({ motion: next ? normalizeMotion(next) : null });
   }
 
   function addKeyframe(kind: 'rotation' | 'translate' | 'scale') {
+    if (motion && motionLocalTimeAt(layer, time) === null) {
+      onNotice('播放头不在运动窗口内，先移到片段运动时段');
+      return;
+    }
     const base = motion ?? blankMotion();
-    const at = clamp(roundTime(time - layer.appearAt - base.delay, 0.01), 0, base.duration);
+    const at = clamp(roundMilliseconds(time - layer.appearAt - base.delay), 0, base.duration);
     const existing =
       kind === 'rotation' ? base.rotation : kind === 'translate' ? base.translate : base.scale;
-    if (existing.some((key) => Math.abs(key.at - at) < 0.005)) {
+    if (existing.some((key) => Math.abs(key.at - at) < 0.0005)) {
       onNotice('播放头处已有关键帧');
       return;
     }
@@ -403,7 +452,7 @@ export function LayerTimelineControls({
           value={layer.appearAt}
           onChange={(value) =>
             onPatch({
-              appearAt: clamp(roundTime(finite(Number(value)), 0.01), 0, PAGE_TIME_LIMIT),
+              appearAt: clamp(roundTime(finite(Number(value)), 0.001), 0, PAGE_TIME_LIMIT),
             })
           }
         />
@@ -416,7 +465,7 @@ export function LayerTimelineControls({
           value={layer.duration ?? Math.max(0.1, Math.round((extent - layer.appearAt) * 100) / 100)}
           onChange={(value) =>
             onPatch({
-              duration: clamp(roundTime(finite(Number(value)), 0.01), 0.1, PAGE_TIME_LIMIT),
+              duration: clamp(roundTime(finite(Number(value)), 0.001), 0.1, PAGE_TIME_LIMIT),
             })
           }
         />
@@ -570,7 +619,9 @@ export function LayerTimelineControls({
               />
             </div>
             <p className="help">
-              播放头在运动内 {formatSeconds(localTime)}；关键帧之间线性过渡，结束保持末帧。
+              {localTime === null
+                ? '播放头不在运动窗口内，先移到片段运动时段再添加关键帧。'
+                : '播放头在运动内 ' + localTime.toFixed(3) + ' 秒；关键帧之间线性过渡，结束保持末帧。'}
             </p>
             <div className="timeline-keyframes">
               <div className="timeline-keyframes-head">
@@ -793,7 +844,7 @@ export function AudioClipControls({
         value={clip.startAt}
         disabled={locked}
         onChange={(value) =>
-          onPatch({ startAt: clamp(roundTime(finite(Number(value)), 0.01), 0, PAGE_TIME_LIMIT) })
+          onPatch({ startAt: clamp(roundTime(finite(Number(value)), 0.001), 0, PAGE_TIME_LIMIT) })
         }
       />
       <Field
@@ -805,7 +856,9 @@ export function AudioClipControls({
         value={clip.duration}
         disabled={locked}
         onChange={(value) =>
-          onPatch({ duration: clamp(roundTime(finite(Number(value)), 0.01), 0.1, PAGE_TIME_LIMIT) })
+          onPatch({
+            duration: clamp(roundTime(finite(Number(value)), 0.001), 0.1, PAGE_TIME_LIMIT),
+          })
         }
       />
       <Field
@@ -817,7 +870,7 @@ export function AudioClipControls({
         value={clip.offset}
         disabled={locked}
         onChange={(value) =>
-          onPatch({ offset: clamp(roundTime(finite(Number(value)), 0.01), 0, PAGE_TIME_LIMIT) })
+          onPatch({ offset: clamp(roundTime(finite(Number(value)), 0.001), 0, PAGE_TIME_LIMIT) })
         }
       />
       <Field
@@ -1023,11 +1076,34 @@ export function PageTimeline({
   const [selection, setSelection] = useState<TimelineSelection>(
     selectedLayerId ? { kind: 'layer', id: selectedLayerId } : null,
   );
+  const [selectedRefs, setSelectedRefs] = useState<ClipRef[]>(
+    selectedLayerId ? [{ kind: 'layer', id: selectedLayerId }] : [],
+  );
+  const [clipboard, setClipboard] = useState<TimelineClipboard | null>(null);
+  const [objectViewportHeight, setObjectViewportHeight] = useState(0);
   const [objectRowHeight, setObjectRowHeight] = useState(34);
   const [audioRowHeight, setAudioRowHeight] = useState(34);
   const [objectScroll, setObjectScroll] = useState(0);
   const [audioScroll, setAudioScroll] = useState(0);
-  const [split, setSplit] = useState(0.52);
+  const [split, setSplit] = useState(0.5);
+  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [snapGuide, setSnapGuide] = useState<number | null>(null);
+  const [settingsMenu, setSettingsMenu] = useState<{
+    doc: Document;
+    left: number;
+    top: number;
+  } | null>(null);
+  const [showNames, setShowNames] = useState(true);
+  const [showMarkers, setShowMarkers] = useState(true);
+  const [editingMarker, setEditingMarker] = useState<{
+    id: string;
+    label: string;
+    color: string;
+    note: string;
+  } | null>(null);
+  const [showThumbnails, setShowThumbnails] = useState(false);
+  const [showWaveforms, setShowWaveforms] = useState(false);
+  const [clockDraft, setClockDraft] = useState(formatTimecode(time));
   const [menu, setMenu] = useState<TimelineMenu | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1041,10 +1117,32 @@ export function PageTimeline({
     menu.doc.addEventListener('pointerdown', close, true);
     return () => menu.doc.removeEventListener('pointerdown', close, true);
   }, [menu]);
+  const settingsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!settingsMenu) return;
+    const close = (event: PointerEvent) => {
+      const target = event.target as HTMLElement;
+      if (settingsRef.current?.contains(target)) return;
+      if (target.closest('[data-testid="timeline-settings"]')) return;
+      setSettingsMenu(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSettingsMenu(null);
+    };
+    settingsMenu.doc.addEventListener('pointerdown', close, true);
+    settingsMenu.doc.addEventListener('keydown', escape, true);
+    return () => {
+      settingsMenu.doc.removeEventListener('pointerdown', close, true);
+      settingsMenu.doc.removeEventListener('keydown', escape, true);
+    };
+  }, [settingsMenu]);
   const [notice, setNotice] = useState('');
   const [dropTrack, setDropTrack] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
+  // Last layer id this panel reported upward; suppresses the parent's echo so a
+  // multi-selection survives the round trip through `selectedLayerId`.
+  const reportedLayerRef = useRef(selectedLayerId);
   const objectGroupRef = useRef<HTMLDivElement>(null);
   const audioGroupRef = useRef<HTMLDivElement>(null);
   const rightRef = useRef<HTMLDivElement>(null);
@@ -1063,6 +1161,16 @@ export function PageTimeline({
     index += 1
   )
     ticks.push(index * tickStep);
+  const minorStep = tickStep / 5;
+  const minorTicks: number[] = [];
+  if (minorStep * cssPx >= 7) {
+    for (
+      let index = Math.ceil(view.start / minorStep);
+      index * minorStep <= view.end + 1e-9;
+      index += 1
+    )
+      if (index % 5 !== 0) minorTicks.push(index * minorStep);
+  }
   const currentX = (time - view.start) * cssPx;
   const withinView = currentX >= -1 && currentX <= width + 1;
 
@@ -1080,10 +1188,12 @@ export function PageTimeline({
   useEffect(() => {
     const element = rightRef.current;
     if (!element) return;
-    const observer = new ResizeObserver(([entry]) =>
-      setWidth(Math.max(200, entry.contentRect.width)),
-    );
+    const observer = new ResizeObserver(([entry]) => {
+      setWidth(Math.max(200, entry.contentRect.width));
+      setObjectViewportHeight(objectGroupRef.current?.clientHeight ?? 0);
+    });
     observer.observe(element);
+    if (objectGroupRef.current) observer.observe(objectGroupRef.current);
     return () => observer.disconnect();
   }, []);
 
@@ -1108,8 +1218,19 @@ export function PageTimeline({
   }, [duration]);
 
   useEffect(() => {
-    if (selectedLayerId) setSelection({ kind: 'layer', id: selectedLayerId });
-    else setSelection((current) => (current?.kind === 'layer' ? null : current));
+    if (selectedLayerId === reportedLayerRef.current) return;
+    reportedLayerRef.current = selectedLayerId;
+    if (selectedLayerId) {
+      setSelection({ kind: 'layer', id: selectedLayerId });
+      const groupId = page.layers.find((layer) => layer.id === selectedLayerId)?.groupId;
+      const members = groupId
+        ? groupMembers(page, groupId)
+        : [{ kind: 'layer' as const, id: selectedLayerId }];
+      setSelectedRefs(members);
+    } else setSelection((current) => (current?.kind === 'layer' ? null : current));
+    // Every unchanged `page.layers` render must not reset a multi-selection, so the
+    // effect only follows a real change of the parent's layer id.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedLayerId]);
 
   useEffect(() => {
@@ -1124,6 +1245,8 @@ export function PageTimeline({
     const timer = setTimeout(() => setNotice(''), 4200);
     return () => clearTimeout(timer);
   }, [notice]);
+
+  useEffect(() => setClockDraft(formatTimecode(time)), [time]);
 
   useEffect(() => {
     if (!playing) return;
@@ -1170,31 +1293,114 @@ export function PageTimeline({
 
   function seek(next: number) {
     setPlaying(false);
-    onTime(clamp(roundTime(next, 0.01), 0, duration));
+    onTime(clamp(roundMilliseconds(next), 0, duration));
+  }
+
+  /** Report the layer the canvas/inspector should follow without re-syncing back. */
+  function reportLayer(layerId: string) {
+    reportedLayerRef.current = layerId;
+    onSelectLayer(layerId);
   }
 
   function fitTimeline() {
     setView({ start: 0, end: duration });
   }
 
-  function selectLayerClip(layer: Layer) {
-    setSelection({ kind: 'layer', id: layer.id });
-    onSelectTrack(layer.trackId);
-    onSelectLayer(layer.id);
+  function togglePlay() {
+    if (playing) {
+      setPlaying(false);
+      return;
+    }
+    if (time >= duration) onTime(0);
+    setPlaying(true);
+  }
+
+  /**
+   * A horizontal drag on the clock browses time; typing stays the precise entry.
+   * The input keeps its caret path by focusing only when the pointer did not move.
+   */
+  function beginClockScrub(event: ReactPointerEvent<HTMLInputElement>) {
+    if (event.button !== 0) return;
+    const input = event.currentTarget;
+    const inputWindow = input.ownerDocument.defaultView ?? window;
+    event.preventDefault();
+    const startX = event.clientX;
+    const origin = time;
+    let scrubbed = false;
+    const move = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      if (!scrubbed && Math.abs(dx) < 3) return;
+      scrubbed = true;
+      seek(origin + dx * (moveEvent.shiftKey ? 0.1 : 0.01));
+    };
+    const end = () => {
+      inputWindow.removeEventListener('pointermove', move);
+      inputWindow.removeEventListener('pointerup', end);
+      inputWindow.removeEventListener('pointercancel', end);
+      if (!scrubbed) {
+        input.focus();
+        input.select();
+      }
+    };
+    inputWindow.addEventListener('pointermove', move);
+    inputWindow.addEventListener('pointerup', end);
+    inputWindow.addEventListener('pointercancel', end);
+  }
+
+  function expandGroups(refs: ClipRef[]) {
+    const expanded = new Map<string, ClipRef>();
+    for (const ref of refs) {
+      const groupId = clipGroupId(page, ref);
+      const members = groupId ? groupMembers(page, groupId) : [ref];
+      for (const member of members) expanded.set(clipRefKey(member), member);
+    }
+    return [...expanded.values()];
+  }
+
+  function selectRef(ref: ClipRef, additive = false) {
+    setSelectedRefs((current) => {
+      if (!additive) return expandGroups([ref]);
+      const currentKeys = new Set(current.map(clipRefKey));
+      const members = expandGroups([ref]);
+      const allPresent = members.every((member) => currentKeys.has(clipRefKey(member)));
+      const next = allPresent
+        ? current.filter(
+            (item) => !members.some((member) => clipRefKey(member) === clipRefKey(item)),
+          )
+        : [...current, ...members];
+      return expandGroups(next);
+    });
+    if (ref.kind === 'layer') {
+      const layer = page.layers.find((item) => item.id === ref.id);
+      if (layer) {
+        setSelection(ref);
+        onSelectTrack(layer.trackId);
+        reportLayer(layer.id);
+      }
+    } else {
+      const clip = page.audioClips.find((item) => item.id === ref.id);
+      if (clip) {
+        setSelection(ref);
+        onSelectTrack(clip.trackId);
+        reportLayer('');
+      }
+    }
     setNotice('');
   }
 
-  function selectAudioClip(clip: AudioClip) {
-    setSelection({ kind: 'audio', id: clip.id });
-    onSelectTrack(clip.trackId);
-    onSelectLayer('');
-    setNotice('');
+  function selectLayerClip(layer: Layer, additive = false) {
+    selectRef({ kind: 'layer', id: layer.id }, additive);
+  }
+
+  function selectAudioClip(clip: AudioClip, additive = false) {
+    selectRef({ kind: 'audio', id: clip.id }, additive);
   }
 
   function selectTrack(trackId: string) {
     setSelection(null);
+    setSelectedRefs([]);
     onSelectTrack(trackId);
-    onSelectLayer('');
+    reportLayer('');
   }
 
   function patchTrack(
@@ -1211,30 +1417,90 @@ export function PageTimeline({
   }
 
   function deleteSelection() {
-    if (selection?.kind === 'layer') {
-      const layer = page.layers.find((item) => item.id === selection.id);
-      if (!layer) return;
-      const track = page.objectTracks.find((item) => item.id === layer.trackId);
-      if (track?.locked) {
-        setNotice('对象轨已锁定，先解锁再删除');
-        return;
-      }
-      onCommand({ type: 'layer.delete', pageId: page.id, layerId: layer.id });
-      onSelectLayer('');
-      setSelection(null);
-    } else if (selection?.kind === 'audio') {
-      const clip = page.audioClips.find((item) => item.id === selection.id);
-      const track = clip ? page.audioTracks.find((item) => item.id === clip.trackId) : undefined;
-      if (track?.locked) {
-        setNotice('音频轨已锁定，先解锁再删除');
-        return;
-      }
-      onCommand({ type: 'audio.delete', pageId: page.id, clipId: selection.id });
-      setSelection(null);
+    const refs = expandGroups(selectedRefs);
+    if (!refs.length) return;
+    const locked = refs.find((ref) => clipLocked(page, ref));
+    if (locked) {
+      const track =
+        page.objectTracks.find(
+          (item) =>
+            item.id ===
+            (locked.kind === 'layer' ? page.layers.find((x) => x.id === locked.id)?.trackId : ''),
+        ) ??
+        page.audioTracks.find(
+          (item) =>
+            item.id ===
+            (locked.kind === 'audio'
+              ? page.audioClips.find((x) => x.id === locked.id)?.trackId
+              : ''),
+        );
+      setNotice('所在轨道已锁定' + (track ? '：' + track.name : ''));
+      return;
     }
+    onCommand({ type: 'clips.delete', pageId: page.id, clips: refs });
+    setSelectedRefs([]);
+    setSelection(null);
+    reportLayer('');
+  }
+
+  /**
+   * Paste is checked against the model plan first so a refusal keeps both the
+   * project and the clipboard intact and explains itself in the panel.
+   */
+  function pasteAt(at: number) {
+    if (!clipboard) {
+      setNotice('剪贴板为空');
+      return;
+    }
+    if (clipboard.projectId !== project.id) {
+      setNotice('剪贴板来自另一个工程，本轮暂不支持跨工程粘贴');
+      return;
+    }
+    if (clipboard.pageId !== page.id) {
+      setNotice('剪贴板来自另一页，本轮暂不支持跨页粘贴');
+      return;
+    }
+    const plan = planClipboardPaste(page, clipboard, at);
+    if (!plan.ok) {
+      setNotice(pasteRefusalMessage(plan));
+      return;
+    }
+    onCommand({ type: 'clips.paste', pageId: page.id, at: roundMilliseconds(at), clipboard });
+  }
+
+  function clipStartOf(ref: ClipRef) {
+    const clip = findClip(page, ref);
+    if (!clip) return null;
+    return ref.kind === 'layer' ? (clip as Layer).appearAt : (clip as AudioClip).startAt;
+  }
+
+  /**
+   * One uniform delta for a multi-clip move, clamped once against the deepest
+   * member so a group never loses its internal spacing at 0 s or the page end.
+   */
+  function groupDelta(refs: ClipRef[], requested: number) {
+    const starts = refs
+      .map((ref) => clipStartOf(ref))
+      .filter((value): value is number => value !== null);
+    return uniformShift(starts, requested, PAGE_TIME_LIMIT);
   }
 
   function nudgeSelection(delta: number) {
+    const refs = expandGroups(selectedRefs);
+    if (refs.length > 1) {
+      if (refs.some((ref) => clipLocked(page, ref))) {
+        setNotice('所选内容包含锁定轨道，无法整体移动');
+        return;
+      }
+      const shift = groupDelta(refs, delta);
+      if (shift === 0) return;
+      const moves = refs.map((ref) => ({
+        clip: ref,
+        start: roundMilliseconds((clipStartOf(ref) ?? 0) + shift),
+      }));
+      onCommand({ type: 'clips.move', pageId: page.id, moves });
+      return;
+    }
     if (selection?.kind === 'layer') {
       const layer = page.layers.find((item) => item.id === selection.id);
       if (!layer) return;
@@ -1247,7 +1513,7 @@ export function PageTimeline({
         pageId: page.id,
         layerId: layer.id,
         patch: {
-          appearAt: clamp(roundTime(layer.appearAt + delta, 0.01), 0, PAGE_TIME_LIMIT),
+          appearAt: clamp(roundMilliseconds(layer.appearAt + delta), 0, PAGE_TIME_LIMIT),
         },
       });
     } else if (selection?.kind === 'audio') {
@@ -1262,7 +1528,7 @@ export function PageTimeline({
         pageId: page.id,
         clipId: clip.id,
         patch: {
-          startAt: clamp(roundTime(clip.startAt + delta, 0.01), 0, PAGE_TIME_LIMIT),
+          startAt: clamp(roundMilliseconds(clip.startAt + delta), 0, PAGE_TIME_LIMIT),
         },
       });
     }
@@ -1271,13 +1537,36 @@ export function PageTimeline({
   function onTimelineKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
     if (isTyping(event.target)) return;
     const target = event.target as HTMLElement;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
+      const payload = captureClipboard(page, project.id, expandGroups(selectedRefs));
+      if (payload) {
+        event.preventDefault();
+        setClipboard(payload);
+      }
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'x') {
+      const payload = captureClipboard(page, project.id, expandGroups(selectedRefs));
+      if (payload) {
+        event.preventDefault();
+        setClipboard(payload);
+        deleteSelection();
+      }
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') {
+      event.preventDefault();
+      pasteAt(time);
+      return;
+    }
+    if (event.key.toLowerCase() === 'm' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      onCommand({ type: 'marker.add', pageId: page.id, at: time });
+      return;
+    }
     if (event.key === ' ' && !target.closest('button') && !target.closest('[role="button"]')) {
       event.preventDefault();
-      if (playing) setPlaying(false);
-      else {
-        if (time >= duration) onTime(0);
-        setPlaying(true);
-      }
+      togglePlay();
       return;
     }
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
@@ -1401,6 +1690,41 @@ export function PageTimeline({
     return tracks[index]?.id ?? null;
   }
 
+  function snapClipEdges(
+    start: number,
+    end: number,
+    excludeId: string,
+    minimum: number,
+    maximum: number,
+    mode: GestureMode,
+  ) {
+    if (!snapEnabled) {
+      setSnapGuide(null);
+      return { start, end };
+    }
+    // Edges snap to clip borders, the playhead and page markers alike.
+    const candidates = [time, ...page.markers.map((marker) => marker.at)];
+    for (const layer of page.layers) {
+      if (layer.id === excludeId) continue;
+      candidates.push(layer.appearAt, layerClipEnd(page, layer, duration));
+    }
+    for (const clip of page.audioClips) {
+      if (clip.id === excludeId) continue;
+      candidates.push(clip.startAt, clip.startAt + clip.duration);
+    }
+    const snapped = snapEdges({
+      start,
+      end,
+      minimum,
+      maximum,
+      mode,
+      candidates,
+      threshold: 8 / cssPx,
+    });
+    setSnapGuide(snapped.guide);
+    return { start: snapped.start, end: snapped.end };
+  }
+
   function updateGesture(event: PointerEvent, gesture: Gesture) {
     const dx = event.clientX - gesture.startX;
     const dy = event.clientY - gesture.startY;
@@ -1438,12 +1762,12 @@ export function PageTimeline({
         const maxStart = gesture.openEnded
           ? Math.min(gap.end, duration) - MIN_CLIP_SECONDS
           : Math.min(gap.end, PAGE_TIME_LIMIT) - length;
-        const start = clamp(
-          gesture.originalStart + delta,
-          gap.start,
-          Math.max(gap.start, maxStart),
-        );
-        const end = gesture.openEnded ? duration : start + length;
+        let start = clamp(gesture.originalStart + delta, gap.start, Math.max(gap.start, maxStart));
+        let end = gesture.openEnded ? duration : start + length;
+        const snapped = snapClipEdges(start, end, gesture.id, gap.start, maxStart, 'move');
+        const snappedStart = clamp(snapped.start, gap.start, Math.max(gap.start, maxStart));
+        start = snappedStart;
+        end = gesture.openEnded ? duration : start + length;
         gesture.preview = { kind: 'layer', id: gesture.id, trackId, start, end };
         setDraft(gesture.preview);
       } else if (gesture.mode === 'trim-start') {
@@ -1455,11 +1779,20 @@ export function PageTimeline({
           gesture.originalEnd,
           duration,
         ) ?? { start: 0, end: Number.POSITIVE_INFINITY };
-        const start = clamp(
+        let start = clamp(
           gesture.originalStart + delta,
           gap.start,
           gesture.originalEnd - MIN_CLIP_SECONDS,
         );
+        const snapped = snapClipEdges(
+          start,
+          gesture.originalEnd,
+          gesture.id,
+          gap.start,
+          gesture.originalEnd - MIN_CLIP_SECONDS,
+          'trim-start',
+        );
+        start = snapped.start;
         gesture.preview = {
           kind: 'layer',
           id: gesture.id,
@@ -1477,11 +1810,20 @@ export function PageTimeline({
           gesture.originalEnd,
           duration,
         ) ?? { start: 0, end: Number.POSITIVE_INFINITY };
-        const end = clamp(
+        let end = clamp(
           gesture.originalEnd + delta,
           gesture.originalStart + MIN_CLIP_SECONDS,
           Math.min(gap.end, PAGE_TIME_LIMIT),
         );
+        const snapped = snapClipEdges(
+          gesture.originalStart,
+          end,
+          gesture.id,
+          gesture.originalStart + MIN_CLIP_SECONDS,
+          Math.min(gap.end, PAGE_TIME_LIMIT),
+          'trim-end',
+        );
+        end = snapped.end;
         gesture.preview = {
           kind: 'layer',
           id: gesture.id,
@@ -1512,8 +1854,21 @@ export function PageTimeline({
       }
       if (!gap) gap = { start: 0, end: Number.POSITIVE_INFINITY };
       const length = gesture.originalEnd - gesture.originalStart;
-      const start = clamp(
+      let start = clamp(
         gesture.originalStart + delta,
+        gap.start,
+        Math.max(gap.start, Math.min(gap.end, PAGE_TIME_LIMIT) - length),
+      );
+      const snapped = snapClipEdges(
+        start,
+        start + length,
+        gesture.id,
+        gap.start,
+        Math.min(gap.end, PAGE_TIME_LIMIT) - length,
+        'move',
+      );
+      start = clamp(
+        snapped.start,
         gap.start,
         Math.max(gap.start, Math.min(gap.end, PAGE_TIME_LIMIT) - length),
       );
@@ -1537,17 +1892,26 @@ export function PageTimeline({
       const sourceFloor = gesture.loop
         ? gap.start
         : Math.max(gap.start, gesture.originalStart - gesture.offset);
-      const start = clamp(
+      let start = clamp(
         gesture.originalStart + delta,
         sourceFloor,
         gesture.originalEnd - MIN_CLIP_SECONDS,
       );
-      const offset = Math.max(0, gesture.offset + (start - gesture.originalStart));
+      const snapped = snapClipEdges(
+        start,
+        gesture.originalEnd,
+        gesture.id,
+        sourceFloor,
+        gesture.originalEnd - MIN_CLIP_SECONDS,
+        'trim-start',
+      );
+      const snappedStart = snapped.start;
+      const offset = Math.max(0, gesture.offset + (snappedStart - gesture.originalStart));
       gesture.preview = {
         kind: 'audio',
         id: gesture.id,
         trackId: gesture.originalTrackId,
-        start,
+        start: snappedStart,
         end: gesture.originalEnd,
         offset,
       };
@@ -1563,11 +1927,19 @@ export function PageTimeline({
       let maxEnd = Math.min(gap.end, PAGE_TIME_LIMIT);
       if (!gesture.loop && gesture.assetDuration > 0)
         maxEnd = Math.min(maxEnd, gesture.originalStart + gesture.assetDuration - gesture.offset);
-      const end = clamp(
+      let end = clamp(
         gesture.originalEnd + delta,
         gesture.originalStart + MIN_CLIP_SECONDS,
         Math.max(gesture.originalStart + MIN_CLIP_SECONDS, maxEnd),
       );
+      end = snapClipEdges(
+        gesture.originalStart,
+        end,
+        gesture.id,
+        gesture.originalStart + MIN_CLIP_SECONDS,
+        Math.max(gesture.originalStart + MIN_CLIP_SECONDS, maxEnd),
+        'trim-end',
+      ).end;
       gesture.preview = {
         kind: 'audio',
         id: gesture.id,
@@ -1582,8 +1954,49 @@ export function PageTimeline({
 
   function commitGesture(gesture: Gesture) {
     const preview = gesture.preview;
-    const start = clamp(roundTime(preview.start, 0.05), 0, PAGE_TIME_LIMIT);
-    const end = clamp(roundTime(preview.end, 0.05), start + MIN_CLIP_SECONDS, PAGE_TIME_LIMIT);
+    const refs = expandGroups(selectedRefs);
+    if (gesture.mode === 'move' && refs.length > 1) {
+      if (refs.some((ref) => clipLocked(page, ref))) {
+        setNotice('所选内容包含锁定轨道，无法整体移动');
+        return;
+      }
+      const sourceTracks = gesture.kind === 'layer' ? page.objectTracks : page.audioTracks;
+      const sourceIndex = sourceTracks.findIndex((track) => track.id === gesture.originalTrackId);
+      const destinationIndex = sourceTracks.findIndex((track) => track.id === preview.trackId);
+      const trackDelta =
+        sourceIndex >= 0 && destinationIndex >= 0 ? destinationIndex - sourceIndex : 0;
+      // The dragged clip's preview delta applies to every member, clamped once so
+      // no member is shifted on its own (which the model rejects as GROUP_MOVE).
+      const shift = groupDelta(refs, preview.start - gesture.originalStart);
+      const moves = [];
+      for (const ref of refs) {
+        const clip = findClip(page, ref);
+        if (!clip) continue;
+        const originalTrackId =
+          ref.kind === 'layer' ? (clip as Layer).trackId : (clip as AudioClip).trackId;
+        let nextTrack = originalTrackId;
+        if (ref.kind === gesture.kind && trackDelta !== 0) {
+          const family = ref.kind === 'layer' ? page.objectTracks : page.audioTracks;
+          const index = family.findIndex((track) => track.id === originalTrackId);
+          const shifted = family[index + trackDelta];
+          if (!shifted) {
+            setNotice('轨道空间不足，无法整体换轨');
+            return;
+          }
+          nextTrack = shifted.id;
+        }
+        const start = ref.kind === 'layer' ? (clip as Layer).appearAt : (clip as AudioClip).startAt;
+        moves.push({
+          clip: ref,
+          start: roundMilliseconds(start + shift),
+          ...(nextTrack !== originalTrackId ? { trackId: nextTrack } : {}),
+        });
+      }
+      onCommand({ type: 'clips.move', pageId: page.id, moves });
+      return;
+    }
+    const start = clamp(roundTime(preview.start, 0.001), 0, PAGE_TIME_LIMIT);
+    const end = clamp(roundTime(preview.end, 0.001), start + MIN_CLIP_SECONDS, PAGE_TIME_LIMIT);
     if (gesture.kind === 'layer') {
       const patch: LayerPatch = { appearAt: start, trackId: preview.trackId };
       const openEndedMove = gesture.mode === 'move' && gesture.openEnded;
@@ -1601,7 +2014,7 @@ export function PageTimeline({
       trackId: preview.trackId,
       startAt: start,
       duration: Math.max(MIN_CLIP_SECONDS, end - start),
-      offset: Math.max(0, roundTime(preview.offset ?? gesture.offset, 0.05)),
+      offset: Math.max(0, roundTime(preview.offset ?? gesture.offset, 0.001)),
     };
     const sameTrack = preview.trackId === gesture.originalTrackId;
     const sameStart = Math.abs(start - gesture.originalStart) < 0.001;
@@ -1617,6 +2030,7 @@ export function PageTimeline({
     kind: 'layer' | 'audio',
     id: string,
     mode: GestureMode,
+    additive = false,
   ) {
     const inputWindow = event.currentTarget.ownerDocument.defaultView ?? window;
     if (event.button !== 0) return;
@@ -1631,7 +2045,16 @@ export function PageTimeline({
         setNotice('对象轨已锁定，先解锁再移动或裁剪');
         return;
       }
-      selectLayerClip(layer);
+      // Shift toggles the clip in the selection; a plain press on an already
+      // selected clip keeps the whole set so the drag moves all of it.
+      if (additive) selectLayerClip(layer, true);
+      else if (!selectedRefs.some((ref) => ref.kind === 'layer' && ref.id === layer.id))
+        selectLayerClip(layer);
+      else {
+        setSelection({ kind: 'layer', id: layer.id });
+        onSelectTrack(layer.trackId);
+        reportLayer(layer.id);
+      }
       const originalEnd = layerClipEnd(page, layer, duration);
       const gesture: Gesture = {
         kind,
@@ -1665,6 +2088,7 @@ export function PageTimeline({
         inputWindow.removeEventListener('pointercancel', end);
         gestureRef.current = null;
         setDraft(null);
+        setSnapGuide(null);
         if (gesture.moved) commitGesture(gesture);
       };
       inputWindow.addEventListener('pointermove', move);
@@ -1679,7 +2103,14 @@ export function PageTimeline({
       setNotice('音频轨已锁定，先解锁再移动或裁剪');
       return;
     }
-    selectAudioClip(clip);
+    if (additive) selectAudioClip(clip, true);
+    else if (!selectedRefs.some((ref) => ref.kind === 'audio' && ref.id === clip.id))
+      selectAudioClip(clip);
+    else {
+      setSelection({ kind: 'audio', id: clip.id });
+      onSelectTrack(clip.trackId);
+      reportLayer('');
+    }
     const asset = project.assets.find((item) => item.id === clip.assetId);
     const gesture: Gesture = {
       kind,
@@ -1714,6 +2145,7 @@ export function PageTimeline({
       inputWindow.removeEventListener('pointercancel', end);
       gestureRef.current = null;
       setDraft(null);
+      setSnapGuide(null);
       if (gesture.moved) commitGesture(gesture);
     };
     inputWindow.addEventListener('pointermove', move);
@@ -1753,7 +2185,7 @@ export function PageTimeline({
       type: 'audio.add',
       pageId: page.id,
       assetId: asset.id,
-      at: roundTime(at, 0.05),
+      at: roundTime(at, 0.001),
       trackId,
     });
     setNotice('已放入「' + asset.name + '」');
@@ -1793,6 +2225,23 @@ export function PageTimeline({
 
   function openMenu(event: React.MouseEvent<HTMLElement>) {
     const target = event.target as HTMLElement;
+    const markerId = target.closest<HTMLElement>('[data-marker-id]')?.dataset.markerId;
+    if (markerId) {
+      event.preventDefault();
+      const doc = event.currentTarget.ownerDocument;
+      setMenu({
+        doc,
+        x: event.clientX,
+        y: event.clientY,
+        actions: [
+          {
+            label: '删除标记',
+            run: () => onCommand({ type: 'marker.delete', pageId: page.id, markerId }),
+          },
+        ],
+      });
+      return;
+    }
     const region = target.closest('.timeline-group, .timeline-heads');
     if (!region) return;
     event.preventDefault();
@@ -1802,33 +2251,88 @@ export function PageTimeline({
     const track = tracks.find((item) => item.id === trackId);
     const audioId = target.closest<HTMLElement>('[data-clip-id]')?.dataset.clipId;
     const layerId = target.closest<HTMLElement>('[data-layer-id]')?.dataset.layerId;
+    const clicked: ClipRef | null = layerId
+      ? { kind: 'layer', id: layerId }
+      : audioId
+        ? { kind: 'audio', id: audioId }
+        : null;
+    let refs: ClipRef[] = [];
+    if (clicked) {
+      const current = selectedRefs.some((ref) => clipRefKey(ref) === clipRefKey(clicked))
+        ? selectedRefs
+        : [clicked];
+      refs = expandGroups(current);
+      if (!selectedRefs.some((ref) => clipRefKey(ref) === clipRefKey(clicked))) selectRef(clicked);
+    }
     const actions: MenuAction[] = [];
-    const clip = page.audioClips.find((item) => item.id === audioId);
-    if (track && (clip || layerId)) {
-      const layer = page.layers.find((item) => item.id === layerId);
-      if (layer) selectLayerClip(layer);
-      if (clip) {
-        selectAudioClip(clip);
+    const canPaste = Boolean(
+      clipboard?.entries.length &&
+      clipboard.pageId === page.id &&
+      clipboard.projectId === project.id,
+    );
+    if (clicked && refs.length) {
+      const lock = refs.some((ref) => clipLocked(page, ref));
+      const grouped = refs.some((ref) => clipGroupId(page, ref));
+      const enabled = refs.some((ref) => findClip(page, ref)?.enabled === false);
+      actions.push({
+        label: '剪切',
+        disabled: lock,
+        run: () => {
+          const next = captureClipboard(page, project.id, refs);
+          if (!next) return;
+          setClipboard(next);
+          onCommand({ type: 'clips.delete', pageId: page.id, clips: refs });
+          setSelectedRefs([]);
+          setSelection(null);
+          reportLayer('');
+        },
+      });
+      actions.push({
+        label: '复制',
+        run: () => {
+          const next = captureClipboard(page, project.id, refs);
+          if (next) setClipboard(next);
+        },
+      });
+      actions.push({
+        label: '删除',
+        disabled: lock,
+        run: () => {
+          onCommand({ type: 'clips.delete', pageId: page.id, clips: refs });
+          setSelectedRefs([]);
+          setSelection(null);
+          reportLayer('');
+        },
+      });
+      actions.push({
+        label: enabled ? '启用' : '停用',
+        run: () => onCommand({ type: 'clips.setEnabled', pageId: page.id, clips: refs, enabled }),
+      });
+      if (refs.length >= 2 && !grouped)
         actions.push({
-          label: clip.loop ? '关闭片段循环' : '循环播放片段',
-          disabled: track.locked,
+          label: '编组',
+          run: () => onCommand({ type: 'clips.group', pageId: page.id, clips: refs }),
+        });
+      if (grouped)
+        actions.push({
+          label: '取消编组',
+          run: () => onCommand({ type: 'clips.ungroup', pageId: page.id, clips: refs }),
+        });
+      const audio =
+        refs.length === 1 && refs[0].kind === 'audio'
+          ? page.audioClips.find((item) => item.id === refs[0].id)
+          : undefined;
+      if (audio)
+        actions.push({
+          label: audio.loop ? '关闭片段循环' : '循环播放片段',
           run: () =>
             onCommand({
               type: 'audio.patch',
               pageId: page.id,
-              clipId: clip.id,
-              patch: { loop: !clip.loop },
+              clipId: audio.id,
+              patch: { loop: !audio.loop },
             }),
         });
-      }
-      actions.push({
-        label: '删除片段',
-        disabled: track.locked,
-        run: () => {
-          if (clip) onCommand({ type: 'audio.delete', pageId: page.id, clipId: clip.id });
-          else if (layerId) onCommand({ type: 'layer.delete', pageId: page.id, layerId });
-        },
-      });
     } else {
       actions.push({
         label: group === 'object' ? '添加对象轨' : '添加音频轨',
@@ -1845,6 +2349,7 @@ export function PageTimeline({
           run: () => onCommand({ type: 'track.delete', pageId: page.id, group, trackId: track.id }),
         });
       }
+      if (canPaste) actions.push({ label: '粘贴', run: () => pasteAt(time) });
     }
     const doc = event.currentTarget.ownerDocument;
     setMenu({
@@ -1867,85 +2372,120 @@ export function PageTimeline({
   return (
     <section
       className={'page-timeline' + (playing ? ' previewing' : '')}
-      aria-label="页内时间线"
+      aria-label="时间线"
       data-testid="page-timeline"
       onKeyDown={onTimelineKeyDown}
       onContextMenu={openMenu}
     >
-      <header className="timeline-header">
-        <div className="timeline-heading">
-          <strong>页内时间线</strong>
-          <span className={playing ? 'timeline-mode preview' : 'timeline-mode'}>
-            {playing ? '播放中' : '编辑态'}
-          </span>
-        </div>
-        <div className="timeline-clock" role="status" aria-live="off">
-          {formatTimecode(time)} / {formatTimecode(duration)}
-        </div>
-        <div className="timeline-toolbar">
-          <TimelineWindowControls
-            time={time}
-            duration={duration}
-            playing={playing}
-            toggle={() => {
-              if (playing) setPlaying(false);
-              else {
-                if (time >= duration) onTime(0);
-                setPlaying(true);
-              }
-            }}
-            seek={seek}
-          />
-          <button
-            type="button"
-            className="timeline-play"
-            data-testid="timeline-play"
-            aria-label={playing ? '暂停预览' : '播放预览'}
-            title={playing ? '暂停（空格）' : '播放（空格）'}
-            onClick={() => {
-              if (playing) setPlaying(false);
-              else {
-                if (time >= duration) onTime(0);
-                setPlaying(true);
-              }
-            }}
-          >
-            {playing ? '❚❚' : '▶'}
-          </button>
-          <button type="button" onClick={fitTimeline} title="缩放以显示整页">
-            适应整页
-          </button>
-          <button
-            type="button"
-            data-testid="timeline-add-object-track"
-            onClick={() => addTrack('object')}
-          >
-            ＋ 对象轨
-          </button>
-          <button
-            type="button"
-            data-testid="timeline-add-audio-track"
-            onClick={() => addTrack('audio')}
-          >
-            ＋ 音频轨
-          </button>
-        </div>
-        {notice && (
-          <span className="timeline-notice" role="status" aria-live="polite">
-            {notice}
-          </span>
-        )}
-      </header>
+      <div className="timeline-notice" role="status" aria-live="polite">
+        {notice}
+      </div>
 
       <div className="timeline-workarea">
         <div className="timeline-main" ref={mainRef}>
           <div className="timeline-left">
-            <div className="timeline-range-spacer">范围</div>
-            <div className="timeline-ruler-spacer">轨道 / 时间</div>
+            <div className="timeline-left-tools">
+              <div className="timeline-clock-row">
+                <input
+                  aria-label="当前时间"
+                  data-testid="timeline-timecode"
+                  title="单击输入精确时间，横拖浏览"
+                  value={clockDraft}
+                  onChange={(event) => setClockDraft(event.currentTarget.value)}
+                  onPointerDown={beginClockScrub}
+                  onFocus={(event) => event.currentTarget.select()}
+                  onBlur={() => setClockDraft(formatTimecode(time))}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      const parsed = parseTimecode(clockDraft);
+                      if (parsed !== null) seek(parsed);
+                      else setClockDraft(formatTimecode(time));
+                      event.currentTarget.blur();
+                    } else if (event.key === 'Escape') {
+                      setClockDraft(formatTimecode(time));
+                      event.currentTarget.blur();
+                    }
+                  }}
+                />
+                <span> / {formatTimecode(duration)}</span>
+              </div>
+              <div className="timeline-tools" role="toolbar" aria-label="时间线工具">
+                <button
+                  type="button"
+                  className="timeline-play"
+                  aria-label={playing ? '暂停' : '播放'}
+                  aria-pressed={playing}
+                  title={playing ? '暂停（空格）' : '播放（空格）'}
+                  data-testid="timeline-play"
+                  onClick={togglePlay}
+                >
+                  <span aria-hidden="true">{playing ? '❚❚' : '▶'}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="适应整页"
+                  title="适应整页"
+                  data-testid="timeline-fit"
+                  onClick={fitTimeline}
+                >
+                  <span aria-hidden="true">⤢</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={snapEnabled ? '关闭吸附' : '开启吸附'}
+                  aria-pressed={snapEnabled}
+                  onClick={() => setSnapEnabled((value) => !value)}
+                  title="吸附"
+                >
+                  <span aria-hidden="true">⌖</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="添加页面标记"
+                  title="标记（M）"
+                  data-testid="timeline-add-marker"
+                  onClick={() => onCommand({ type: 'marker.add', pageId: page.id, at: time })}
+                >
+                  <span aria-hidden="true">◆</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="时间线显示设置"
+                  aria-expanded={Boolean(settingsMenu)}
+                  data-testid="timeline-settings"
+                  title="时间线显示设置"
+                  onClick={(event) => {
+                    if (settingsMenu) {
+                      setSettingsMenu(null);
+                      return;
+                    }
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    setSettingsMenu({
+                      doc: event.currentTarget.ownerDocument,
+                      left: rect.left,
+                      top: rect.bottom + 2,
+                    });
+                  }}
+                >
+                  <span aria-hidden="true">⚙</span>
+                </button>
+                <TimelineWindowControls
+                  time={time}
+                  duration={duration}
+                  playing={playing}
+                  toggle={() => setPlaying((value) => !value)}
+                  seek={seek}
+                />
+              </div>
+            </div>
             <div className="timeline-heads object" style={{ flexGrow: split, flexBasis: 0 }}>
               <div
                 className="timeline-heads-inner"
-                style={{ transform: 'translateY(' + -objectScroll + 'px)' }}
+                style={{
+                  top:
+                    Math.max(0, objectViewportHeight - page.objectTracks.length * objectRowHeight) -
+                    objectScroll,
+                }}
               >
                 {page.objectTracks.map((track, index) => {
                   const number = page.objectTracks.length - index;
@@ -1996,10 +2536,7 @@ export function PageTimeline({
             </div>
             <div className="timeline-divider-spacer" style={{ height: DIVIDER_HEIGHT }} />
             <div className="timeline-heads audio" style={{ flexGrow: 1 - split, flexBasis: 0 }}>
-              <div
-                className="timeline-heads-inner"
-                style={{ transform: 'translateY(' + -audioScroll + 'px)' }}
-              >
+              <div className="timeline-heads-inner" style={{ top: -audioScroll }}>
                 {page.audioTracks.map((track, index) => (
                   <div
                     className={
@@ -2113,10 +2650,18 @@ export function PageTimeline({
               aria-label="播放头"
               aria-valuemin={0}
               aria-valuemax={duration}
-              aria-valuenow={Number(time.toFixed(2))}
+              aria-valuenow={Number(time.toFixed(3))}
               aria-valuetext={formatTimecode(time)}
               onPointerDown={beginScrub}
             >
+              {minorTicks.map((tick) => (
+                <span
+                  key={'minor-' + tick}
+                  className="timeline-subtick"
+                  style={{ left: (tick - view.start) * cssPx }}
+                  aria-hidden="true"
+                />
+              ))}
               {ticks.map((tick) => (
                 <span
                   key={tick}
@@ -2135,6 +2680,34 @@ export function PageTimeline({
               )}
             </div>
 
+            <div className="timeline-markers" aria-label="页面标记">
+              {showMarkers &&
+                page.markers.map((marker) => (
+                  <button
+                    key={marker.id}
+                    type="button"
+                    className="timeline-page-marker"
+                    data-marker-id={marker.id}
+                    style={
+                      {
+                        left: (marker.at - view.start) * cssPx,
+                        '--marker-color': marker.color,
+                      } as React.CSSProperties
+                    }
+                    aria-label={'页面标记 ' + marker.label + ' ' + formatSeconds(marker.at)}
+                    title={marker.label + ' · ' + formatSeconds(marker.at)}
+                    onClick={() => seek(marker.at)}
+                    onDoubleClick={() => setEditingMarker({ ...marker })}
+                  />
+                ))}
+            </div>
+            {snapGuide !== null && (
+              <span
+                className="timeline-snap-guide"
+                style={{ left: (snapGuide - view.start) * cssPx }}
+                aria-hidden="true"
+              />
+            )}
             <div
               className="timeline-group object"
               data-testid="timeline-object-group"
@@ -2146,7 +2719,11 @@ export function PageTimeline({
             >
               <div
                 className="timeline-rows"
-                style={{ transform: 'translateY(' + -objectScroll + 'px)' }}
+                style={{
+                  top:
+                    Math.max(0, objectViewportHeight - page.objectTracks.length * objectRowHeight) -
+                    objectScroll,
+                }}
               >
                 {page.objectTracks.map((track) => (
                   <div
@@ -2164,7 +2741,9 @@ export function PageTimeline({
                       const end = active ? active.end : range.end;
                       const left = (start - view.start) * cssPx;
                       const clipWidth = Math.max(12, (end - start) * cssPx);
-                      const selected = selection?.kind === 'layer' && selection.id === layer.id;
+                      const selected = selectedRefs.some(
+                        (ref) => ref.kind === 'layer' && ref.id === layer.id,
+                      );
                       const marks = keyframeMarks(layer);
                       return (
                         <Fragment key={layer.id}>
@@ -2175,6 +2754,7 @@ export function PageTimeline({
                               'timeline-clip object-clip' +
                               (selected ? ' selected' : '') +
                               (track.visible ? '' : ' muted') +
+                              (layer.enabled === false ? ' disabled' : '') +
                               (track.locked ? ' locked' : '')
                             }
                             data-testid="timeline-object-clip"
@@ -2189,7 +2769,7 @@ export function PageTimeline({
                             }
                             style={{ left, width: clipWidth }}
                             onPointerDown={(event) =>
-                              beginGesture(event, 'layer', layer.id, 'move')
+                              beginGesture(event, 'layer', layer.id, 'move', event.shiftKey)
                             }
                             onKeyDown={(event) => {
                               if (event.key === 'Enter' || event.key === ' ') {
@@ -2212,7 +2792,15 @@ export function PageTimeline({
                                 beginGesture(event, 'layer', layer.id, 'trim-end')
                               }
                             />
-                            <span className="timeline-clip-label">{layer.name}</span>
+                            {showThumbnails && layer.type === 'image' && layer.assetId && (
+                              <img
+                                className="timeline-clip-thumbnail"
+                                src={assetURL(project, layer.assetId)}
+                                alt=""
+                                aria-hidden="true"
+                              />
+                            )}
+                            {showNames && <span className="timeline-clip-label">{layer.name}</span>}
                             <span className="timeline-clip-time">
                               {formatSeconds(start)} – {formatSeconds(end)}
                             </span>
@@ -2265,7 +2853,9 @@ export function PageTimeline({
               onKeyDown={(event) => {
                 if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
                 event.preventDefault();
-                setSplit((value) => clamp(value + (event.key === 'ArrowDown' ? 2 : -2), 18, 82));
+                setSplit((value) =>
+                  clamp(value + (event.key === 'ArrowDown' ? 0.02 : -0.02), 0.18, 0.82),
+                );
               }}
             />
             <div
@@ -2277,10 +2867,7 @@ export function PageTimeline({
                 setAudioScroll((value) => clampScroll('audio', value + event.deltaY));
               }}
             >
-              <div
-                className="timeline-rows"
-                style={{ transform: 'translateY(' + -audioScroll + 'px)' }}
-              >
+              <div className="timeline-rows" style={{ top: -audioScroll }}>
                 {page.audioTracks.map((track, trackIndex) => (
                   <div
                     className={
@@ -2308,7 +2895,9 @@ export function PageTimeline({
                           draft?.kind === 'audio' && draft.id === clip.id ? draft : null;
                         const start = active ? active.start : clip.startAt;
                         const end = active ? active.end : clip.startAt + clip.duration;
-                        const selected = selection?.kind === 'audio' && selection.id === clip.id;
+                        const selected = selectedRefs.some(
+                          (ref) => ref.kind === 'audio' && ref.id === clip.id,
+                        );
                         return (
                           <div
                             role="button"
@@ -2316,6 +2905,7 @@ export function PageTimeline({
                             className={
                               'timeline-clip audio-clip' +
                               (selected ? ' selected' : '') +
+                              (clip.enabled === false ? ' disabled' : '') +
                               (track.muted ? ' muted' : '')
                             }
                             key={clip.id}
@@ -2333,7 +2923,9 @@ export function PageTimeline({
                               left: (start - view.start) * cssPx,
                               width: Math.max(14, (end - start) * cssPx),
                             }}
-                            onPointerDown={(event) => beginGesture(event, 'audio', clip.id, 'move')}
+                            onPointerDown={(event) =>
+                              beginGesture(event, 'audio', clip.id, 'move', event.shiftKey)
+                            }
                             onKeyDown={(event) => {
                               if (event.key === 'Enter' || event.key === ' ') {
                                 event.preventDefault();
@@ -2355,11 +2947,16 @@ export function PageTimeline({
                                 beginGesture(event, 'audio', clip.id, 'trim-end')
                               }
                             />
-                            <span className="timeline-clip-label">
-                              {asset ? asset.name : '⚠ 素材缺失'}
-                              {clip.loop ? ' ↻' : ''}
-                              {clip.untilPageExit ? ' · 到页尾' : ''}
-                            </span>
+                            {showWaveforms && asset && (
+                              <TimelineWaveform project={project} assetId={asset.id} />
+                            )}
+                            {showNames && (
+                              <span className="timeline-clip-label">
+                                {asset ? asset.name : '⚠ 素材缺失'}
+                                {clip.loop ? ' ↻' : ''}
+                                {clip.untilPageExit ? ' · 到页尾' : ''}
+                              </span>
+                            )}
                             <span className="timeline-clip-time">
                               {formatSeconds(start)} – {formatSeconds(end)}
                             </span>
@@ -2393,6 +2990,108 @@ export function PageTimeline({
           </div>
         </div>
       </div>
+      {editingMarker && (
+        <form
+          className="timeline-marker-editor"
+          role="dialog"
+          aria-modal="true"
+          aria-label="编辑页面标记"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onCommand({
+              type: 'marker.patch',
+              pageId: page.id,
+              markerId: editingMarker.id,
+              patch: {
+                label: editingMarker.label,
+                color: editingMarker.color,
+                note: editingMarker.note,
+              },
+            });
+            setEditingMarker(null);
+          }}
+        >
+          <label>
+            名称
+            <input
+              autoFocus
+              value={editingMarker.label}
+              onChange={(event) =>
+                setEditingMarker({ ...editingMarker, label: event.currentTarget.value })
+              }
+            />
+          </label>
+          <label>
+            颜色
+            <input
+              type="color"
+              value={editingMarker.color}
+              onChange={(event) =>
+                setEditingMarker({ ...editingMarker, color: event.currentTarget.value })
+              }
+            />
+          </label>
+          <label>
+            备注
+            <textarea
+              value={editingMarker.note}
+              onChange={(event) =>
+                setEditingMarker({ ...editingMarker, note: event.currentTarget.value })
+              }
+            />
+          </label>
+          <div>
+            <button type="button" onClick={() => setEditingMarker(null)}>
+              取消
+            </button>
+            <button type="submit">保存标记</button>
+          </div>
+        </form>
+      )}
+      {settingsMenu &&
+        createPortal(
+          <div
+            ref={settingsRef}
+            className="timeline-display-menu"
+            role="group"
+            aria-label="时间线显示设置"
+            style={{ left: settingsMenu.left, top: settingsMenu.top }}
+          >
+            <label>
+              <input
+                type="checkbox"
+                checked={showNames}
+                onChange={(event) => setShowNames(event.target.checked)}
+              />
+              片段名称
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={showThumbnails}
+                onChange={(event) => setShowThumbnails(event.target.checked)}
+              />
+              对象缩略图
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={showWaveforms}
+                onChange={(event) => setShowWaveforms(event.target.checked)}
+              />
+              音频波形
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={showMarkers}
+                onChange={(event) => setShowMarkers(event.target.checked)}
+              />
+              页面标记
+            </label>
+          </div>,
+          settingsMenu.doc.body,
+        )}
       {menu &&
         createPortal(
           <div

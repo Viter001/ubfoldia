@@ -31,6 +31,11 @@ try {
   const bottom = page.getByTestId('page-h-region-bottom');
   async function detach() {
     const created = app.waitForEvent('window');
+    await bottom
+      .locator('[data-page-leaf]')
+      .first()
+      .getByRole('button', { name: '面板操作' })
+      .click();
     await page.getByRole('button', { name: '拆出时间线', exact: true }).click();
     const child = await created;
     await child.getByRole('button', { name: '回停时间线' }).waitFor();
@@ -80,7 +85,7 @@ try {
   assert.equal(await bottom.locator('[data-page-leaf]').count(), 1, 'peer occupies the row');
   assert.ok(Math.abs((await top.boundingBox()).height - height) < 1);
   await child.close();
-  await bottom.getByRole('button', { name: '拆出时间线' }).waitFor();
+  await bottom.getByTestId('page-timeline').waitFor();
   assert.equal(await bottom.locator('[data-page-leaf]').count(), 2);
   assert.deepEqual(errors, []);
   console.log('PASS timeline detach, compact scrub, row reflow and native close/redock', dir);

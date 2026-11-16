@@ -923,6 +923,10 @@
   --timeline-header-width: 188px;
   flex: 0 0 clamp(248px, 35vh, 380px);
   min-height: 220px;
+  /* Sized by the panel itself, not the window: the timeline is docked in a
+     resizable region, so narrow layouts must follow its own width. */
+  container-type: inline-size;
+  container-name: timeline;
 }
 
 .timeline-workarea {
@@ -1512,4 +1516,337 @@
 }
 .timeline-track-toggle svg {
   vertical-align: middle;
+}
+
+.timeline-header {
+  display: none;
+}
+.timeline-notice:empty {
+  display: none;
+}
+.timeline-notice:not(:empty) {
+  flex: none;
+  padding: 2px 8px;
+  color: var(--signal);
+  font-size: 10px;
+}
+.timeline-left-tools {
+  flex: none;
+  height: 54px;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+.timeline-clock-row {
+  height: 26px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  color: var(--signal);
+  font:
+    11px Consolas,
+    monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.timeline-clock-row input {
+  width: 104px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.timeline-clock-row input:focus {
+  outline: 1px solid var(--accent-border);
+}
+.timeline-tools {
+  height: 28px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  position: relative;
+  /* Never wrap: the row stays aligned with the ruler. Overflow scrolls sideways. */
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.timeline-tools::-webkit-scrollbar {
+  display: none;
+}
+.timeline-tools > button {
+  flex: none;
+}
+.timeline-tools > button {
+  width: 26px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+}
+.timeline-tools > button[aria-pressed='true'],
+.timeline-tools > button:hover {
+  color: var(--accent);
+  background: var(--raised);
+}
+.timeline-tools .timeline-play {
+  border: 1px solid var(--border);
+}
+.timeline-display-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 145px;
+  display: grid;
+  gap: 5px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel);
+  box-shadow: 0 4px 14px #0005;
+  font-size: 11px;
+}
+.timeline-display-menu label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  white-space: nowrap;
+}
+.timeline-range-row {
+  height: 26px;
+}
+.timeline-range {
+  padding: 7px 0;
+}
+.timeline-range-track {
+  height: 10px;
+}
+.timeline-ruler-spacer,
+.timeline-range-spacer {
+  display: none;
+}
+.timeline-heads.object .timeline-heads-inner {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+.timeline-rows {
+  will-change: top;
+}
+@media (max-width: 600px) {
+  .timeline-clock-row {
+    padding-inline: 4px;
+    font-size: 10px;
+  }
+  .timeline-clock-row input {
+    width: 90px;
+  }
+  .timeline-tools {
+    gap: 0;
+    padding-inline: 2px;
+  }
+  .timeline-tools > button {
+    width: 23px;
+  }
+}
+
+/* Narrow docks keep the ruler and the clock first; icons shrink before they clip. */
+@container timeline (max-width: 620px) {
+  .page-timeline {
+    --timeline-header-width: 148px;
+  }
+  .timeline-clock-row {
+    padding-inline: 5px;
+    font-size: 10px;
+  }
+  .timeline-clock-row input {
+    width: 84px;
+  }
+  .timeline-tools {
+    gap: 1px;
+    padding-inline: 3px;
+  }
+  .timeline-tools > button {
+    width: 22px;
+    font-size: 13px;
+  }
+}
+@container timeline (max-width: 460px) {
+  .page-timeline {
+    --timeline-header-width: 116px;
+  }
+  .timeline-clock-row span {
+    display: none;
+  }
+  .timeline-clock-row input {
+    width: 100%;
+  }
+  .timeline-tools > button {
+    width: 20px;
+  }
+}
+
+.timeline-subtick {
+  position: absolute;
+  top: 13px;
+  width: 1px;
+  height: 5px;
+  background: var(--border-strong);
+  pointer-events: none;
+}
+.timeline-tick::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: -7px;
+  width: 1px;
+  height: 8px;
+  background: var(--muted);
+}
+.timeline-clock-row span {
+  color: var(--muted);
+}
+
+.timeline-clip-thumbnail {
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  width: 30px;
+  height: calc(100% - 4px);
+  object-fit: cover;
+  opacity: 0.76;
+  pointer-events: none;
+}
+.timeline-clip.object-clip:has(.timeline-clip-thumbnail) .timeline-clip-label {
+  padding-left: 34px;
+}
+.timeline-clip-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.timeline-markers {
+  position: absolute;
+  z-index: 6;
+  top: 54px;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+.timeline-page-marker {
+  position: absolute;
+  top: -2px;
+  bottom: 0;
+  width: 1px;
+  padding: 0;
+  border: 0;
+  border-left: 1px dashed var(--marker-color);
+  background: transparent;
+  pointer-events: auto;
+}
+.timeline-page-marker::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -5px;
+  width: 9px;
+  height: 9px;
+  background: var(--marker-color);
+  clip-path: polygon(0 0, 100% 0, 100% 70%, 50% 100%, 0 70%);
+}
+.timeline-page-marker:hover::before {
+  transform: scale(1.25);
+}
+.timeline-clip.disabled {
+  opacity: 0.4;
+  filter: grayscale(0.7);
+}
+.timeline-clip.disabled::after {
+  content: '停用';
+  position: absolute;
+  right: 5px;
+  top: 2px;
+  padding: 0 3px;
+  background: #0008;
+  color: #fff;
+  font-size: 9px;
+  pointer-events: none;
+}
+
+.timeline-waveform {
+  position: absolute;
+  inset: 1px 0 1px;
+  width: 100%;
+  height: calc(100% - 2px);
+  opacity: 0.5;
+  color: var(--signal);
+  pointer-events: none;
+}
+.timeline-waveform rect {
+  fill: currentColor;
+}
+.timeline-clip.audio-clip .timeline-clip-label,
+.timeline-clip.audio-clip .timeline-clip-time {
+  position: relative;
+  z-index: 1;
+  text-shadow: 0 1px 2px var(--panel);
+}
+
+.timeline-snap-guide {
+  position: absolute;
+  z-index: 8;
+  top: 54px;
+  bottom: 0;
+  width: 1px;
+  background: var(--accent);
+  box-shadow: 0 0 2px var(--accent);
+  pointer-events: none;
+}
+.timeline-marker-editor {
+  position: absolute;
+  z-index: 30;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(280px, 90%);
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px #0008;
+}
+.timeline-marker-editor label {
+  display: grid;
+  gap: 3px;
+  font-size: 11px;
+}
+.timeline-marker-editor input,
+.timeline-marker-editor textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+.timeline-marker-editor [type='color'] {
+  height: 28px;
+  padding: 2px;
+}
+.timeline-marker-editor div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
 }

@@ -260,7 +260,7 @@ export function Player({
     const audible = new Set(
       page.audioTracks.filter((track) => !track.muted).map((track) => track.id),
     );
-    const clips = page.audioClips.filter((clip) => !clip.trackId || audible.has(clip.trackId));
+    const clips = page.audioClips.filter((clip) => clip.enabled !== false && (!clip.trackId || audible.has(clip.trackId)));
     for (const clip of clips) {
       const asset = snapshot.assets.find((item) => item.id === clip.assetId);
       if (!asset) continue;

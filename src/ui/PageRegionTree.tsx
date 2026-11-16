@@ -1,6 +1,7 @@
 import { LeafCommands, LeafMenuItems } from './LeafCommands';
 import { WorkspacePopover } from './WorkspacePopover';
-import type { ReactNode } from 'react';
+import { TimelineWindowContext } from './TimelineWindowControls';
+import { useContext, type ReactNode } from 'react';
 import { LocalTree } from './LocalTree';
 import { H_REGIONS, type HRegionKey } from './hFrame';
 import { togglePageRegion } from './pageFrame';
@@ -28,6 +29,7 @@ export function PageRegionTree({
   patch: (patch: Partial<WorkspaceLayout>) => void;
   children: ReactNode;
 }) {
+  const timelineWindow = useContext(TimelineWindowContext);
   const base = 'content-' + region;
   const tree = layout.regionTrees?.[region] ?? makePanel(base, H_REGIONS[region].title, 0);
   const leaves = collectPanels(tree);
@@ -71,7 +73,22 @@ export function PageRegionTree({
                     {(dismiss) => <LeafMenuItems kind="split" dismiss={dismiss} />}
                   </WorkspacePopover>
                   <WorkspacePopover label="面板操作" trigger="⋯">
-                    {(dismiss) => <LeafMenuItems kind="close" dismiss={dismiss} />}
+                    {(dismiss) => (
+                      <>
+                        {region === 'bottom' && leaf.id === contentId && timelineWindow && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              dismiss();
+                              timelineWindow.detach();
+                            }}
+                          >
+                            拆出时间线
+                          </button>
+                        )}
+                        <LeafMenuItems kind="close" dismiss={dismiss} />
+                      </>
+                    )}
                   </WorkspacePopover>
                 </div>
               </div>

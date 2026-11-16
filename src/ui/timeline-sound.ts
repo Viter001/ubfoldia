@@ -27,6 +27,8 @@ export function playTimelineSound(
       offset: 0,
       volume: page.music.volume,
       loop: true,
+      enabled: true,
+      groupId: null,
     });
   if (page.voice)
     clips.push({
@@ -38,10 +40,12 @@ export function playTimelineSound(
       offset: 0,
       volume: page.voice.volume,
       loop: false,
+      enabled: true,
+      groupId: null,
     });
 
   for (const clip of clips) {
-    if (clip.trackId && !audibleTracks.has(clip.trackId)) continue;
+    if (clip.enabled === false || (clip.trackId && !audibleTracks.has(clip.trackId))) continue;
     const asset = project.assets.find((item) => item.id === clip.assetId);
     if (!asset) continue;
     const start = Math.max(from, clip.startAt);

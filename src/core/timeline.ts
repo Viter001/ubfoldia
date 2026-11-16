@@ -1,7 +1,13 @@
 import type { Layer, Motion, Page, Project, Track } from './project';
+import { MILLISECOND, roundMilliseconds } from './timeline-model';
 
 /** Default transform origin used when an old project has no pivot yet. */
 export const DEFAULT_PIVOT = { x: 0.5, y: 0.5 } as const;
+
+/** Integer millisecond index used to compare keyframe times exactly. */
+function toMilliseconds(value: number): number {
+  return Math.round(value * 1000);
+}
 
 export type MotionSample = {
   /** Rotation in degrees around the layer pivot. */
@@ -108,30 +114,97 @@ export function sampleMotion(motion: Motion | null | undefined, elapsed: number)
  * keys so sampling stays deterministic. A full track updates the nearest key
  * instead of silently exceeding the model limit.
  */
+/**
+ * Shared 1 ms keyframe upsert. Times are clamped to the motion window and
+ * rounded to whole milliseconds, so typed values (2.375) survive save/reopen.
+ * A keyframe already on the same millisecond is replaced; a full track swaps
+ * out the nearest key instead of silently exceeding the model limit.
+ */
+function upsertMotionKeyframe<K extends { at: number }>(
+  keys: readonly K[],
+  motion: Motion,
+  localAt: number,
+  create: (at: number) => K,
+): K[] {
+  const clamped = Math.max(0, Math.min(motion.duration, Number.isFinite(localAt) ? localAt : 0));
+  const at = Math.min(motion.duration, roundMilliseconds(clamped));
+  const target = toMilliseconds(at);
+  const next = keys.map((key) => ({ ...key }));
+  const index = next.findIndex((key) => toMilliseconds(key.at) === target);
+  if (index >= 0) next[index] = create(at);
+  else if (next.length < 64) next.push(create(at));
+  else {
+    let nearest = 0;
+    for (let position = 1; position < next.length; position += 1)
+      if (
+        Math.abs(next[position].at - at) < Math.abs(next[nearest].at - at) ||
+        (Math.abs(next[position].at - at) === Math.abs(next[nearest].at - at) &&
+          next[position].at < next[nearest].at)
+      )
+        nearest = position;
+    next[nearest] = create(at);
+  }
+  next.sort((left, right) => left.at - right.at);
+  return next;
+}
+
 export function setMotionTranslationAt(
   motion: Motion,
   localAt: number,
   x: number,
   y: number,
 ): Motion {
-  const at = Math.max(0, Math.min(motion.duration, Number.isFinite(localAt) ? localAt : 0));
-  const keys = motion.translate.map((key) => ({ ...key }));
-  const index = keys.findIndex((key) => Math.abs(key.at - at) < 0.005);
-  if (index >= 0) keys[index] = { at, x, y };
-  else if (keys.length < 64) keys.push({ at, x, y });
-  else {
-    let nearest = 0;
-    for (let position = 1; position < keys.length; position += 1)
-      if (Math.abs(keys[position].at - at) < Math.abs(keys[nearest].at - at)) nearest = position;
-    keys[nearest] = { at, x, y };
-  }
-  keys.sort((left, right) => left.at - right.at);
-  return { ...motion, translate: keys };
+  return {
+    ...motion,
+    translate: upsertMotionKeyframe(motion.translate, motion, localAt, (at) => ({ at, x, y })),
+  };
 }
 
-/** Playback visibility combines the authoring toggle with the clip window. */
+export function setMotionRotationAt(motion: Motion, localAt: number, angle: number): Motion {
+  return {
+    ...motion,
+    rotation: upsertMotionKeyframe(motion.rotation, motion, localAt, (at) => ({ at, angle })),
+  };
+}
+
+export function setMotionScaleAt(motion: Motion, localAt: number, value: number): Motion {
+  return {
+    ...motion,
+    scale: upsertMotionKeyframe(motion.scale, motion, localAt, (at) => ({ at, value })),
+  };
+}
+
+/**
+ * Page second -> motion-local second of a layer, delay included. Returns null
+ * when the page time is outside the motion window. Used by the keyframe UI so
+ * 2.375 s on the page stays 2.375 s after the clip is moved to 5 s.
+ */
+export function motionLocalTimeAt(
+  layer: Pick<Layer, 'appearAt' | 'motion'>,
+  pageTime: number,
+): number | null {
+  const motion = layer.motion;
+  if (!motion) return null;
+  const local = pageTime - layer.appearAt - motion.delay;
+  if (local < 0 || local > motion.duration + MILLISECOND / 2) return null;
+  return Math.min(motion.duration, roundMilliseconds(local));
+}
+
+/** Motion-local second -> page second of a layer (inverse of motionLocalTimeAt). */
+export function motionPageTime(
+  layer: Pick<Layer, 'appearAt' | 'motion'>,
+  localTime: number,
+): number {
+  return roundMilliseconds(layer.appearAt + (layer.motion?.delay ?? 0) + localTime);
+}
+
+/**
+ * Playback visibility combines the authoring toggle, the clip enable switch and
+ * the clip window. A disabled clip keeps its slot on the timeline but never
+ * renders or plays.
+ */
 export function layerVisibleAt(layer: Layer, elapsed: number): boolean {
-  if (!layer.visible || elapsed < layer.appearAt) return false;
+  if (!layer.visible || !layer.enabled || elapsed < layer.appearAt) return false;
   return layer.duration === null || elapsed < layer.appearAt + layer.duration;
 }
 
@@ -163,7 +236,7 @@ export function trackStartSeconds(track: Track | null | undefined): number {
 
 /** Latest page-local second at which a layer's scene playback can finish. */
 export function layerPlaybackEnd(layer: Layer): number {
-  if (!layer.visible) return 0;
+  if (!layer.visible || !layer.enabled) return 0;
   const motionEnd = layer.motion ? layer.motion.delay + layer.motion.duration : 0;
   return layer.appearAt + Math.max(layer.duration ?? 0, motionEnd);
 }
@@ -182,7 +255,7 @@ export function pagePlaybackDuration(project: Project, page: Page): number {
   let end = 0;
   for (const layer of page.layers) end = Math.max(end, layerPlaybackEnd(layer));
   for (const clip of page.audioClips) {
-    if (clip.loop) continue;
+    if (clip.loop || !clip.enabled) continue;
     end = Math.max(end, clip.startAt + clip.duration);
   }
   // Legacy fields are normally migrated on validation, but keep the fallback

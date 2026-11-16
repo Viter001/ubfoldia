@@ -22,12 +22,14 @@ export function TimelineWindowControls({
 }) {
   const windowState = useContext(TimelineWindowContext);
   if (!windowState) return null;
-  const { detached, compactHost, dock, detach } = windowState;
+  const { detached, compactHost, dock } = windowState;
   return (
     <>
-      <button type="button" onClick={detached ? dock : detach}>
-        {detached ? '回停时间线' : '拆出时间线'}
-      </button>
+      {detached && (
+        <button type="button" onClick={dock}>
+          回停时间线
+        </button>
+      )}
       {detached &&
         compactHost &&
         createPortal(
@@ -35,13 +37,13 @@ export function TimelineWindowControls({
             <button type="button" aria-label={playing ? '暂停' : '播放'} onClick={toggle}>
               {playing ? '❚❚' : '▶'}
             </button>
-            <output>{time.toFixed(1)} 秒</output>
+            <output>{time.toFixed(3)} 秒</output>
             <input
               aria-label="紧凑播放头"
               type="range"
               min="0"
               max={duration}
-              step="0.01"
+              step="0.001"
               value={time}
               onChange={(e) => seek(Number(e.currentTarget.value))}
             />

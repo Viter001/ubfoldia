@@ -2,24 +2,44 @@ import { z } from 'zod';
 import { uid } from './ids';
 import {
   DEFAULT_CLIP_SECONDS,
+  MILLISECOND,
   MIN_CLIP_SECONDS,
-  layersOnTrack,
+  PAGE_TIME_LIMIT,
+  TIME_EPSILON,
   deleteTimelineTrack,
+  layersOnTrack,
+  clipGroupId,
+  clipRefKey,
+  clipStart,
+  clipTrack,
+  findClip,
+  groupMembers,
   newAudioClip,
   newAudioTrack,
   newObjectTrack,
   overlaps,
+  pageExtent,
   placeAudioTrack,
   placeObjectTrack,
+  roundMilliseconds,
   sortLayersByTrack,
+  type ClipRef,
 } from './timeline-model';
+import {
+  pasteRefusalMessage,
+  planClipboardPaste,
+  type TimelineClipboard,
+} from './timeline-clipboard';
+export { PAGE_TIME_LIMIT };
 const id = z.string().min(1).max(128);
 const number = z.number().finite();
 const effect = z
   .object({ type: z.enum(['none', 'fade']), duration: number.min(0.1).max(3) })
   .strict();
-/** Largest page-local timestamp (seconds) accepted by the timeline model. */
-export const PAGE_TIME_LIMIT = 3600;
+const clipRefSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('layer'), id }).strict(),
+  z.object({ kind: z.literal('audio'), id }).strict(),
+]);
 const pivot = z.object({ x: number.min(0).max(1), y: number.min(0).max(1) }).strict();
 const crop = z
   .object({
@@ -102,6 +122,10 @@ const layer = z
     width: number.positive().max(20000),
     height: number.positive().max(20000),
     visible: z.boolean(),
+    /** Playback switch: a disabled clip keeps its timeline slot but never plays. */
+    enabled: z.boolean().default(true),
+    /** Timeline group shared with other clips on the same page; null = ungrouped. */
+    groupId: z.string().min(1).max(128).nullable().default(null),
     /** Page-local second at which the layer's clip starts. */
     appearAt: number.min(0).max(PAGE_TIME_LIMIT).default(0),
     /** Clip length; null keeps legacy open-ended clips alive until the page ends. */
@@ -159,8 +183,23 @@ const audioClip = z
     offset: number.min(0).max(PAGE_TIME_LIMIT).default(0),
     volume: number.min(0).max(1).default(0.8),
     loop: z.boolean().default(false),
+    enabled: z.boolean().default(true),
+    groupId: z.string().min(1).max(128).nullable().default(null),
     legacyCue: z.enum(['music', 'voice']).optional(),
     untilPageExit: z.boolean().optional(),
+  })
+  .strict();
+const pageMarker = z
+  .object({
+    id,
+    /** Absolute page-local second; clip moves never shift a marker. */
+    at: number.min(0).max(PAGE_TIME_LIMIT),
+    label: z.string().min(1).max(300).default('标记'),
+    color: z
+      .string()
+      .regex(/^#[0-9a-f]{6}$/i)
+      .default('#ffd166'),
+    note: z.string().max(4000).default(''),
   })
   .strict();
 const page = z
@@ -189,8 +228,54 @@ const page = z
       .array(audioClip)
       .max(4000)
       .default(() => []),
+    /** Page markers, kept with the project and edited through marker.*. */
+    markers: z
+      .array(pageMarker)
+      .max(500)
+      .default(() => []),
     transition: effect,
     background: z.string().regex(/^#[0-9a-f]{6}$/i),
+  })
+  .strict();
+const clipboardLayerSchema = layer.omit({
+  id: true,
+  trackId: true,
+  appearAt: true,
+  groupId: true,
+});
+const clipboardAudioSchema = audioClip.omit({
+  id: true,
+  trackId: true,
+  startAt: true,
+  groupId: true,
+});
+const clipboardEntrySchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('layer'),
+      trackId: id,
+      /** Start offset from the earliest copied clip (seconds, gaps included). */
+      offset: number.min(0).max(PAGE_TIME_LIMIT),
+      groupKey: id.nullable().default(null),
+      layer: clipboardLayerSchema,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('audio'),
+      trackId: id,
+      offset: number.min(0).max(PAGE_TIME_LIMIT),
+      groupKey: id.nullable().default(null),
+      audio: clipboardAudioSchema,
+    })
+    .strict(),
+]);
+const clipboardSchema = z
+  .object({
+    projectId: id,
+    pageId: id,
+    span: number.min(0).max(PAGE_TIME_LIMIT),
+    entries: z.array(clipboardEntrySchema).min(1).max(5000),
   })
   .strict();
 const asset = z
@@ -249,6 +334,7 @@ const layerPatchSchema = z
     appearAt: number.min(0).max(PAGE_TIME_LIMIT),
     duration: number.min(0.1).max(PAGE_TIME_LIMIT).nullable(),
     trackId: z.string().min(1).max(128),
+    enabled: z.boolean(),
     crop: crop.nullable(),
     pivot,
     motion: motion.nullable(),
@@ -389,12 +475,98 @@ const commandSchema = z.discriminatedUnion('type', [
           offset: number.min(0).max(PAGE_TIME_LIMIT),
           volume: number.min(0).max(1),
           loop: z.boolean(),
+          enabled: z.boolean(),
         })
         .partial()
         .strict(),
     })
     .strict(),
   z.object({ type: z.literal('audio.delete'), pageId: id, clipId: id }).strict(),
+  z
+    .object({
+      type: z.literal('marker.add'),
+      pageId: id,
+      at: number.min(0).max(PAGE_TIME_LIMIT),
+      label: z.string().min(1).max(300).optional(),
+      color: z
+        .string()
+        .regex(/^#[0-9a-f]{6}$/i)
+        .optional(),
+      note: z.string().max(4000).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('marker.patch'),
+      pageId: id,
+      markerId: id,
+      patch: z
+        .object({
+          at: number.min(0).max(PAGE_TIME_LIMIT),
+          label: z.string().min(1).max(300),
+          color: z.string().regex(/^#[0-9a-f]{6}$/i),
+          note: z.string().max(4000),
+        })
+        .partial()
+        .strict(),
+    })
+    .strict(),
+  z.object({ type: z.literal('marker.delete'), pageId: id, markerId: id }).strict(),
+  z
+    .object({
+      type: z.literal('clips.delete'),
+      pageId: id,
+      clips: z.array(clipRefSchema).min(1).max(5000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('clips.setEnabled'),
+      pageId: id,
+      clips: z.array(clipRefSchema).min(1).max(5000),
+      enabled: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('clips.group'),
+      pageId: id,
+      clips: z.array(clipRefSchema).min(2).max(5000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('clips.ungroup'),
+      pageId: id,
+      clips: z.array(clipRefSchema).min(1).max(5000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('clips.move'),
+      pageId: id,
+      moves: z
+        .array(
+          z
+            .object({
+              clip: clipRefSchema,
+              start: number.min(0).max(PAGE_TIME_LIMIT),
+              trackId: id.optional(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(5000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('clips.paste'),
+      pageId: id,
+      at: number.min(0).max(PAGE_TIME_LIMIT),
+      clipboard: clipboardSchema,
+    })
+    .strict(),
 ]);
 const commandTypes = new Set([
   'page.add',
@@ -417,6 +589,15 @@ const commandTypes = new Set([
   'audio.add',
   'audio.patch',
   'audio.delete',
+  'marker.add',
+  'marker.patch',
+  'marker.delete',
+  'clips.delete',
+  'clips.setEnabled',
+  'clips.group',
+  'clips.ungroup',
+  'clips.move',
+  'clips.paste',
 ]);
 function parseCommand(input: unknown): Command {
   const type =
@@ -441,6 +622,8 @@ export type Track = NonNullable<Page['music']>;
 export type ObjectTrack = Page['objectTracks'][number];
 export type AudioTrack = Page['audioTracks'][number];
 export type AudioClip = Page['audioClips'][number];
+/** Page marker; absolute page-local second, never shifted by clip moves. */
+export type PageMarker = Page['markers'][number];
 /** Input track accepted by page.patch; startAt defaults to 0 when omitted. */
 export type TrackInput = Omit<Track, 'startAt'> & { startAt?: number };
 export type Envelope = { projectId: string; requestId: string; expectedRevision: number };
@@ -472,7 +655,7 @@ export type Command =
       type: 'layer.patch';
       pageId: string;
       layerId: string;
-      patch: Partial<Omit<Layer, 'id' | 'type'>>;
+      patch: Partial<Omit<Layer, 'id' | 'type' | 'groupId'>>;
     }
   | { type: 'layer.delete'; pageId: string; layerId: string }
   | { type: 'layer.move'; pageId: string; layerId: string; delta: number }
@@ -511,10 +694,38 @@ export type Command =
       pageId: string;
       clipId: string;
       patch: Partial<
-        Pick<AudioClip, 'trackId' | 'startAt' | 'duration' | 'offset' | 'volume' | 'loop'>
+        Pick<
+          AudioClip,
+          'trackId' | 'startAt' | 'duration' | 'offset' | 'volume' | 'loop' | 'enabled'
+        >
       >;
     }
-  | { type: 'audio.delete'; pageId: string; clipId: string };
+  | { type: 'audio.delete'; pageId: string; clipId: string }
+  | {
+      type: 'marker.add';
+      pageId: string;
+      at: number;
+      label?: string;
+      color?: string;
+      note?: string;
+    }
+  | {
+      type: 'marker.patch';
+      pageId: string;
+      markerId: string;
+      patch: Partial<Pick<PageMarker, 'at' | 'label' | 'color' | 'note'>>;
+    }
+  | { type: 'marker.delete'; pageId: string; markerId: string }
+  | { type: 'clips.delete'; pageId: string; clips: ClipRef[] }
+  | { type: 'clips.setEnabled'; pageId: string; clips: ClipRef[]; enabled: boolean }
+  | { type: 'clips.group'; pageId: string; clips: ClipRef[] }
+  | { type: 'clips.ungroup'; pageId: string; clips: ClipRef[] }
+  | {
+      type: 'clips.move';
+      pageId: string;
+      moves: Array<{ clip: ClipRef; start: number; trackId?: string }>;
+    }
+  | { type: 'clips.paste'; pageId: string; at: number; clipboard: TimelineClipboard };
 export { uid };
 export function createProject(name: string, width: number, height: number): Project {
   return validateProject({
@@ -586,10 +797,26 @@ function assignDefaultTracks(page: Page, assets: Map<string, Asset>) {
   }
 }
 
+/**
+ * A timeline group needs at least two clips. Deleting members through any
+ * command leaves the survivors; validation then drops the stale group id so a
+ * reopen never reports a one-member group.
+ */
+function normalizeClipGroups(page: Page): void {
+  const counts = new Map<string, number>();
+  for (const clip of [...page.layers, ...page.audioClips]) {
+    if (!clip.groupId) continue;
+    counts.set(clip.groupId, (counts.get(clip.groupId) ?? 0) + 1);
+  }
+  for (const clip of [...page.layers, ...page.audioClips])
+    if (clip.groupId && (counts.get(clip.groupId) ?? 0) < 2) clip.groupId = null;
+}
+
 export function validateProject(input: unknown): Project {
   const p = projectSchema.parse(input);
   const legacyAssets = new Map(p.assets.map((asset) => [asset.id, asset]));
   for (const page of p.pages) assignDefaultTracks(page, legacyAssets);
+  for (const page of p.pages) normalizeClipGroups(page);
   const ids = new Set<string>();
   for (const item of [
     p,
@@ -601,6 +828,7 @@ export function validateProject(input: unknown): Project {
       ...x.objectTracks,
       ...x.audioTracks,
       ...x.audioClips,
+      ...x.markers,
     ]),
   ]) {
     if (ids.has(item.id)) throw Error('DUPLICATE_ID');
@@ -656,6 +884,8 @@ function newLayer(
     width: kind === 'text' ? Math.min(640, p.width - 80) : (a!.width || p.width) * ratio,
     height: kind === 'text' ? 120 : (a!.height || p.height) * ratio,
     visible: true,
+    enabled: true,
+    groupId: null,
     appearAt: at,
     duration,
     trackId: '',
@@ -670,6 +900,160 @@ function newLayer(
     effect: { type: 'none', duration: 0.5 },
   };
 }
+
+function uniqueClipRefs(refs: readonly ClipRef[]): ClipRef[] {
+  const seen = new Set<string>();
+  const unique: ClipRef[] = [];
+  for (const ref of refs) {
+    const key = clipRefKey(ref);
+    if (seen.has(key)) throw Error('DUPLICATE_CLIP');
+    seen.add(key);
+    unique.push(ref);
+  }
+  return unique;
+}
+
+function lockedTrackError(track: { name: string }): Error {
+  return Error('LOCKED_TRACK：' + track.name);
+}
+
+function requireUnlockedClips(page: Page, refs: readonly ClipRef[]): void {
+  for (const ref of refs) {
+    const track = clipTrack(page, ref);
+    if (track?.locked) throw lockedTrackError(track);
+  }
+}
+
+/** Sweep sorted final ranges; refuse when a moved clip collides with anything. */
+function assertTrackRanges(
+  trackName: string,
+  ranges: Array<{ start: number; end: number; moved: boolean }>,
+): void {
+  ranges.sort((left, right) => left.start - right.start);
+  let maxEnd = Number.NEGATIVE_INFINITY;
+  let maxMoved = false;
+  for (const range of ranges) {
+    if (range.start < maxEnd - TIME_EPSILON && (range.moved || maxMoved))
+      throw Error('CLIP_OVERLAP：' + trackName);
+    if (range.end > maxEnd) {
+      maxEnd = range.end;
+      maxMoved = range.moved;
+    }
+  }
+}
+
+type ClipMoveInput = { clip: ClipRef; start: number; trackId?: string };
+
+/**
+ * Batch timeline move, used for multi-selection and whole-group drags so the
+ * operation stays one undo step. Validates every landing position (lock, group
+ * integrity, overlap) before writing anything.
+ */
+function applyClipMoves(page: Page, moves: readonly ClipMoveInput[]): void {
+  const finals = new Map<
+    string,
+    {
+      ref: ClipRef;
+      start: number;
+      trackId: string;
+      originalStart: number;
+    }
+  >();
+  for (const move of moves) {
+    const key = clipRefKey(move.clip);
+    if (finals.has(key)) throw Error('DUPLICATE_CLIP');
+    const clip = findClip(page, move.clip);
+    if (!clip) throw Error('CLIP_NOT_FOUND');
+    const targetTrackId = move.trackId ?? clip.trackId;
+    const targetTrack =
+      move.clip.kind === 'layer'
+        ? page.objectTracks.find((track) => track.id === targetTrackId)
+        : page.audioTracks.find((track) => track.id === targetTrackId);
+    if (!targetTrack) throw Error('INVALID_TRACK');
+    const sourceTrack = clipTrack(page, move.clip);
+    if (sourceTrack?.locked) throw lockedTrackError(sourceTrack);
+    if (targetTrackId !== clip.trackId && targetTrack.locked) throw lockedTrackError(targetTrack);
+    const originalStart = clipStart(page, move.clip);
+    if (originalStart === null) throw Error('CLIP_NOT_FOUND');
+    finals.set(key, {
+      ref: move.clip,
+      start: roundMilliseconds(move.start),
+      trackId: targetTrackId,
+      originalStart,
+    });
+  }
+  const byGroup = new Map<string, string[]>();
+  for (const final of finals.values()) {
+    const groupId = clipGroupId(page, final.ref);
+    if (!groupId) continue;
+    const keys = byGroup.get(groupId) ?? [];
+    keys.push(clipRefKey(final.ref));
+    byGroup.set(groupId, keys);
+  }
+  for (const [groupId, keys] of byGroup) {
+    const members = groupMembers(page, groupId);
+    if (members.length !== keys.length) throw Error('GROUP_MOVE');
+    const deltas = members.map((member) => {
+      const final = finals.get(clipRefKey(member));
+      const start = clipStart(page, member);
+      if (!final || start === null) throw Error('GROUP_MOVE');
+      return final.start - start;
+    });
+    // One authoring millisecond of slack: rounded landing times can differ by
+    // a fraction of a millisecond for legacy sub-millisecond starts.
+    if (deltas.some((delta) => Math.abs(delta - deltas[0]) > MILLISECOND))
+      throw Error('GROUP_MOVE');
+  }
+  const extent = pageExtent(page);
+  const objectTracks = new Set<string>();
+  const audioTracks = new Set<string>();
+  for (const final of finals.values())
+    if (final.ref.kind === 'layer') objectTracks.add(final.trackId);
+    else audioTracks.add(final.trackId);
+  for (const trackId of objectTracks) {
+    const track = page.objectTracks.find((item) => item.id === trackId);
+    if (!track) continue;
+    const ranges = page.layers
+      .filter((layer) => layer.trackId === trackId)
+      .map((layer) => {
+        const final = finals.get(clipRefKey({ kind: 'layer', id: layer.id }));
+        const start = final ? final.start : layer.appearAt;
+        return {
+          start,
+          end: layer.duration === null ? Math.max(extent, start) : start + layer.duration,
+          moved: Boolean(final),
+        };
+      });
+    assertTrackRanges(track.name, ranges);
+  }
+  for (const trackId of audioTracks) {
+    const track = page.audioTracks.find((item) => item.id === trackId);
+    if (!track) continue;
+    const ranges = page.audioClips
+      .filter((clip) => clip.trackId === trackId)
+      .map((clip) => {
+        const final = finals.get(clipRefKey({ kind: 'audio', id: clip.id }));
+        const start = final ? final.start : clip.startAt;
+        return { start, end: start + clip.duration, moved: Boolean(final) };
+      });
+    assertTrackRanges(track.name, ranges);
+  }
+  let touchedLayers = false;
+  for (const final of finals.values()) {
+    if (final.ref.kind === 'layer') {
+      const layer = page.layers.find((item) => item.id === final.ref.id)!;
+      layer.appearAt = final.start;
+      layer.trackId = final.trackId;
+      touchedLayers = true;
+    } else {
+      const clip = page.audioClips.find((item) => item.id === final.ref.id)!;
+      clip.startAt = final.start;
+      clip.trackId = final.trackId;
+    }
+  }
+  if (touchedLayers) sortLayersByTrack(page);
+}
+
 export class CommandService {
   project: Project;
   private past: Project[] = [];
@@ -735,6 +1119,7 @@ export class CommandService {
           objectTracks: Array.from({ length: 3 }, () => newObjectTrack()),
           audioTracks: Array.from({ length: 3 }, () => newAudioTrack()),
           audioClips: [],
+          markers: [],
           transition: { type: 'none', duration: 0.5 },
           background: '#faf8f2',
         };
@@ -773,7 +1158,7 @@ export class CommandService {
                   DEFAULT_CLIP_SECONDS,
               ),
             );
-            const startAt = input.startAt ?? 0;
+            const startAt = roundMilliseconds(input.startAt ?? 0);
             const track = placeAudioTrack(
               pg,
               startAt,
@@ -822,8 +1207,8 @@ export class CommandService {
       }
       case 'layer.add': {
         const pg = getPage(command.pageId);
-        const at = command.at ?? 0;
-        const duration = command.duration ?? DEFAULT_CLIP_SECONDS;
+        const at = roundMilliseconds(command.at ?? 0);
+        const duration = roundMilliseconds(command.duration ?? DEFAULT_CLIP_SECONDS);
         const l = newLayer(p, command.kind, command.assetId, at, duration);
         l.trackId = placeObjectTrack(pg, at, duration, command.trackId).id;
         pg.layers.push(l);
@@ -835,21 +1220,25 @@ export class CommandService {
         const pg = getPage(command.pageId);
         const l = pg.layers.find((x) => x.id === command.layerId);
         if (!l) throw Error('图层不存在');
+        const patch = { ...command.patch };
+        if (patch.appearAt !== undefined) patch.appearAt = roundMilliseconds(patch.appearAt);
+        if (patch.duration !== undefined && patch.duration !== null)
+          patch.duration = roundMilliseconds(patch.duration);
         const currentTrack = pg.objectTracks.find((track) => track.id === l.trackId);
         const targetTrack =
-          command.patch.trackId !== undefined
-            ? pg.objectTracks.find((track) => track.id === command.patch.trackId)
+          patch.trackId !== undefined
+            ? pg.objectTracks.find((track) => track.id === patch.trackId)
             : undefined;
-        if (command.patch.trackId !== undefined && !targetTrack) throw Error('INVALID_TRACK');
+        if (patch.trackId !== undefined && !targetTrack) throw Error('INVALID_TRACK');
         const movesClip =
-          command.patch.trackId !== undefined ||
-          command.patch.appearAt !== undefined ||
-          command.patch.duration !== undefined;
+          patch.trackId !== undefined ||
+          patch.appearAt !== undefined ||
+          patch.duration !== undefined;
         if (movesClip && currentTrack?.locked) throw Error('LOCKED_TRACK');
         if (targetTrack && targetTrack.id !== l.trackId && targetTrack.locked)
           throw Error('LOCKED_TRACK');
         if (movesClip) {
-          const moved = { ...l, ...command.patch };
+          const moved = { ...l, ...patch };
           const range = {
             start: moved.appearAt,
             end: moved.appearAt + (moved.duration ?? Infinity),
@@ -866,8 +1255,8 @@ export class CommandService {
           )
             throw Error('CLIP_OVERLAP');
         }
-        Object.assign(l, command.patch);
-        if (command.patch.trackId !== undefined) sortLayersByTrack(pg);
+        Object.assign(l, patch);
+        if (patch.trackId !== undefined) sortLayersByTrack(pg);
         break;
       }
       case 'layer.delete': {
@@ -944,10 +1333,11 @@ export class CommandService {
         const pg = getPage(command.pageId);
         const asset = p.assets.find((item) => item.id === command.assetId);
         if (asset?.kind !== 'audio') throw Error('INVALID_AUDIO');
-        const at = command.at ?? 0;
-        const duration =
+        const at = roundMilliseconds(command.at ?? 0);
+        const duration = roundMilliseconds(
           command.duration ??
-          (asset.duration && asset.duration > 0 ? asset.duration : DEFAULT_CLIP_SECONDS);
+            (asset.duration && asset.duration > 0 ? asset.duration : DEFAULT_CLIP_SECONDS),
+        );
         if (command.trackId) {
           const preferred = pg.audioTracks.find((item) => item.id === command.trackId);
           if (!preferred) throw Error('INVALID_AUDIO_TRACK');
@@ -970,22 +1360,25 @@ export class CommandService {
         const pg = getPage(command.pageId);
         const clip = pg.audioClips.find((item) => item.id === command.clipId);
         if (!clip) throw Error('音频片段不存在');
-        if (command.patch.trackId !== undefined) {
-          if (!pg.audioTracks.some((track) => track.id === command.patch.trackId))
+        const patch = { ...command.patch };
+        if (patch.startAt !== undefined) patch.startAt = roundMilliseconds(patch.startAt);
+        if (patch.duration !== undefined) patch.duration = roundMilliseconds(patch.duration);
+        if (patch.offset !== undefined) patch.offset = roundMilliseconds(patch.offset);
+        if (patch.trackId !== undefined) {
+          if (!pg.audioTracks.some((track) => track.id === patch.trackId))
             throw Error('INVALID_AUDIO_TRACK');
         }
         const changesTiming = ['trackId', 'startAt', 'offset', 'duration'].some(
-          (key) => key in command.patch,
+          (key) => key in patch,
         );
         if (
           changesTiming &&
           pg.audioTracks.some(
-            (track) =>
-              track.locked && (track.id === clip.trackId || track.id === command.patch.trackId),
+            (track) => track.locked && (track.id === clip.trackId || track.id === patch.trackId),
           )
         )
           throw Error('LOCKED_TRACK');
-        const moved = { ...clip, ...command.patch };
+        const moved = { ...clip, ...patch };
         if (
           pg.audioClips.some(
             (other) =>
@@ -998,9 +1391,8 @@ export class CommandService {
           )
         )
           throw Error('CLIP_OVERLAP');
-        if (command.patch.duration !== undefined || command.patch.loop !== undefined)
-          delete clip.untilPageExit;
-        Object.assign(clip, command.patch);
+        if (patch.duration !== undefined || patch.loop !== undefined) delete clip.untilPageExit;
+        Object.assign(clip, patch);
         break;
       }
       case 'audio.delete': {
@@ -1010,6 +1402,142 @@ export class CommandService {
         if (pg.audioTracks.find((track) => track.id === target.trackId)?.locked)
           throw Error('LOCKED_TRACK');
         pg.audioClips = pg.audioClips.filter((clip) => clip.id !== command.clipId);
+        break;
+      }
+      case 'marker.add': {
+        const pg = getPage(command.pageId);
+        const marker: PageMarker = {
+          id: uid(),
+          at: roundMilliseconds(command.at),
+          label: command.label ?? '标记',
+          color: command.color ?? '#ffd166',
+          note: command.note ?? '',
+        };
+        pg.markers.push(marker);
+        resultId = marker.id;
+        break;
+      }
+      case 'marker.patch': {
+        const pg = getPage(command.pageId);
+        const marker = pg.markers.find((item) => item.id === command.markerId);
+        if (!marker) throw Error('MARKER_NOT_FOUND');
+        if (command.patch.at !== undefined) marker.at = roundMilliseconds(command.patch.at);
+        if (command.patch.label !== undefined) marker.label = command.patch.label;
+        if (command.patch.color !== undefined) marker.color = command.patch.color;
+        if (command.patch.note !== undefined) marker.note = command.patch.note;
+        break;
+      }
+      case 'marker.delete': {
+        const pg = getPage(command.pageId);
+        if (!pg.markers.some((item) => item.id === command.markerId))
+          throw Error('MARKER_NOT_FOUND');
+        pg.markers = pg.markers.filter((item) => item.id !== command.markerId);
+        break;
+      }
+      case 'clips.delete': {
+        const pg = getPage(command.pageId);
+        const refs = uniqueClipRefs(command.clips);
+        for (const ref of refs) if (!findClip(pg, ref)) throw Error('CLIP_NOT_FOUND');
+        requireUnlockedClips(pg, refs);
+        const layerIds = new Set(refs.filter((ref) => ref.kind === 'layer').map((ref) => ref.id));
+        const audioIds = new Set(refs.filter((ref) => ref.kind === 'audio').map((ref) => ref.id));
+        pg.layers = pg.layers.filter((layer) => !layerIds.has(layer.id));
+        pg.audioClips = pg.audioClips.filter((clip) => !audioIds.has(clip.id));
+        break;
+      }
+      case 'clips.setEnabled': {
+        const pg = getPage(command.pageId);
+        const refs = uniqueClipRefs(command.clips);
+        for (const ref of refs) {
+          const clip = findClip(pg, ref);
+          if (!clip) throw Error('CLIP_NOT_FOUND');
+          clip.enabled = command.enabled;
+        }
+        break;
+      }
+      case 'clips.group': {
+        const pg = getPage(command.pageId);
+        const refs = uniqueClipRefs(command.clips);
+        for (const ref of refs) {
+          if (!findClip(pg, ref)) throw Error('CLIP_NOT_FOUND');
+          if (clipGroupId(pg, ref)) throw Error('ALREADY_GROUPED');
+        }
+        const groupId = uid();
+        for (const ref of refs) findClip(pg, ref)!.groupId = groupId;
+        resultId = groupId;
+        break;
+      }
+      case 'clips.ungroup': {
+        const pg = getPage(command.pageId);
+        const refs = uniqueClipRefs(command.clips);
+        const groupIds = new Set<string>();
+        for (const ref of refs) {
+          if (!findClip(pg, ref)) throw Error('CLIP_NOT_FOUND');
+          const groupId = clipGroupId(pg, ref);
+          if (groupId) groupIds.add(groupId);
+        }
+        if (!groupIds.size) throw Error('NOT_GROUPED');
+        for (const clip of [...pg.layers, ...pg.audioClips])
+          if (clip.groupId && groupIds.has(clip.groupId)) clip.groupId = null;
+        break;
+      }
+      case 'clips.move': {
+        applyClipMoves(getPage(command.pageId), command.moves);
+        break;
+      }
+      case 'clips.paste': {
+        const pg = getPage(command.pageId);
+        if (command.clipboard.projectId !== p.id) throw Error('PROJECT_MISMATCH');
+        const plan = planClipboardPaste(pg, command.clipboard, command.at);
+        if (!plan.ok) throw Error(pasteRefusalMessage(plan));
+        for (const move of plan.moves) {
+          if (move.kind === 'layer') {
+            const layer = pg.layers.find((item) => item.id === move.id);
+            if (layer) layer.appearAt = roundMilliseconds(move.start);
+          } else {
+            const clip = pg.audioClips.find((item) => item.id === move.id);
+            if (clip) clip.startAt = roundMilliseconds(move.start);
+          }
+        }
+        const created: Array<{ kind: 'layer'; layer: Layer } | { kind: 'audio'; clip: AudioClip }> =
+          [];
+        for (const slot of plan.clips) {
+          if (slot.kind === 'layer') {
+            const layer: Layer = {
+              ...structuredClone(slot.layer),
+              id: uid(),
+              trackId: slot.trackId,
+              appearAt: roundMilliseconds(slot.startAt),
+              groupId: null,
+            };
+            pg.layers.push(layer);
+            created.push({ kind: 'layer', layer });
+          } else {
+            const clip: AudioClip = {
+              ...structuredClone(slot.audio),
+              id: uid(),
+              trackId: slot.trackId,
+              startAt: roundMilliseconds(slot.startAt),
+              groupId: null,
+            };
+            delete clip.legacyCue;
+            delete clip.untilPageExit;
+            pg.audioClips.push(clip);
+            created.push({ kind: 'audio', clip });
+          }
+        }
+        for (const group of plan.groups) {
+          const groupId = uid();
+          for (const index of group.indexes) {
+            const item = created[index];
+            if (!item) continue;
+            if (item.kind === 'layer') item.layer.groupId = groupId;
+            else item.clip.groupId = groupId;
+          }
+        }
+        sortLayersByTrack(pg);
+        const first = created[0];
+        resultId = first ? (first.kind === 'layer' ? first.layer.id : first.clip.id) : undefined;
         break;
       }
       case 'pages.move': {

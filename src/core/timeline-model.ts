@@ -7,8 +7,22 @@ export const DEFAULT_AUDIO_TRACKS = 3;
 /** New image and text clips last this long; legacy clips without duration stay open-ended. */
 export const DEFAULT_CLIP_SECONDS = 5;
 export const MIN_CLIP_SECONDS = 0.1;
+/** Largest page-local timestamp (seconds) accepted by the timeline model. */
+export const PAGE_TIME_LIMIT = 3600;
+/** Smallest authoring step: edited timeline values are stored in whole milliseconds. */
+export const MILLISECOND = 0.001;
 /** Time comparisons need a tolerance because drag maths is floating point. */
 export const TIME_EPSILON = 0.0005;
+
+/** Rounds a page-local second to the 1 ms authoring grid. */
+export function roundMilliseconds(value: number): number {
+  return Math.round((Number.isFinite(value) ? value : 0) * 1000) / 1000;
+}
+
+/** True when two page-local seconds address the same millisecond. */
+export function sameMillisecond(left: number, right: number): boolean {
+  return Math.round(left * 1000) === Math.round(right * 1000);
+}
 
 export type TimeRange = { start: number; end: number };
 
@@ -38,6 +52,8 @@ export function newAudioClip(input: {
     offset: input.offset ?? 0,
     volume: input.volume ?? 0.8,
     loop: input.loop ?? false,
+    enabled: true,
+    groupId: null,
   };
 }
 
@@ -86,6 +102,14 @@ export function layerTrackVisible(page: Page, layer: Layer): boolean {
 
 export function audioTrackMuted(page: Page, trackId: string): boolean {
   return page.audioTracks.find((track) => track.id === trackId)?.muted ?? false;
+}
+
+/** A disabled clip or muted track keeps its slot but never sounds. */
+export function audioClipPlayable(
+  page: Page,
+  clip: Pick<AudioClip, 'trackId' | 'enabled'>,
+): boolean {
+  return clip.enabled && !audioTrackMuted(page, clip.trackId);
 }
 
 export function objectTrackIndex(page: Page, trackId: string): number {
@@ -225,6 +249,82 @@ export function placeObjectTrack(
 
 export function audioClipRange(clip: AudioClip, extent = 0): TimeRange {
   return { start: clip.startAt, end: clip.startAt + Math.max(clip.duration, extent) };
+}
+
+/** Stable reference to either timeline clip family. */
+export type ClipRef = { kind: 'layer'; id: string } | { kind: 'audio'; id: string };
+
+export function clipRefKey(ref: ClipRef): string {
+  return ref.kind + ':' + ref.id;
+}
+
+export function findClip(page: Page, ref: ClipRef): Layer | AudioClip | null {
+  if (ref.kind === 'layer') return page.layers.find((layer) => layer.id === ref.id) ?? null;
+  return page.audioClips.find((clip) => clip.id === ref.id) ?? null;
+}
+
+/** Time span a clip occupies; open-ended legacy layers end at the page extent. */
+export function clipRange(page: Page, ref: ClipRef, extent = pageExtent(page)): TimeRange | null {
+  if (ref.kind === 'layer') {
+    const layer = page.layers.find((item) => item.id === ref.id);
+    return layer ? layerClipRange(page, layer, extent) : null;
+  }
+  const clip = page.audioClips.find((item) => item.id === ref.id);
+  return clip ? audioClipRange(clip) : null;
+}
+
+export function clipStart(page: Page, ref: ClipRef): number | null {
+  return clipRange(page, ref)?.start ?? null;
+}
+
+export function clipTrack(page: Page, ref: ClipRef): ObjectTrack | AudioTrack | undefined {
+  if (ref.kind === 'layer') {
+    const layer = page.layers.find((item) => item.id === ref.id);
+    return layer ? page.objectTracks.find((track) => track.id === layer.trackId) : undefined;
+  }
+  const clip = page.audioClips.find((item) => item.id === ref.id);
+  return clip ? page.audioTracks.find((track) => track.id === clip.trackId) : undefined;
+}
+
+export function clipLocked(page: Page, ref: ClipRef): boolean {
+  return clipTrack(page, ref)?.locked ?? false;
+}
+
+export function clipGroupId(page: Page, ref: ClipRef): string | null {
+  return findClip(page, ref)?.groupId ?? null;
+}
+
+/** Every clip grouped under one id, ordered object clips first then audio clips. */
+export function groupMembers(page: Page, groupId: string): ClipRef[] {
+  const members: ClipRef[] = [];
+  if (!groupId) return members;
+  for (const layer of page.layers)
+    if (layer.groupId === groupId) members.push({ kind: 'layer', id: layer.id });
+  for (const clip of page.audioClips)
+    if (clip.groupId === groupId) members.push({ kind: 'audio', id: clip.id });
+  return members;
+}
+
+/** Span of a selection, gaps included; the paste footprint uses this. */
+export function clipSelectionSpan(
+  page: Page,
+  refs: readonly ClipRef[],
+  extent = pageExtent(page),
+): { start: number; end: number; span: number } | null {
+  const seen = new Set<string>();
+  let start = Number.POSITIVE_INFINITY;
+  let end = Number.NEGATIVE_INFINITY;
+  for (const ref of refs) {
+    const key = clipRefKey(ref);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const range = clipRange(page, ref, extent);
+    if (!range) continue;
+    start = Math.min(start, range.start);
+    end = Math.max(end, range.end);
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  return { start, end, span: Math.max(0, end - start) };
 }
 
 function hasAudioRoom(

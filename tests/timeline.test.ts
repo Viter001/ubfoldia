@@ -13,17 +13,23 @@ import {
   SoundSchedule,
   layerPlaybackState,
   layerVisibleAt,
+  motionLocalTimeAt,
+  motionPageTime,
   pagePlaybackDuration,
   sampleMotion,
+  setMotionRotationAt,
+  setMotionScaleAt,
   setMotionTranslationAt,
   trackStartSeconds,
 } from '../src/core/timeline.ts';
 import {
+  audioClipPlayable,
   audioTrackGap,
   canDeleteTimelineTrack,
   DEFAULT_CLIP_SECONDS,
   deleteTimelineTrack,
   layersOnTrack,
+  pageExtent,
   trackGap,
 } from '../src/core/timeline-model.ts';
 
@@ -127,6 +133,11 @@ test('old projects receive timeline, crop and pivot defaults and survive a JSON 
   assert.equal(page.audioClips[0].loop, true);
   assert.equal(page.audioClips[0].volume, 0.6);
   assert.equal(page.layers[0].trackId, page.objectTracks[0].id);
+  assert.equal(layer.enabled, true);
+  assert.equal(layer.groupId, null);
+  assert.deepEqual(page.markers, []);
+  assert.equal(page.audioClips[0].enabled, true);
+  assert.equal(page.audioClips[0].groupId, null);
   assert.deepEqual(validateProject(JSON.parse(JSON.stringify(project))), project);
 });
 
@@ -592,7 +603,13 @@ test('insert keeps the playhead second, finds another track, then grows the top 
 test('a new image or text clip defaults to five seconds; legacy clips stay open-ended', () => {
   const { service, pageId } = pageService();
   const textId = service.execute({ type: 'layer.add', pageId, kind: 'text', at: 1 }).id!;
-  const imageId = service.execute({ type: 'layer.add', pageId, kind: 'image', assetId: imageAsset.id, at: 7 }).id!;
+  const imageId = service.execute({
+    type: 'layer.add',
+    pageId,
+    kind: 'image',
+    assetId: imageAsset.id,
+    at: 7,
+  }).id!;
   const page = service.project.pages[0];
   assert.equal(page.layers.find((layer) => layer.id === textId)!.duration, 5);
   assert.equal(page.layers.find((layer) => layer.id === imageId)!.duration, 5);
@@ -607,8 +624,22 @@ test('track gaps clamp same-track moves and trims at neighbours', () => {
   const { service, pageId } = pageService();
   const page0 = service.project.pages[0];
   const trackId = page0.objectTracks[0].id;
-  const a = service.execute({ type: 'layer.add', pageId, kind: 'text', at: 0, duration: 3, trackId }).id!;
-  const b = service.execute({ type: 'layer.add', pageId, kind: 'text', at: 4, duration: 2, trackId }).id!;
+  const a = service.execute({
+    type: 'layer.add',
+    pageId,
+    kind: 'text',
+    at: 0,
+    duration: 3,
+    trackId,
+  }).id!;
+  const b = service.execute({
+    type: 'layer.add',
+    pageId,
+    kind: 'text',
+    at: 4,
+    duration: 2,
+    trackId,
+  }).id!;
   const page = service.project.pages[0];
   const gap = trackGap(page, trackId, b, 4, 6, 8)!;
   assert.equal(gap.start, 3);
@@ -624,15 +655,32 @@ test('track gaps clamp same-track moves and trims at neighbours', () => {
 test('cross-track drops and layer-list moves relocate the selected clip', () => {
   const { service, pageId } = pageService();
   const tracks = service.project.pages[0].objectTracks;
-  const front = service.execute({ type: 'layer.add', pageId, kind: 'text', at: 0, trackId: tracks[0].id }).id!;
-  const back = service.execute({ type: 'layer.add', pageId, kind: 'text', at: 0, trackId: tracks[1].id }).id!;
+  const front = service.execute({
+    type: 'layer.add',
+    pageId,
+    kind: 'text',
+    at: 0,
+    trackId: tracks[0].id,
+  }).id!;
+  const back = service.execute({
+    type: 'layer.add',
+    pageId,
+    kind: 'text',
+    at: 0,
+    trackId: tracks[1].id,
+  }).id!;
   const page = service.project.pages[0];
   assert.deepEqual(
     page.layers.map((layer) => layer.id),
     [back, front],
     'the lower track renders first',
   );
-  service.execute({ type: 'layer.patch', pageId, layerId: front, patch: { trackId: tracks[2].id } });
+  service.execute({
+    type: 'layer.patch',
+    pageId,
+    layerId: front,
+    patch: { trackId: tracks[2].id },
+  });
   const dropped = service.project.pages[0];
   assert.equal(dropped.layers.find((layer) => layer.id === front)!.trackId, tracks[2].id);
   assert.deepEqual(
@@ -642,8 +690,11 @@ test('cross-track drops and layer-list moves relocate the selected clip', () => 
   );
   service.execute({ type: 'layer.move', pageId, layerId: back, delta: 1 });
   const moved = service.project.pages[0];
-  assert.equal(moved.layers.find(layer=>layer.id===back)!.trackId,tracks[0].id);
-  assert.deepEqual(moved.objectTracks.map(t=>t.id),tracks.map(t=>t.id));
+  assert.equal(moved.layers.find((layer) => layer.id === back)!.trackId, tracks[0].id);
+  assert.deepEqual(
+    moved.objectTracks.map((t) => t.id),
+    tracks.map((t) => t.id),
+  );
 });
 
 test('locked tracks refuse insert, trim, cross-track move and delete', () => {
@@ -680,10 +731,7 @@ test('locked tracks refuse insert, trim, cross-track move and delete', () => {
       }),
     /LOCKED_TRACK/,
   );
-  assert.throws(
-    () => service.execute({ type: 'layer.delete', pageId, layerId }),
-    /LOCKED_TRACK/,
-  );
+  assert.throws(() => service.execute({ type: 'layer.delete', pageId, layerId }), /LOCKED_TRACK/);
   service.execute({
     type: 'track.patch',
     pageId,
@@ -1003,4 +1051,202 @@ test('the track.delete command removes clips and undoes as one step', () => {
   );
   const reopened = validateProject(JSON.parse(JSON.stringify(service.project)));
   assert.equal(reopened.pages[0].objectTracks.length, 1);
+});
+test('millisecond keyframes follow the clip and stay exact after reopen', () => {
+  const { service, pageId } = pageService();
+  const layerId = service.execute({
+    type: 'layer.add',
+    pageId,
+    kind: 'text',
+    at: 2,
+    duration: 5,
+  }).id!;
+  const base: NonNullable<Layer['motion']> = {
+    delay: 0,
+    duration: 5,
+    rotation: [],
+    translate: [{ at: 0, x: 0, y: 0 }],
+    scale: [],
+  };
+  const translated = setMotionTranslationAt(base, 0.375, 12, 34);
+  const rotated = setMotionRotationAt(translated, 0.375, 45);
+  const scaled = setMotionScaleAt(rotated, 0.375, 1.25);
+  service.execute({ type: 'layer.patch', pageId, layerId, patch: { motion: scaled } });
+  let layer = service.project.pages[0].layers.find((item) => item.id === layerId)!;
+  assert.equal(motionLocalTimeAt(layer, 2.375), 0.375);
+  assert.equal(motionLocalTimeAt(layer, 1.999), null);
+  assert.equal(motionLocalTimeAt(layer, 8), null);
+  assert.equal(motionPageTime(layer, 0.375), 2.375);
+  assert.deepEqual(layer.motion!.translate, [
+    { at: 0, x: 0, y: 0 },
+    { at: 0.375, x: 12, y: 34 },
+  ]);
+  assert.deepEqual(layer.motion!.rotation, [{ at: 0.375, angle: 45 }]);
+  assert.deepEqual(layer.motion!.scale, [{ at: 0.375, value: 1.25 }]);
+  // The same millisecond replaces; a neighbouring millisecond stays a new key.
+  const same = setMotionTranslationAt(layer.motion!, 0.3754, 20, 30);
+  assert.equal(same.translate.length, 2);
+  assert.deepEqual(same.translate[1], { at: 0.375, x: 20, y: 30 });
+  const apart = setMotionTranslationAt(layer.motion!, 0.376, 1, 2);
+  assert.equal(apart.translate.length, 3);
+  // Moving the clip carries the keyframes along; nothing inside motion changes.
+  service.execute({ type: 'layer.patch', pageId, layerId, patch: { appearAt: 5 } });
+  layer = service.project.pages[0].layers.find((item) => item.id === layerId)!;
+  assert.equal(layer.motion!.translate[1].at, 0.375);
+  assert.equal(motionPageTime(layer, 0.375), 5.375);
+  const reopened = validateProject(JSON.parse(JSON.stringify(service.project)));
+  assert.deepEqual(
+    reopened.pages[0].layers.find((item) => item.id === layerId)!.motion,
+    layer.motion,
+  );
+});
+
+test('page markers keep their page time through clip moves and reopen', () => {
+  const { service, pageId } = pageService();
+  const layerId = service.execute({
+    type: 'layer.add',
+    pageId,
+    kind: 'text',
+    at: 2,
+    duration: 3,
+  }).id!;
+  const markerId = service.execute({ type: 'marker.add', pageId, at: 2.3754 }).id!;
+  let page = service.project.pages[0];
+  assert.deepEqual(page.markers, [
+    { id: markerId, at: 2.375, label: '标记', color: '#ffd166', note: '' },
+  ]);
+  service.execute({
+    type: 'marker.patch',
+    pageId,
+    markerId,
+    patch: { label: '高潮', color: '#55d6be', note: '主角转身' },
+  });
+  service.execute({ type: 'layer.patch', pageId, layerId, patch: { appearAt: 5 } });
+  page = service.project.pages[0];
+  assert.deepEqual(
+    page.markers.map((marker) => [marker.at, marker.label, marker.color, marker.note]),
+    [[2.375, '高潮', '#55d6be', '主角转身']],
+  );
+  // Markers are annotations: they do not stretch the page clock.
+  assert.equal(pagePlaybackDuration(service.project, page), 8);
+  assert.equal(pageExtent(page), 8);
+  const reopened = validateProject(JSON.parse(JSON.stringify(service.project)));
+  assert.deepEqual(reopened.pages[0].markers, service.project.pages[0].markers);
+  service.execute({ type: 'marker.delete', pageId, markerId });
+  assert.equal(service.project.pages[0].markers.length, 0);
+  service.undo();
+  assert.equal(service.project.pages[0].markers.length, 1);
+  assert.throws(
+    () =>
+      service.execute({
+        type: 'marker.patch',
+        pageId,
+        markerId: 'missing-marker',
+        patch: { label: 'x' },
+      }),
+    /MARKER_NOT_FOUND/,
+  );
+  assert.throws(
+    () =>
+      service.execute({
+        type: 'marker.add',
+        pageId,
+        at: 1,
+        color: 'red',
+      } as unknown as Command),
+    /INVALID_COMMAND/,
+  );
+});
+
+test('disabled clips keep their slot but drop out of playback as one undo', () => {
+  const { service, pageId } = pageService();
+  const layerId = service.execute({
+    type: 'layer.add',
+    pageId,
+    kind: 'text',
+    at: 0,
+    duration: 2,
+  }).id!;
+  const audioId = service.execute({
+    type: 'audio.add',
+    pageId,
+    assetId: audioAsset.id,
+    at: 1,
+    duration: 4,
+  }).id!;
+  assert.equal(pagePlaybackDuration(service.project, service.project.pages[0]), 5);
+  service.execute({
+    type: 'clips.setEnabled',
+    pageId,
+    clips: [
+      { kind: 'layer', id: layerId },
+      { kind: 'audio', id: audioId },
+    ],
+    enabled: false,
+  });
+  let page = service.project.pages[0];
+  const layer = page.layers.find((item) => item.id === layerId)!;
+  assert.equal(layer.enabled, false);
+  assert.equal(layerVisibleAt(layer, 1), false);
+  // The disabled clip still occupies its slot, so the timeline does not shrink.
+  assert.equal(pageExtent(page), 5);
+  assert.equal(pagePlaybackDuration(service.project, page), 0);
+  const reopened = validateProject(JSON.parse(JSON.stringify(service.project)));
+  assert.equal(reopened.pages[0].layers[0].enabled, false);
+  assert.equal(reopened.pages[0].audioClips[0].enabled, false);
+  service.undo();
+  page = service.project.pages[0];
+  assert.equal(page.layers[0].enabled, true);
+  assert.equal(page.audioClips[0].enabled, true);
+  assert.equal(pagePlaybackDuration(service.project, page), 5);
+});
+
+test('audio playback combines the clip switch with track mute', () => {
+  const { service, pageId } = pageService();
+  const clipId = service.execute({
+    type: 'audio.add',
+    pageId,
+    assetId: audioAsset.id,
+    at: 1,
+    duration: 2,
+  }).id!;
+  let page = service.project.pages[0];
+  assert.equal(audioClipPlayable(page, page.audioClips[0]), true);
+  service.execute({
+    type: 'clips.setEnabled',
+    pageId,
+    clips: [{ kind: 'audio', id: clipId }],
+    enabled: false,
+  });
+  page = service.project.pages[0];
+  assert.equal(audioClipPlayable(page, page.audioClips[0]), false);
+  service.execute({
+    type: 'clips.setEnabled',
+    pageId,
+    clips: [{ kind: 'audio', id: clipId }],
+    enabled: true,
+  });
+  const trackId = service.project.pages[0].audioClips[0].trackId;
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'audio',
+    trackId,
+    patch: { muted: true },
+  });
+  assert.equal(
+    audioClipPlayable(service.project.pages[0], service.project.pages[0].audioClips[0]),
+    false,
+  );
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'audio',
+    trackId,
+    patch: { muted: false },
+  });
+  assert.equal(
+    audioClipPlayable(service.project.pages[0], service.project.pages[0].audioClips[0]),
+    true,
+  );
 });
