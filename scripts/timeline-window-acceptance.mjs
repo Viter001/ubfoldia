@@ -39,6 +39,30 @@ try {
   }
   const height = (await top.boundingBox()).height;
   let child = await detach();
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()
+      .find((win) => win.getParentWindow() || win.webContents.getURL() === 'about:blank')
+      ?.setSize(980, 760),
+  );
+  const group = child.getByTestId('timeline-object-group');
+  const bounds = await group.boundingBox();
+  const lastRow = await group.getByTestId('timeline-object-track').last().boundingBox();
+  assert.ok(
+    bounds.y + bounds.height > lastRow.y + lastRow.height + 2,
+    'unoccupied group area is visible',
+  );
+  await child.mouse.click(bounds.x + 30, bounds.y + bounds.height - 3, { button: 'right' });
+  await child.getByRole('menuitem', { name: '添加对象轨' }).click();
+  await child.getByTestId('timeline-object-track-head').nth(3).waitFor();
+  const head = child.getByTestId('timeline-object-track-head').first();
+  await head.click({ button: 'right' });
+  await child.getByRole('menuitem', { name: '锁定轨道' }).click();
+  await head.click({ button: 'right' });
+  assert.equal(await child.getByRole('menuitem', { name: '删除轨道' }).isDisabled(), true);
+  await child.getByRole('menuitem', { name: '解锁轨道' }).click();
+  await head.click({ button: 'right' });
+  await child.getByRole('menuitem', { name: '删除轨道' }).click();
+  await child.getByTestId('timeline-object-track-head').nth(3).waitFor({ state: 'detached' });
   assert.equal(await bottom.count(), 0);
   assert.ok((await top.boundingBox()).height > height + 30);
   const compact = page.getByRole('slider', { name: '紧凑播放头' });
@@ -61,5 +85,5 @@ try {
   assert.deepEqual(errors, []);
   console.log('PASS timeline detach, compact scrub, row reflow and native close/redock', dir);
 } finally {
-  await app.close();
+  await app.evaluate(({ app: isolated }) => isolated.exit(0)).catch(() => {});
 }

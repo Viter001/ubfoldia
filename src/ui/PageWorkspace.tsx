@@ -106,6 +106,8 @@ export function PageWorkspace({
       />
     ) : (
       <PageInspector
+        time={time}
+        onTime={onTime}
         tab={id}
         project={project}
         page={page}

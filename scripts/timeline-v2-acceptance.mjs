@@ -48,6 +48,14 @@ try {
   assert.match(await timeline.innerText(), /对象 3[\s\S]*对象 1/);
   assert.match(await timeline.innerText(), /音频 1[\s\S]*音频 3/);
 
+  assert.equal(await timeline.locator('.timeline-controls, .timeline-insert').count(), 0);
+  const firstHead = page.getByTestId('timeline-object-track-head').first();
+  await firstHead.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '添加对象轨' }).click();
+  await page.getByTestId('timeline-object-track-head').nth(3).waitFor();
+  await firstHead.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '删除轨道' }).click();
+  await page.getByTestId('timeline-object-track-head').nth(3).waitFor({ state: 'detached' });
   // 2. Add tracks: object at the top, audio at the bottom.
   await page.getByTestId('timeline-add-object-track').click();
   await page.getByTestId('timeline-object-track-head').nth(3).waitFor();
@@ -192,8 +200,8 @@ try {
   assert.ok(audioClip, 'audio clip saved on a track');
   await page
     .locator('[data-testid="timeline-audio-clip"][data-clip-id="' + audioClip.id + '"]')
-    .click();
-  await page.getByRole('checkbox', { name: '逐片循环' }).click();
+    .click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '循环播放片段' }).click();
   assert.equal(
     (await currentPage()).audioClips.find((clip) => clip.id === audioClip.id).loop,
     true,
@@ -218,7 +226,16 @@ try {
       const b = el.getBoundingClientRect();
       return el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
     }),
-    'range end handle is reachable',
+    JSON.stringify(
+      await rangeEnd.evaluate((el) => {
+        const b = el.getBoundingClientRect();
+        return [
+          b.toJSON(),
+          document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.outerHTML.slice(0, 250),
+          innerWidth,
+        ];
+      }),
+    ),
   );
   await page.mouse.move(rangeBox.x + rangeBox.width / 2, rangeBox.y + rangeBox.height / 2);
   await page.mouse.down();

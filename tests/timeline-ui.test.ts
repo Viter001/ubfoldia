@@ -102,13 +102,13 @@ test('the formal timeline renders three plus three tracks, clips, bars and contr
   assert.match(html, /aria-label="隐藏对象轨 3"/);
   assert.match(html, /aria-label="锁定对象轨 3"/);
   assert.match(html, /aria-label="静音音频轨 1"/);
-  assert.match(html, /aria-label="在音频轨 1 插入音频"/);
+  assert.doesNotMatch(html, /在音频轨 1 插入音频|选择音频素材|选择音轨|🔒|🔓/);
   assert.match(html, new RegExp('data-layer-id="' + textId + '"'));
   assert.match(html, new RegExp('data-layer-id="' + imageId + '"'));
   assert.match(html, new RegExp('data-clip-id="' + clipId + '"'));
   assert.match(html, /＋ 对象轨/);
   assert.match(html, /＋ 音频轨/);
-  assert.match(html, /片段时长（秒）/);
+  assert.doesNotMatch(html, /时间线属性/);
   assert.match(html, /4s|5s/);
 });
 
@@ -129,8 +129,8 @@ test('the timeline stays readable with no selection and shows the add-track affo
       missing: [],
     }),
   );
-  assert.match(html, /选择对象或音频片段/);
-  assert.match(html, /拖动片段中部移动/);
+  assert.doesNotMatch(html, /选择对象或音频片段/);
+  assert.doesNotMatch(html, /timeline-shortcuts/);
   assert.match(html, /data-testid="timeline-add-object-track"/);
   assert.match(html, /data-testid="timeline-add-audio-track"/);
 });

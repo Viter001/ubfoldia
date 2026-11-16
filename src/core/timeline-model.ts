@@ -110,6 +110,62 @@ export function layersOnTrack(page: Page, trackId: string): Layer[] {
   return page.layers.filter((layer) => layer.trackId === trackId);
 }
 
+/** Track families shared by the timeline UI and the track.delete command. */
+export type TimelineTrackGroup = 'object' | 'audio';
+
+/** Refusal codes are also the error codes the command layer rethrows. */
+export type TrackDeleteRefusal = 'INVALID_TRACK' | 'LOCKED_TRACK' | 'LAST_TRACK';
+
+export type DeleteTimelineTrackResult =
+  | { ok: true; removedClipIds: string[] }
+  | {
+      ok: false;
+      /** Why nothing changed; the command layer rethrows it as the error code. */
+      reason: TrackDeleteRefusal;
+      removedClipIds: string[];
+    };
+
+/** A track is deletable when it exists, is unlocked and is not the last of its family. */
+export function canDeleteTimelineTrack(
+  page: Page,
+  group: TimelineTrackGroup,
+  trackId: string,
+): boolean {
+  const tracks = group === 'object' ? page.objectTracks : page.audioTracks;
+  const index = tracks.findIndex((track) => track.id === trackId);
+  if (index < 0) return false;
+  return !tracks[index].locked && tracks.length > 1;
+}
+
+/**
+ * Removes one object or audio track together with every clip it owns. Clips are
+ * dropped in the same step as the track so validation cannot hand them to a
+ * fresh track, which would make the deleted track reappear on reopen. Locked
+ * tracks and the last track of a family are refused; the UI disables that entry.
+ */
+export function deleteTimelineTrack(
+  page: Page,
+  group: TimelineTrackGroup,
+  trackId: string,
+): DeleteTimelineTrackResult {
+  const tracks = group === 'object' ? page.objectTracks : page.audioTracks;
+  const track = tracks.find((candidate) => candidate.id === trackId);
+  if (!track) return { ok: false, reason: 'INVALID_TRACK', removedClipIds: [] };
+  if (track.locked) return { ok: false, reason: 'LOCKED_TRACK', removedClipIds: [] };
+  if (tracks.length <= 1) return { ok: false, reason: 'LAST_TRACK', removedClipIds: [] };
+  const removedClipIds: string[] = [];
+  if (group === 'object') {
+    for (const layer of page.layers) if (layer.trackId === trackId) removedClipIds.push(layer.id);
+    page.layers = page.layers.filter((layer) => layer.trackId !== trackId);
+    page.objectTracks = page.objectTracks.filter((candidate) => candidate.id !== trackId);
+  } else {
+    for (const clip of page.audioClips) if (clip.trackId === trackId) removedClipIds.push(clip.id);
+    page.audioClips = page.audioClips.filter((clip) => clip.trackId !== trackId);
+    page.audioTracks = page.audioTracks.filter((candidate) => candidate.id !== trackId);
+  }
+  return { ok: true, removedClipIds };
+}
+
 function occupancyRange(layer: Layer): TimeRange {
   return {
     start: layer.appearAt,

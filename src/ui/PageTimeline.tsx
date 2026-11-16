@@ -1,4 +1,5 @@
 import { TimelineWindowControls } from './TimelineWindowControls';
+import { createPortal } from 'react-dom';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DragEvent as ReactDragEvent,
@@ -7,15 +8,16 @@ import type {
 } from 'react';
 import type { AudioClip, Command, Layer, Motion, Page, Project } from '../core/project';
 import { PAGE_TIME_LIMIT } from '../core/project';
-import { DEFAULT_PIVOT, sampleMotion } from '../core/timeline';
 import {
   audioTrackGap,
+  canDeleteTimelineTrack,
   layerClipEnd,
   layersOnTrack,
   MIN_CLIP_SECONDS,
   pageExtent,
   trackGap,
 } from '../core/timeline-model';
+import { DEFAULT_PIVOT, sampleMotion } from '../core/timeline';
 import { Field } from './RibbonControls';
 import { playTimelineSound } from './timeline-sound';
 
@@ -287,14 +289,12 @@ export function EffectStack({
         </label>
         <small>{fade ? formatSeconds(layer.effect.duration) : '未启用'}</small>
       </div>
-      <p className="help">
-        启用效果后，在下方面板编辑参数；运动位置只有开启关键帧后才会在播放头处写入动画。
-      </p>
+      <p className="help">开启位置关键帧后，拖动画布上的对象会在播放头处写入动画。</p>
     </section>
   );
 }
 
-function LayerTimelineControls({
+export function LayerTimelineControls({
   layer,
   time,
   extent,
@@ -754,7 +754,7 @@ function audioTrackLabel(index: number) {
   return '音频 ' + (index + 1);
 }
 
-function AudioClipControls({
+export function AudioClipControls({
   clip,
   trackName,
   assetName,
@@ -852,6 +852,27 @@ function AudioClipControls({
     </div>
   );
 }
+
+function TrackLock({ locked }: { locked: boolean }) {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <rect x="3.5" y="7" width="9" height="7" rx="1.5" />
+      <path d={locked ? 'M5 7V5a3 3 0 0 1 6 0v2' : 'M5 7V5a3 3 0 0 1 5.8-1'} />
+    </svg>
+  );
+}
+
+type MenuAction = { label: string; disabled?: boolean; run: () => void };
+type TimelineMenu = { doc: Document; x: number; y: number; actions: MenuAction[] };
 
 function VerticalRange({
   label,
@@ -1002,13 +1023,24 @@ export function PageTimeline({
   const [selection, setSelection] = useState<TimelineSelection>(
     selectedLayerId ? { kind: 'layer', id: selectedLayerId } : null,
   );
-  const [audioAssetId, setAudioAssetId] = useState(audioAssets[0]?.id ?? '');
-  const [audioTrackId, setAudioTrackId] = useState('');
   const [objectRowHeight, setObjectRowHeight] = useState(34);
   const [audioRowHeight, setAudioRowHeight] = useState(34);
   const [objectScroll, setObjectScroll] = useState(0);
   const [audioScroll, setAudioScroll] = useState(0);
   const [split, setSplit] = useState(0.52);
+  const [menu, setMenu] = useState<TimelineMenu | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: PointerEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setMenu(null);
+    };
+    (
+      menuRef.current?.querySelector<HTMLButtonElement>('button:enabled') ?? menuRef.current
+    )?.focus();
+    menu.doc.addEventListener('pointerdown', close, true);
+    return () => menu.doc.removeEventListener('pointerdown', close, true);
+  }, [menu]);
   const [notice, setNotice] = useState('');
   const [dropTrack, setDropTrack] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -1039,26 +1071,12 @@ export function PageTimeline({
     selection?.kind === 'audio'
       ? page.audioClips.find((clip) => clip.id === selection.id)
       : undefined;
-  const selectedAudioTrack = selectedAudio
-    ? page.audioTracks.find((track) => track.id === selectedAudio.trackId)
-    : undefined;
-  const selectedAudioAsset = selectedAudio
-    ? project.assets.find((asset) => asset.id === selectedAudio.assetId)
-    : undefined;
   const activeTrackId =
     selection?.kind === 'layer'
       ? selectedLayer?.trackId
       : selection?.kind === 'audio'
         ? selectedAudio?.trackId
         : selectedTrackId;
-  const effectiveAudioTrackId =
-    audioTrackId && page.audioTracks.some((track) => track.id === audioTrackId)
-      ? audioTrackId
-      : (page.audioTracks[0]?.id ?? '');
-  const chosenAssetId = audioAssets.some((asset) => asset.id === audioAssetId)
-    ? audioAssetId
-    : (audioAssets[0]?.id ?? '');
-
   useEffect(() => {
     const element = rightRef.current;
     if (!element) return;
@@ -1081,7 +1099,10 @@ export function PageTimeline({
   // When the page grows while the view is still fully zoomed out, follow it.
   const previousDuration = useRef(duration);
   useEffect(() => {
-    if (view.end >= previousDuration.current - 0.01 && duration > view.end)
+    if (view.end > duration) {
+      const span = Math.min(view.end - view.start, duration);
+      setView({ start: duration - span, end: duration });
+    } else if (view.end >= previousDuration.current - 0.01 && duration > view.end)
       setView((current) => ({ ...current, end: duration }));
     previousDuration.current = duration;
   }, [duration]);
@@ -1097,19 +1118,6 @@ export function PageTimeline({
     if (selection?.kind === 'audio' && !page.audioClips.some((clip) => clip.id === selection.id))
       setSelection(null);
   }, [page.layers, page.audioClips, selection]);
-
-  useEffect(() => {
-    if (!audioAssets.length) {
-      setAudioAssetId('');
-      return;
-    }
-    if (!audioAssets.some((asset) => asset.id === audioAssetId)) setAudioAssetId(audioAssets[0].id);
-  }, [audioAssets, audioAssetId]);
-
-  useEffect(() => {
-    if (selectedTrackId && page.audioTracks.some((track) => track.id === selectedTrackId))
-      setAudioTrackId(selectedTrackId);
-  }, [selectedTrackId, page.audioTracks]);
 
   useEffect(() => {
     if (!notice) return;
@@ -1200,32 +1208,6 @@ export function PageTimeline({
   function addTrack(group: 'object' | 'audio') {
     onCommand({ type: 'track.add', pageId: page.id, group });
     setNotice(group === 'object' ? '已在最上方新增对象轨' : '已在最下方新增音频轨');
-  }
-
-  function insertAudio(trackId?: string) {
-    const asset = audioAssets.find((item) => item.id === chosenAssetId);
-    if (!asset) {
-      setNotice('先在素材库导入音频素材');
-      return;
-    }
-    const target =
-      trackId ??
-      (page.audioTracks.some((track) => track.id === effectiveAudioTrackId)
-        ? effectiveAudioTrackId
-        : undefined);
-    const targetTrack = page.audioTracks.find((track) => track.id === target);
-    if (targetTrack?.locked) {
-      setNotice('音频轨已锁定，先解锁再插入');
-      return;
-    }
-    onCommand({
-      type: 'audio.add',
-      pageId: page.id,
-      assetId: asset.id,
-      at: clamp(roundTime(time, 0.05), 0, PAGE_TIME_LIMIT),
-      trackId: target,
-    });
-    setNotice('已把「' + asset.name + '」放到 ' + formatSeconds(time));
   }
 
   function deleteSelection() {
@@ -1809,6 +1791,73 @@ export function PageTimeline({
     return marks;
   }
 
+  function openMenu(event: React.MouseEvent<HTMLElement>) {
+    const target = event.target as HTMLElement;
+    const region = target.closest('.timeline-group, .timeline-heads');
+    if (!region) return;
+    event.preventDefault();
+    const group = region.classList.contains('object') ? 'object' : 'audio';
+    const tracks = group === 'object' ? page.objectTracks : page.audioTracks;
+    const trackId = target.closest<HTMLElement>('[data-track-id]')?.dataset.trackId;
+    const track = tracks.find((item) => item.id === trackId);
+    const audioId = target.closest<HTMLElement>('[data-clip-id]')?.dataset.clipId;
+    const layerId = target.closest<HTMLElement>('[data-layer-id]')?.dataset.layerId;
+    const actions: MenuAction[] = [];
+    const clip = page.audioClips.find((item) => item.id === audioId);
+    if (track && (clip || layerId)) {
+      const layer = page.layers.find((item) => item.id === layerId);
+      if (layer) selectLayerClip(layer);
+      if (clip) {
+        selectAudioClip(clip);
+        actions.push({
+          label: clip.loop ? '关闭片段循环' : '循环播放片段',
+          disabled: track.locked,
+          run: () =>
+            onCommand({
+              type: 'audio.patch',
+              pageId: page.id,
+              clipId: clip.id,
+              patch: { loop: !clip.loop },
+            }),
+        });
+      }
+      actions.push({
+        label: '删除片段',
+        disabled: track.locked,
+        run: () => {
+          if (clip) onCommand({ type: 'audio.delete', pageId: page.id, clipId: clip.id });
+          else if (layerId) onCommand({ type: 'layer.delete', pageId: page.id, layerId });
+        },
+      });
+    } else {
+      actions.push({
+        label: group === 'object' ? '添加对象轨' : '添加音频轨',
+        run: () => addTrack(group),
+      });
+      if (track) {
+        actions.push({
+          label: track.locked ? '解锁轨道' : '锁定轨道',
+          run: () => patchTrack(group, track.id, { locked: !track.locked }),
+        });
+        actions.push({
+          label: '删除轨道',
+          disabled: !canDeleteTimelineTrack(page, group, track.id),
+          run: () => onCommand({ type: 'track.delete', pageId: page.id, group, trackId: track.id }),
+        });
+      }
+    }
+    const doc = event.currentTarget.ownerDocument;
+    setMenu({
+      doc,
+      x: Math.max(0, Math.min(event.clientX, doc.documentElement.clientWidth - 156)),
+      y: Math.max(
+        0,
+        Math.min(event.clientY, doc.documentElement.clientHeight - 12 - actions.length * 32),
+      ),
+      actions,
+    });
+  }
+
   const objectRange = (layer: Layer) => {
     const start = layer.appearAt;
     const end = layerClipEnd(page, layer, duration);
@@ -1821,6 +1870,7 @@ export function PageTimeline({
       aria-label="页内时间线"
       data-testid="page-timeline"
       onKeyDown={onTimelineKeyDown}
+      onContextMenu={openMenu}
     >
       <header className="timeline-header">
         <div className="timeline-heading">
@@ -1880,50 +1930,6 @@ export function PageTimeline({
             ＋ 音频轨
           </button>
         </div>
-        <div className="timeline-insert" role="group" aria-label="插入音频">
-          <label>
-            <span>音频</span>
-            <select
-              aria-label="选择音频素材"
-              value={chosenAssetId}
-              onChange={(event) => setAudioAssetId(event.target.value)}
-              disabled={!audioAssets.length}
-            >
-              {!audioAssets.length && <option value="">先导入音频</option>}
-              {audioAssets.map((asset) => (
-                <option key={asset.id} value={asset.id}>
-                  {asset.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span>音轨</span>
-            <select
-              aria-label="选择音轨"
-              value={effectiveAudioTrackId}
-              onChange={(event) => {
-                setAudioTrackId(event.target.value);
-                onSelectTrack(event.target.value);
-              }}
-            >
-              {page.audioTracks.map((track, index) => (
-                <option key={track.id} value={track.id}>
-                  {audioTrackLabel(index)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            type="button"
-            data-testid="timeline-insert-audio"
-            disabled={!audioAssets.length}
-            onClick={() => insertAudio()}
-            title="把所选音频放到播放头位置"
-          >
-            插入到播放头
-          </button>
-        </div>
         {notice && (
           <span className="timeline-notice" role="status" aria-live="polite">
             {notice}
@@ -1981,7 +1987,7 @@ export function PageTimeline({
                         title={track.locked ? '解锁轨道' : '锁定轨道'}
                         onClick={() => patchTrack('object', track.id, { locked: !track.locked })}
                       >
-                        {track.locked ? '🔒' : '🔓'}
+                        <TrackLock locked={track.locked} />
                       </button>
                     </div>
                   );
@@ -2023,7 +2029,7 @@ export function PageTimeline({
                       title={track.muted ? '取消静音' : '静音整轨'}
                       onClick={() => patchTrack('audio', track.id, { muted: !track.muted })}
                     >
-                      {track.muted ? '🔇' : '♫'}
+                      {track.muted ? '×' : '♫'}
                     </button>
                     <button
                       type="button"
@@ -2032,17 +2038,7 @@ export function PageTimeline({
                       title={track.locked ? '解锁音频轨' : '锁定音频轨'}
                       onClick={() => patchTrack('audio', track.id, { locked: !track.locked })}
                     >
-                      {track.locked ? '🔒' : '🔓'}
-                    </button>
-                    <button
-                      type="button"
-                      className="timeline-track-toggle"
-                      aria-label={'在音频轨 ' + (index + 1) + ' 插入音频'}
-                      title="把所选音频放到这条轨的播放头位置"
-                      disabled={!audioAssets.length}
-                      onClick={() => insertAudio(track.id)}
-                    >
-                      ＋
+                      <TrackLock locked={track.locked} />
                     </button>
                   </div>
                 ))}
@@ -2322,6 +2318,7 @@ export function PageTimeline({
                               (selected ? ' selected' : '') +
                               (track.muted ? ' muted' : '')
                             }
+                            key={clip.id}
                             data-testid="timeline-audio-clip"
                             data-track-id={track.id}
                             data-clip-id={clip.id}
@@ -2370,7 +2367,7 @@ export function PageTimeline({
                         );
                       })}
                     {!page.audioClips.some((clip) => clip.trackId === track.id) && (
-                      <span className="timeline-lane-empty">拖入音频，或用右侧「＋」插入</span>
+                      <span className="timeline-lane-empty">拖入音频</span>
                     )}
                   </div>
                 ))}
@@ -2395,83 +2392,54 @@ export function PageTimeline({
             )}
           </div>
         </div>
-
-        <aside className="timeline-controls" aria-label="时间线属性">
-          {selection?.kind === 'layer' && selectedLayer ? (
-            <LayerTimelineControls
-              layer={selectedLayer}
-              time={time}
-              extent={duration}
-              trackName={
-                page.objectTracks.find((track) => track.id === selectedLayer.trackId)?.name ??
-                '对象轨'
-              }
-              locked={Boolean(
-                page.objectTracks.find((track) => track.id === selectedLayer.trackId)?.locked,
-              )}
-              onPatch={(patch) =>
-                onCommand({
-                  type: 'layer.patch',
-                  pageId: page.id,
-                  layerId: selectedLayer.id,
-                  patch,
-                })
-              }
-              onSeek={seek}
-              onNotice={setNotice}
-              onDelete={() => {
-                onCommand({ type: 'layer.delete', pageId: page.id, layerId: selectedLayer.id });
-                onSelectLayer('');
-                setSelection(null);
-              }}
-            />
-          ) : selection?.kind === 'audio' && selectedAudio ? (
-            <AudioClipControls
-              clip={selectedAudio}
-              trackName={
-                selectedAudioTrack
-                  ? audioTrackLabel(page.audioTracks.indexOf(selectedAudioTrack))
-                  : '音频轨'
-              }
-              assetName={selectedAudioAsset?.name ?? '⚠ 素材缺失'}
-              muted={Boolean(selectedAudioTrack?.muted)}
-              locked={Boolean(selectedAudioTrack?.locked)}
-              onPatch={(patch) =>
-                onCommand({
-                  type: 'audio.patch',
-                  pageId: page.id,
-                  clipId: selectedAudio.id,
-                  patch,
-                })
-              }
-              onRemove={() => {
-                onCommand({ type: 'audio.delete', pageId: page.id, clipId: selectedAudio.id });
-                setSelection(null);
-              }}
-              onPlay={onPlay}
-              onStop={onStop}
-            />
-          ) : (
-            <div className="timeline-controls-empty">
-              <strong>选择对象或音频片段</strong>
-              <p>
-                拖动片段中部移动，拖动两端裁剪；上下拖到另一条轨可调整前后层级。轨道头可锁轨、隐藏或静音。
-              </p>
-            </div>
-          )}
-          <details className="timeline-shortcuts">
-            <summary>键盘快捷键</summary>
-            <ul>
-              <li>空格：播放 / 暂停预览</li>
-              <li>← / →：播放头 0.1 秒；Shift 为 1 秒</li>
-              <li>Alt + ← / →：移动选中的片段</li>
-              <li>Home / End：跳到页首 / 页尾</li>
-              <li>Delete / Backspace：删除选中的片段</li>
-              <li>Esc：停止播放</li>
-            </ul>
-          </details>
-        </aside>
       </div>
+      {menu &&
+        createPortal(
+          <div
+            className="timeline-context-menu"
+            ref={menuRef}
+            tabIndex={-1}
+            role="menu"
+            aria-label="时间线操作"
+            style={{ left: menu.x, top: menu.y }}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setMenu(null);
+            }}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (event.key === 'Escape') setMenu(null);
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                const items = Array.from(
+                  event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'),
+                );
+                if (!items.length) return;
+                items[
+                  (items.indexOf(event.target as HTMLButtonElement) +
+                    (event.key === 'ArrowDown' ? 1 : -1) +
+                    items.length) %
+                    items.length
+                ]?.focus();
+              }
+            }}
+          >
+            {menu.actions.map((action) => (
+              <button
+                type="button"
+                role="menuitem"
+                key={action.label}
+                disabled={action.disabled}
+                onClick={() => {
+                  setMenu(null);
+                  action.run();
+                }}
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>,
+          menu.doc.body,
+        )}
     </section>
   );
 }

@@ -1,8 +1,9 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PanelTabs } from './WorkspaceFrame';
 import type { Command, Layer, Page, Project } from '../core/project';
 import { DurationField, TransitionSelect } from './EffectControls';
-import { EffectStack } from './PageTimeline';
+import { pageExtent } from '../core/timeline-model';
+import { EffectStack, LayerTimelineControls, AudioClipControls } from './PageTimeline';
 import { imageMissing } from './media';
 import { Field } from './RibbonControls';
 
@@ -11,6 +12,8 @@ export function PageInspector({
   tab,
   onTab,
   project,
+  time = 0,
+  onTime = () => {},
   page,
   layer,
   missing,
@@ -22,6 +25,8 @@ export function PageInspector({
   tab?: string;
   onTab?: (tab: string) => void;
   project: Project;
+  time?: number;
+  onTime?: (value: number) => void;
   page: Page;
   layer: Layer | undefined;
   missing: string[];
@@ -30,6 +35,7 @@ export function PageInspector({
   onStop: () => void;
   onSelectLayer: (layerId: string) => void;
 }) {
+  const [notice, setNotice] = useState('');
   const previousLayer = useRef(layer?.id);
   useEffect(() => {
     if (previousLayer.current !== layer?.id && onTab) onTab(layer ? 'layer' : 'page');
@@ -231,6 +237,28 @@ export function PageInspector({
                 })
               }
             />
+            {active === 'animation' && (
+              <LayerTimelineControls
+                layer={layer}
+                time={time}
+                extent={pageExtent(page, 10)}
+                trackName={
+                  page.objectTracks.find((track) => track.id === layer.trackId)?.name ?? '对象轨'
+                }
+                locked={Boolean(
+                  page.objectTracks.find((track) => track.id === layer.trackId)?.locked,
+                )}
+                onPatch={(patch) =>
+                  onCommand({ type: 'layer.patch', pageId: page.id, layerId: layer.id, patch })
+                }
+                onSeek={onTime}
+                onNotice={setNotice}
+                onDelete={() =>
+                  onCommand({ type: 'layer.delete', pageId: page.id, layerId: layer.id })
+                }
+              />
+            )}
+            {notice && <small role="status">{notice}</small>}
           </div>
           <div hidden={active !== 'layer'}>
             <div className="row">
@@ -316,7 +344,10 @@ export function PageInspector({
             return (
               <div className="audio-track" key={track.id}>
                 <strong>♫ 音频 {index + 1}</strong>
-                <small>{track.locked ? '已锁定 · ' : ''}{track.muted ? '已静音' : '可播放'}</small>
+                <small>
+                  {track.locked ? '已锁定 · ' : ''}
+                  {track.muted ? '已静音' : '可播放'}
+                </small>
                 <label className="checkbox">
                   <input
                     type="checkbox"
@@ -337,21 +368,31 @@ export function PageInspector({
                   clips.map((clip) => {
                     const asset = project.assets.find((item) => item.id === clip.assetId);
                     return (
-                      <div className="row" key={clip.id}>
-                        <small>
-                          {asset?.name ?? '⚠ 素材缺失'} · 从 {clip.startAt.toFixed(1)} 秒
-                          {clip.loop ? ' · 循环' : ''}
-                        </small>
-                        <button onClick={() => onPlay(clip.assetId)}>试听</button>
-                        <button
-                          disabled={track.locked}
-                          onClick={() =>
+                      <details key={clip.id}>
+                        <summary>
+                          {asset?.name ?? '⚠ 素材缺失'} · {clip.startAt.toFixed(1)} 秒
+                        </summary>
+                        <AudioClipControls
+                          clip={clip}
+                          trackName={track.name}
+                          assetName={asset?.name ?? '素材缺失'}
+                          muted={track.muted}
+                          locked={track.locked}
+                          onPatch={(patch) =>
+                            onCommand({
+                              type: 'audio.patch',
+                              pageId: page.id,
+                              clipId: clip.id,
+                              patch,
+                            })
+                          }
+                          onRemove={() =>
                             onCommand({ type: 'audio.delete', pageId: page.id, clipId: clip.id })
                           }
-                        >
-                          移除
-                        </button>
-                      </div>
+                          onPlay={onPlay}
+                          onStop={onStop}
+                        />
+                      </details>
                     );
                   })
                 ) : (

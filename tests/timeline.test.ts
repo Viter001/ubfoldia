@@ -20,7 +20,9 @@ import {
 } from '../src/core/timeline.ts';
 import {
   audioTrackGap,
+  canDeleteTimelineTrack,
   DEFAULT_CLIP_SECONDS,
+  deleteTimelineTrack,
   layersOnTrack,
   trackGap,
 } from '../src/core/timeline-model.ts';
@@ -778,4 +780,227 @@ test('a timeline edit is one undo step and restores the previous tracks', () => 
   assert.equal(service.project.pages[0].audioClips.length, 0);
   service.undo();
   assert.equal(service.project.pages[0].objectTracks.length, 3);
+});
+
+test('deleting an object track drops its clips and survives a reopen', () => {
+  const { service, pageId } = pageService();
+  const tracks = service.project.pages[0].objectTracks.map((track) => track.id);
+  const kept = service.execute({
+    type: 'layer.add',
+    pageId,
+    kind: 'text',
+    at: 0,
+    duration: 2,
+    trackId: tracks[0],
+  }).id!;
+  const goneA = service.execute({
+    type: 'layer.add',
+    pageId,
+    kind: 'text',
+    at: 0,
+    duration: 2,
+    trackId: tracks[1],
+  }).id!;
+  const goneB = service.execute({
+    type: 'layer.add',
+    pageId,
+    kind: 'image',
+    assetId: imageAsset.id,
+    at: 4,
+    duration: 2,
+    trackId: tracks[1],
+  }).id!;
+  const page = service.project.pages[0];
+  assert.equal(canDeleteTimelineTrack(page, 'object', tracks[1]), true);
+  const result = deleteTimelineTrack(page, 'object', tracks[1]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.removedClipIds, [goneA, goneB]);
+  assert.deepEqual(
+    page.objectTracks.map((track) => track.id),
+    [tracks[0], tracks[2]],
+  );
+  assert.deepEqual(
+    page.layers.map((layer) => layer.id),
+    [kept],
+  );
+  // Reopening must not re-assign the orphans or regenerate the default tracks.
+  const reopened = validateProject(JSON.parse(JSON.stringify(service.project)));
+  assert.deepEqual(reopened, service.project);
+  assert.equal(reopened.pages[0].objectTracks.length, 2);
+});
+
+test('deleting an audio track drops only its clips and survives a reopen', () => {
+  const { service, pageId } = pageService();
+  const tracks = service.project.pages[0].audioTracks.map((track) => track.id);
+  const gone = service.execute({
+    type: 'audio.add',
+    pageId,
+    assetId: audioAsset.id,
+    at: 0,
+    duration: 3,
+    trackId: tracks[0],
+  }).id!;
+  const kept = service.execute({
+    type: 'audio.add',
+    pageId,
+    assetId: audioAsset.id,
+    at: 0,
+    duration: 2,
+    trackId: tracks[1],
+  }).id!;
+  const page = service.project.pages[0];
+  const result = deleteTimelineTrack(page, 'audio', tracks[0]);
+  assert.deepEqual(result, { ok: true, removedClipIds: [gone] });
+  assert.deepEqual(
+    page.audioTracks.map((track) => track.id),
+    [tracks[1], tracks[2]],
+  );
+  assert.deepEqual(
+    page.audioClips.map((clip) => clip.id),
+    [kept],
+  );
+  const reopened = validateProject(JSON.parse(JSON.stringify(service.project)));
+  assert.deepEqual(reopened, service.project);
+  assert.equal(reopened.pages[0].audioTracks.length, 2);
+});
+
+test('locked tracks, the last track and unknown ids refuse deletion', () => {
+  const { service, pageId } = pageService();
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'object',
+    trackId: service.project.pages[0].objectTracks[0].id,
+    patch: { locked: true },
+  });
+  const ids = service.project.pages[0].objectTracks.map((track) => track.id);
+  let page = service.project.pages[0];
+  assert.equal(canDeleteTimelineTrack(page, 'object', ids[0]), false);
+  assert.deepEqual(deleteTimelineTrack(page, 'object', ids[0]), {
+    ok: false,
+    reason: 'LOCKED_TRACK',
+    removedClipIds: [],
+  });
+  assert.deepEqual(
+    page.objectTracks.map((track) => track.id),
+    ids,
+  );
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'object',
+    trackId: ids[0],
+    patch: { locked: false },
+  });
+  page = service.project.pages[0];
+  assert.equal(deleteTimelineTrack(page, 'object', ids[1]).ok, true);
+  page = service.project.pages[0];
+  assert.equal(deleteTimelineTrack(page, 'object', ids[2]).ok, true);
+  page = service.project.pages[0];
+  assert.equal(page.objectTracks.length, 1);
+  assert.equal(canDeleteTimelineTrack(page, 'object', ids[0]), false);
+  assert.deepEqual(deleteTimelineTrack(page, 'object', ids[0]), {
+    ok: false,
+    reason: 'LAST_TRACK',
+    removedClipIds: [],
+  });
+  assert.equal(canDeleteTimelineTrack(page, 'object', 'missing-track'), false);
+  assert.deepEqual(deleteTimelineTrack(page, 'object', 'missing-track'), {
+    ok: false,
+    reason: 'INVALID_TRACK',
+    removedClipIds: [],
+  });
+  assert.deepEqual(deleteTimelineTrack(page, 'audio', 'missing-track'), {
+    ok: false,
+    reason: 'INVALID_TRACK',
+    removedClipIds: [],
+  });
+  // One surviving track means reopening never regenerates the default three.
+  const reopened = validateProject(JSON.parse(JSON.stringify(service.project)));
+  assert.equal(reopened.pages[0].objectTracks.length, 1);
+  assert.equal(reopened.pages[0].objectTracks[0].id, ids[0]);
+  assert.equal(reopened.pages[0].audioTracks.length, 3);
+});
+
+test('the track.delete command removes clips and undoes as one step', () => {
+  const { service, pageId } = pageService();
+  const objectTrackId = service.project.pages[0].objectTracks[1].id;
+  const layerId = service.execute({
+    type: 'layer.add',
+    pageId,
+    kind: 'text',
+    at: 0,
+    duration: 2,
+    trackId: objectTrackId,
+  }).id!;
+  const audioTrackId = service.project.pages[0].audioTracks[2].id;
+  const clipId = service.execute({
+    type: 'audio.add',
+    pageId,
+    assetId: audioAsset.id,
+    at: 0,
+    duration: 2,
+    trackId: audioTrackId,
+  }).id!;
+  service.execute({ type: 'track.delete', pageId, group: 'object', trackId: objectTrackId });
+  let page = service.project.pages[0];
+  assert.equal(page.objectTracks.length, 2);
+  assert.equal(
+    page.layers.some((layer) => layer.id === layerId),
+    false,
+  );
+  service.execute({ type: 'track.delete', pageId, group: 'audio', trackId: audioTrackId });
+  page = service.project.pages[0];
+  assert.equal(page.audioTracks.length, 2);
+  assert.equal(
+    page.audioClips.some((clip) => clip.id === clipId),
+    false,
+  );
+  service.undo();
+  page = service.project.pages[0];
+  assert.equal(page.audioTracks.length, 3);
+  assert.equal(
+    page.audioClips.some((clip) => clip.id === clipId),
+    true,
+  );
+  service.undo();
+  page = service.project.pages[0];
+  assert.equal(page.objectTracks.length, 3);
+  assert.equal(
+    page.layers.some((layer) => layer.id === layerId),
+    true,
+  );
+  const lockedId = page.objectTracks[0].id;
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'object',
+    trackId: lockedId,
+    patch: { locked: true },
+  });
+  assert.throws(
+    () => service.execute({ type: 'track.delete', pageId, group: 'object', trackId: lockedId }),
+    /LOCKED_TRACK/,
+  );
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'object',
+    trackId: lockedId,
+    patch: { locked: false },
+  });
+  for (const id of service.project.pages[0].objectTracks.slice(1).map((track) => track.id))
+    service.execute({ type: 'track.delete', pageId, group: 'object', trackId: id });
+  assert.throws(
+    () =>
+      service.execute({
+        type: 'track.delete',
+        pageId,
+        group: 'object',
+        trackId: service.project.pages[0].objectTracks[0].id,
+      }),
+    /LAST_TRACK/,
+  );
+  const reopened = validateProject(JSON.parse(JSON.stringify(service.project)));
+  assert.equal(reopened.pages[0].objectTracks.length, 1);
 });

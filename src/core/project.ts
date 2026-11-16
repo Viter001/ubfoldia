@@ -4,6 +4,7 @@ import {
   DEFAULT_CLIP_SECONDS,
   MIN_CLIP_SECONDS,
   layersOnTrack,
+  deleteTimelineTrack,
   newAudioClip,
   newAudioTrack,
   newObjectTrack,
@@ -340,6 +341,14 @@ const commandSchema = z.discriminatedUnion('type', [
     .strict(),
   z
     .object({
+      type: z.literal('track.delete'),
+      pageId: id,
+      group: z.enum(['object', 'audio']),
+      trackId: id,
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal('track.patch'),
       pageId: id,
       group: z.enum(['object', 'audio']),
@@ -403,6 +412,7 @@ const commandTypes = new Set([
   'pages.patch',
   'asset.add',
   'track.add',
+  'track.delete',
   'track.patch',
   'audio.add',
   'audio.patch',
@@ -476,6 +486,7 @@ export type Command =
       patch: { transition?: Page['transition']; background?: string };
     }
   | { type: 'asset.add'; asset: Asset }
+  | { type: 'track.delete'; pageId: string; group: 'object' | 'audio'; trackId: string }
   | { type: 'track.add'; pageId: string; group: 'object' | 'audio' }
   | {
       type: 'track.patch';
@@ -905,6 +916,11 @@ export class CommandService {
           pg.audioTracks.push(track);
           resultId = track.id;
         }
+        break;
+      }
+      case 'track.delete': {
+        const result = deleteTimelineTrack(getPage(command.pageId), command.group, command.trackId);
+        if (!result.ok) throw Error(result.reason);
         break;
       }
       case 'track.patch': {
