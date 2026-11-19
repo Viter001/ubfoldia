@@ -149,6 +149,43 @@ export type DeleteTimelineTrackResult =
       removedClipIds: string[];
     };
 
+/** Refusal codes for moving one track inside its own family. */
+export type TrackReorderRefusal = 'INVALID_TRACK' | 'LOCKED_TRACK' | 'INVALID_TRACK_INDEX';
+
+export type ReorderTimelineTrackResult =
+  | { ok: true; fromIndex: number; toIndex: number }
+  | { ok: false; reason: TrackReorderRefusal };
+
+/**
+ * Moves one track to its final zero-based top-to-bottom index. Only the moved
+ * track must be unlocked; other tracks may pass a locked track. Object moves
+ * re-sort the flat layer list so canvas and playback stacking follow the new
+ * track order, while every clip keeps its own fields and track assignment.
+ */
+export function reorderTimelineTrack(
+  page: Page,
+  group: TimelineTrackGroup,
+  trackId: string,
+  toIndex: number,
+): ReorderTimelineTrackResult {
+  const tracks = group === 'object' ? page.objectTracks : page.audioTracks;
+  const fromIndex = tracks.findIndex((track) => track.id === trackId);
+  if (fromIndex < 0) return { ok: false, reason: 'INVALID_TRACK' };
+  if (!Number.isInteger(toIndex) || toIndex < 0 || toIndex >= tracks.length)
+    return { ok: false, reason: 'INVALID_TRACK_INDEX' };
+  if (tracks[fromIndex].locked) return { ok: false, reason: 'LOCKED_TRACK' };
+  if (fromIndex === toIndex) return { ok: true, fromIndex, toIndex };
+  if (group === 'object') {
+    const [track] = page.objectTracks.splice(fromIndex, 1);
+    page.objectTracks.splice(toIndex, 0, track);
+    sortLayersByTrack(page);
+  } else {
+    const [track] = page.audioTracks.splice(fromIndex, 1);
+    page.audioTracks.splice(toIndex, 0, track);
+  }
+  return { ok: true, fromIndex, toIndex };
+}
+
 /** A track is deletable when it exists, is unlocked and is not the last of its family. */
 export function canDeleteTimelineTrack(
   page: Page,

@@ -1,7 +1,7 @@
 import { scrubTimeline } from './scrubTimeline';
 import { TimelineWindowContext, TimelineWindowControls } from './TimelineWindowControls';
 import { createPortal } from 'react-dom';
-import { Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   DragEvent as ReactDragEvent,
   KeyboardEvent as ReactKeyboardEvent,
@@ -42,6 +42,72 @@ import {
 import type { TimelineClipboard } from '../core/timeline-clipboard';
 
 type LayerPatch = Partial<Omit<Layer, 'id' | 'type'>>;
+type TrackFamily = 'object' | 'audio';
+type NoticePoint = { x: number; y: number };
+type TimelineMessage = NoticePoint & { doc: Document; text: string };
+
+function FloatingNotice({ message }: { message: TimelineMessage }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    const viewport = message.doc.documentElement;
+    const left = clamp(message.x + 12, 4, viewport.clientWidth - el.offsetWidth - 4);
+    const below = message.y + 16;
+    const top =
+      below + el.offsetHeight + 4 <= viewport.clientHeight
+        ? below
+        : Math.max(4, message.y - el.offsetHeight - 8);
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+  }, [message]);
+  return createPortal(
+    <div className="timeline-notice" ref={ref} role="status">
+      {message.text}
+    </div>,
+    message.doc.body,
+  );
+}
+
+function TrackArrows({
+  label,
+  index,
+  count,
+  locked,
+  move,
+}: {
+  label: string;
+  index: number;
+  count: number;
+  locked: boolean;
+  move: (index: number) => void;
+}) {
+  return (
+    <span className="timeline-track-arrows">
+      {([-1, 1] as const).map((step) => {
+        const action = step === -1 ? '上移一层' : '下移一层';
+        return (
+          <button
+            type="button"
+            key={step}
+            title={action}
+            aria-label={label + ' ' + action}
+            disabled={locked || index + step < 0 || index + step >= count}
+            onClick={() => move(index + step)}
+          >
+            <svg width="10" height="8" viewBox="0 0 10 8" aria-hidden="true">
+              <path
+                d={step === -1 ? 'M1.5 6 5 2.5 8.5 6' : 'M1.5 2 5 5.5 8.5 2'}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              />
+            </svg>
+          </button>
+        );
+      })}
+    </span>
+  );
+}
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
@@ -1174,7 +1240,21 @@ export function PageTimeline({
       settingsMenu.doc.removeEventListener('keydown', escape, true);
     };
   }, [settingsMenu]);
-  const [notice, setNotice] = useState('');
+  const [notice, showNotice] = useState<TimelineMessage | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{
+    pageId: string;
+    group: TrackFamily;
+    trackId: string;
+    label: string;
+    count: number;
+  } | null>(null);
+  const deleteDialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    if (pendingDelete && !deleteDialog.current?.open) deleteDialog.current?.showModal();
+  }, [pendingDelete]);
+  const pointerAnchor = useRef<NoticePoint | null>(null);
+  const draggedHead = useRef<{ group: TrackFamily; id: string } | null>(null);
+  const [insertLine, setInsertLine] = useState<{ id: string; after: boolean } | null>(null);
   const [dropTrack, setDropTrack] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
@@ -1187,6 +1267,20 @@ export function PageTimeline({
   const rangeRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLElement>(null);
+  function setNotice(text: string) {
+    const root = rootRef.current;
+    if (!text || !root) {
+      showNotice(null);
+      return;
+    }
+    const doc = root.ownerDocument;
+    const anchor =
+      doc.activeElement && root.contains(doc.activeElement) && doc.activeElement !== root
+        ? doc.activeElement
+        : (root.querySelector('.timeline-clip.selected') ?? root);
+    const rect = anchor.getBoundingClientRect();
+    showNotice({ doc, text, ...(pointerAnchor.current ?? { x: rect.left, y: rect.bottom }) });
+  }
   const durationRef = useRef(duration);
   durationRef.current = duration;
 
@@ -1238,6 +1332,8 @@ export function PageTimeline({
 
   useEffect(() => {
     setRangeExtent(0);
+    setPendingDelete(null);
+    showNotice(null);
     setDurationDraft(null);
     setView({ start: 0, end: durationRef.current });
     setPlaying(false);
@@ -1283,7 +1379,7 @@ export function PageTimeline({
 
   useEffect(() => {
     if (!notice) return;
-    const timer = setTimeout(() => setNotice(''), 4200);
+    const timer = setTimeout(() => showNotice(null), 2100);
     return () => clearTimeout(timer);
   }, [notice]);
 
@@ -1487,6 +1583,66 @@ export function PageTimeline({
   function addTrack(group: 'object' | 'audio') {
     onCommand({ type: 'track.add', pageId: page.id, group });
     setNotice(group === 'object' ? '已在最上方新增对象轨' : '已在最下方新增音频轨');
+  }
+
+  function reorderTrack(group: TrackFamily, trackId: string, toIndex: number) {
+    const tracks = group === 'object' ? page.objectTracks : page.audioTracks;
+    const index = tracks.findIndex((track) => track.id === trackId);
+    if (
+      index < 0 ||
+      tracks[index].locked ||
+      index === toIndex ||
+      toIndex < 0 ||
+      toIndex >= tracks.length
+    )
+      return;
+    onCommand({ type: 'track.reorder', pageId: page.id, group, trackId, toIndex });
+  }
+
+  function dragHead(group: TrackFamily, id: string, locked: boolean) {
+    return {
+      draggable: !locked,
+      onDragStart(event: ReactDragEvent<HTMLButtonElement>) {
+        draggedHead.current = { group, id };
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('application/x-ubfoldia-track', id);
+      },
+      onDragEnd() {
+        draggedHead.current = null;
+        setInsertLine(null);
+      },
+    };
+  }
+
+  function headDrop(group: TrackFamily, trackId: string, index: number) {
+    function afterMiddle(event: ReactDragEvent<HTMLElement>) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      return event.clientY >= rect.top + rect.height / 2;
+    }
+    return {
+      'data-insert':
+        insertLine?.id === trackId ? (insertLine.after ? 'after' : 'before') : undefined,
+      onDragOver(event: ReactDragEvent<HTMLDivElement>) {
+        if (draggedHead.current?.group !== group) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+        setInsertLine({ id: trackId, after: afterMiddle(event) });
+      },
+      onDragLeave(event: ReactDragEvent<HTMLDivElement>) {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setInsertLine(null);
+      },
+      onDrop(event: ReactDragEvent<HTMLDivElement>) {
+        const source = draggedHead.current;
+        if (source?.group !== group) return;
+        event.preventDefault();
+        const tracks = group === 'object' ? page.objectTracks : page.audioTracks;
+        const from = tracks.findIndex((track) => track.id === source.id);
+        const slot = index + Number(afterMiddle(event));
+        reorderTrack(group, source.id, slot - Number(from < slot));
+        draggedHead.current = null;
+        setInsertLine(null);
+      },
+    };
   }
 
   function deleteSelection(refs = expandGroups(selectedRefs), cut = false) {
@@ -2395,6 +2551,15 @@ export function PageTimeline({
         run: () => addTrack(group),
       });
       if (track) {
+        if (target.closest('.timeline-head-row')) {
+          const index = tracks.findIndex((item) => item.id === track.id);
+          for (const step of [-1, 1])
+            actions.push({
+              label: step < 0 ? '上移一层' : '下移一层',
+              disabled: track.locked || index + step < 0 || index + step >= tracks.length,
+              run: () => reorderTrack(group, track.id, index + step),
+            });
+        }
         actions.push({
           label: track.locked ? '解锁轨道' : '锁定轨道',
           run: () => patchTrack(group, track.id, { locked: !track.locked }),
@@ -2402,7 +2567,23 @@ export function PageTimeline({
         actions.push({
           label: '删除轨道',
           disabled: !canDeleteTimelineTrack(page, group, track.id),
-          run: () => onCommand({ type: 'track.delete', pageId: page.id, group, trackId: track.id }),
+          run: () => {
+            const clips = group === 'object' ? page.layers : page.audioClips;
+            const count = clips.filter((clip) => clip.trackId === track.id).length;
+            if (count) {
+              const index = tracks.findIndex((item) => item.id === track.id);
+              setPendingDelete({
+                pageId: page.id,
+                group,
+                trackId: track.id,
+                count,
+                label:
+                  group === 'object' ? trackLabel(tracks.length, index) : audioTrackLabel(index),
+              });
+              return;
+            }
+            onCommand({ type: 'track.delete', pageId: page.id, group, trackId: track.id });
+          },
         });
       }
       if (canPaste) actions.push({ label: '粘贴', run: () => pasteAt(time) });
@@ -2431,12 +2612,51 @@ export function PageTimeline({
       className={'page-timeline' + (playing ? ' previewing' : '')}
       aria-label="时间线"
       data-testid="page-timeline"
+      onPointerDownCapture={(event) => {
+        pointerAnchor.current = { x: event.clientX, y: event.clientY };
+      }}
+      onDropCapture={(event) => {
+        pointerAnchor.current = { x: event.clientX, y: event.clientY };
+      }}
+      onKeyDownCapture={() => {
+        pointerAnchor.current = null;
+      }}
       onKeyDown={onTimelineKeyDown}
       onContextMenu={openMenu}
     >
-      <div className="timeline-notice" role="status" aria-live="polite">
-        {notice}
-      </div>
+      {notice && <FloatingNotice message={notice} />}
+      {pendingDelete && pendingDelete.pageId === page.id && (
+        <dialog
+          className="timeline-delete-dialog"
+          ref={deleteDialog}
+          aria-label="删除轨道"
+          onCancel={() => setPendingDelete(null)}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          <p>
+            删除{pendingDelete.label}及其中的 {pendingDelete.count} 个片段？
+          </p>
+          <div>
+            <button type="button" autoFocus onClick={() => setPendingDelete(null)}>
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onCommand({
+                  type: 'track.delete',
+                  pageId: page.id,
+                  group: pendingDelete.group,
+                  trackId: pendingDelete.trackId,
+                });
+                setPendingDelete(null);
+              }}
+            >
+              删除
+            </button>
+          </div>
+        </dialog>
+      )}
 
       <div className="timeline-workarea">
         <div className="timeline-main" ref={mainRef}>
@@ -2594,16 +2814,25 @@ export function PageTimeline({
                       key={track.id}
                       data-testid="timeline-object-track-head"
                       data-track-id={track.id}
+                      {...headDrop('object', track.id, index)}
                     >
                       <button
                         type="button"
                         className="timeline-track-select"
                         onClick={() => selectTrack(track.id)}
                         title={track.name + ' · 对象 ' + number}
+                        {...dragHead('object', track.id, track.locked)}
                       >
                         <span className="timeline-track-index">对象 {number}</span>
                         <strong>{track.name}</strong>
                       </button>
+                      <TrackArrows
+                        label={trackLabel(page.objectTracks.length, index)}
+                        index={index}
+                        count={page.objectTracks.length}
+                        locked={track.locked}
+                        move={(to) => reorderTrack('object', track.id, to)}
+                      />
                       <button
                         type="button"
                         className="timeline-track-toggle"
@@ -2642,16 +2871,25 @@ export function PageTimeline({
                     key={track.id}
                     data-testid="timeline-audio-track-head"
                     data-track-id={track.id}
+                    {...headDrop('audio', track.id, index)}
                   >
                     <button
                       type="button"
                       className="timeline-track-select"
                       onClick={() => selectTrack(track.id)}
                       title={audioTrackLabel(index)}
+                      {...dragHead('audio', track.id, track.locked)}
                     >
                       <span className="timeline-track-index">{audioTrackLabel(index)}</span>
                       <strong>{track.name}</strong>
                     </button>
+                    <TrackArrows
+                      label={audioTrackLabel(index)}
+                      index={index}
+                      count={page.audioTracks.length}
+                      locked={track.locked}
+                      move={(to) => reorderTrack('audio', track.id, to)}
+                    />
                     <button
                       type="button"
                       className="timeline-track-toggle"

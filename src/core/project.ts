@@ -21,6 +21,7 @@ import {
   pageExtent,
   placeAudioTrack,
   placeObjectTrack,
+  reorderTimelineTrack,
   roundMilliseconds,
   sortLayersByTrack,
   type ClipRef,
@@ -441,6 +442,16 @@ const commandSchema = z.discriminatedUnion('type', [
     .strict(),
   z
     .object({
+      type: z.literal('track.reorder'),
+      pageId: id,
+      group: z.enum(['object', 'audio']),
+      trackId: id,
+      /** Final zero-based top-to-bottom index inside the track family. */
+      toIndex: z.number().int().min(0).max(999),
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal('track.patch'),
       pageId: id,
       group: z.enum(['object', 'audio']),
@@ -591,6 +602,7 @@ const commandTypes = new Set([
   'asset.add',
   'track.add',
   'track.delete',
+  'track.reorder',
   'track.patch',
   'audio.add',
   'audio.patch',
@@ -684,6 +696,13 @@ export type Command =
   | { type: 'asset.add'; asset: Asset }
   | { type: 'track.delete'; pageId: string; group: 'object' | 'audio'; trackId: string }
   | { type: 'track.add'; pageId: string; group: 'object' | 'audio' }
+  | {
+      type: 'track.reorder';
+      pageId: string;
+      group: 'object' | 'audio';
+      trackId: string;
+      toIndex: number;
+    }
   | {
       type: 'track.patch';
       pageId: string;
@@ -1183,6 +1202,9 @@ export class CommandService {
           ['voice', voice],
         ] as const) {
           if (input === undefined) continue;
+          // Keep a legacy cue on the track it already used, even after track
+          // reordering moved that track away from the old music/voice index.
+          const previousCue = pg.audioClips.find((clip) => clip.legacyCue === kind);
           pg.audioClips = pg.audioClips.filter((clip) => clip.legacyCue !== kind);
           if (input) {
             const duration = Math.max(
@@ -1198,7 +1220,7 @@ export class CommandService {
               pg,
               startAt,
               duration,
-              pg.audioTracks[kind === 'music' ? 0 : 1]?.id,
+              previousCue?.trackId ?? pg.audioTracks[kind === 'music' ? 0 : 1]?.id,
             );
             pg.audioClips.push({
               ...newAudioClip({
@@ -1344,6 +1366,16 @@ export class CommandService {
       }
       case 'track.delete': {
         const result = deleteTimelineTrack(getPage(command.pageId), command.group, command.trackId);
+        if (!result.ok) throw Error(result.reason);
+        break;
+      }
+      case 'track.reorder': {
+        const result = reorderTimelineTrack(
+          getPage(command.pageId),
+          command.group,
+          command.trackId,
+          command.toIndex,
+        );
         if (!result.ok) throw Error(result.reason);
         break;
       }

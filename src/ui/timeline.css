@@ -165,10 +165,20 @@
 }
 
 .timeline-notice {
-  flex-basis: 100%;
-  min-width: 0;
-  color: var(--signal);
-  font-size: 11px;
+  position: fixed;
+  z-index: 10000;
+  pointer-events: none;
+  width: max-content;
+  max-width: min(32em, calc(100vw - 8px));
+  box-sizing: border-box;
+  padding: 3px 7px;
+  background: #fff;
+  color: #151515;
+  border: 1px solid #777;
+  border-radius: 2px;
+  box-shadow: 0 2px 5px #0003;
+  font-size: 12px;
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
@@ -1521,14 +1531,58 @@
 .timeline-header {
   display: none;
 }
-.timeline-notice:empty {
-  display: none;
+.timeline-head-row[data-insert='before'] {
+  box-shadow: inset 0 2px var(--accent);
 }
-.timeline-notice:not(:empty) {
+.timeline-head-row[data-insert='after'] {
+  box-shadow: inset 0 -2px var(--accent);
+}
+.timeline-track-select[draggable='true'] {
+  cursor: grab;
+}
+.timeline-track-arrows {
   flex: none;
-  padding: 2px 8px;
-  color: var(--signal);
-  font-size: 10px;
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: center;
+  height: 100%;
+  max-height: 32px;
+}
+.timeline-track-arrows button {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  min-width: 0;
+  width: 19px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.timeline-track-arrows button:hover:enabled,
+.timeline-track-arrows button:focus-visible {
+  background: var(--raised);
+  color: var(--text);
+}
+.timeline-track-arrows button:disabled {
+  opacity: 0.28;
+}
+.timeline-delete-dialog {
+  margin: auto;
+  max-width: calc(100vw - 32px);
+  padding: 16px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+}
+.timeline-delete-dialog p {
+  margin: 0 0 14px;
+}
+.timeline-delete-dialog div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
 }
 .timeline-left-tools {
   flex: none;
