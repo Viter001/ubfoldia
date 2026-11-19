@@ -83,9 +83,13 @@ try {
   await title.getByRole('button', { name: /下移一层/ }).click();
   await title.getByRole('button', { name: '对象 2 上移一层' }).waitFor();
   await foreground(art.id);
-  await title
-    .locator('.timeline-track-select')
-    .dragTo(picture, { targetPosition: { x: 30, y: 4 } });
+  const source = await title.locator('strong').boundingBox();
+  const destination = await picture.boundingBox();
+  await page.mouse.move(source.x + 3, source.y + source.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(destination.x + 20, destination.y + destination.height / 2, { steps: 8 });
+  assert.equal(await picture.getAttribute('data-insert'), 'before');
+  await page.mouse.up();
   await title.getByRole('button', { name: '对象 3 下移一层' }).waitFor();
   await foreground(caption.id);
   assert.equal(await title.locator('strong').textContent(), '字幕');

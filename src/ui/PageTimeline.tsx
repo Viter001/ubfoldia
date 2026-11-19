@@ -1255,7 +1255,7 @@ export function PageTimeline({
   const [renaming, setRenaming] = useState<string | null>(null);
   const held = useRef(false);
   const pointerAnchor = useRef<NoticePoint | null>(null);
-  const draggedHead = useRef<{ group: TrackFamily; id: string } | null>(null);
+  const skipHeadClick = useRef(false);
   const [insertLine, setInsertLine] = useState<{ id: string; after: boolean } | null>(null);
   const [dropTrack, setDropTrack] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -1630,46 +1630,52 @@ export function PageTimeline({
 
   function dragHead(group: TrackFamily, id: string, locked: boolean) {
     return {
-      draggable: !locked,
-      onDragStart(event: ReactDragEvent<HTMLButtonElement>) {
-        draggedHead.current = { group, id };
-        event.dataTransfer.effectAllowed = 'move';
-        event.dataTransfer.setData('application/x-ubfoldia-track', id);
+      draggable: false,
+      onClick() {
+        if (!skipHeadClick.current) selectTrack(id);
       },
-      onDragEnd() {
-        draggedHead.current = null;
-        setInsertLine(null);
-      },
-    };
-  }
-
-  function headDrop(group: TrackFamily, trackId: string, index: number) {
-    function afterMiddle(event: ReactDragEvent<HTMLElement>) {
-      const rect = event.currentTarget.getBoundingClientRect();
-      return event.clientY >= rect.top + rect.height / 2;
-    }
-    return {
-      'data-insert':
-        insertLine?.id === trackId ? (insertLine.after ? 'after' : 'before') : undefined,
-      onDragOver(event: ReactDragEvent<HTMLDivElement>) {
-        if (draggedHead.current?.group !== group) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = 'move';
-        setInsertLine({ id: trackId, after: afterMiddle(event) });
-      },
-      onDragLeave(event: ReactDragEvent<HTMLDivElement>) {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setInsertLine(null);
-      },
-      onDrop(event: ReactDragEvent<HTMLDivElement>) {
-        const source = draggedHead.current;
-        if (source?.group !== group) return;
-        event.preventDefault();
+      onPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
+        if (event.button !== 0) return;
+        skipHeadClick.current = false;
+        if (locked) return;
+        const button = event.currentTarget;
+        const doc = button.ownerDocument;
+        const pointer = event.pointerId;
+        const start = event.clientY;
         const tracks = group === 'object' ? page.objectTracks : page.audioTracks;
-        const from = tracks.findIndex((track) => track.id === source.id);
-        const slot = index + Number(afterMiddle(event));
-        reorderTrack(group, source.id, slot - Number(from < slot));
-        draggedHead.current = null;
-        setInsertLine(null);
+        const from = tracks.findIndex((t) => t.id === id);
+        const groupHeads = button.closest('.timeline-heads');
+        function targetAt(e: PointerEvent) {
+          const row = doc
+            .elementFromPoint(e.clientX, e.clientY)
+            ?.closest<HTMLElement>('.timeline-head-row');
+          if (!row || !groupHeads?.contains(row)) return null;
+          const index = tracks.findIndex((t) => t.id === row.dataset.trackId);
+          if (index < 0 || index === from) return null;
+          const rect = row.getBoundingClientRect();
+          const offset = e.clientY - rect.top - rect.height / 2;
+          const after = Math.abs(offset) <= 3 ? index > from : offset > 0;
+          return { id: tracks[index].id, after, to: index + Number(after) - Number(index > from) };
+        }
+        function move(e: PointerEvent) {
+          if (e.pointerId !== pointer) return;
+          if (!skipHeadClick.current && Math.abs(e.clientY - start) < 4) return;
+          skipHeadClick.current = true;
+          setInsertLine(targetAt(e));
+        }
+        function finish(e: PointerEvent) {
+          if (e.pointerId !== pointer) return;
+          const target = e.type === 'pointerup' && skipHeadClick.current ? targetAt(e) : null;
+          button.removeEventListener('pointermove', move);
+          button.removeEventListener('pointerup', finish);
+          button.removeEventListener('lostpointercapture', finish);
+          setInsertLine(null);
+          if (target) reorderTrack(group, id, target.to);
+        }
+        button.setPointerCapture(pointer);
+        button.addEventListener('pointermove', move);
+        button.addEventListener('pointerup', finish);
+        button.addEventListener('lostpointercapture', finish);
       },
     };
   }
@@ -2858,7 +2864,13 @@ export function PageTimeline({
                       key={track.id}
                       data-testid="timeline-object-track-head"
                       data-track-id={track.id}
-                      {...headDrop('object', track.id, index)}
+                      data-insert={
+                        insertLine?.id === track.id
+                          ? insertLine.after
+                            ? 'after'
+                            : 'before'
+                          : undefined
+                      }
                     >
                       {renaming === track.id ? (
                         renameField('object', track)
@@ -2866,7 +2878,6 @@ export function PageTimeline({
                         <button
                           type="button"
                           className="timeline-track-select"
-                          onClick={() => selectTrack(track.id)}
                           onDoubleClick={() => setRenaming(track.id)}
                           title={track.name + ' · 对象 ' + number}
                           {...dragHead('object', track.id, track.locked)}
@@ -2920,7 +2931,13 @@ export function PageTimeline({
                     key={track.id}
                     data-testid="timeline-audio-track-head"
                     data-track-id={track.id}
-                    {...headDrop('audio', track.id, index)}
+                    data-insert={
+                      insertLine?.id === track.id
+                        ? insertLine.after
+                          ? 'after'
+                          : 'before'
+                        : undefined
+                    }
                   >
                     {renaming === track.id ? (
                       renameField('audio', track)
@@ -2928,7 +2945,6 @@ export function PageTimeline({
                       <button
                         type="button"
                         className="timeline-track-select"
-                        onClick={() => selectTrack(track.id)}
                         onDoubleClick={() => setRenaming(track.id)}
                         title={audioTrackLabel(index)}
                         {...dragHead('audio', track.id, track.locked)}

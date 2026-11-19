@@ -1020,6 +1020,8 @@
   box-sizing: border-box;
   touch-action: none;
   cursor: grab;
+  user-select: none;
+  touch-action: none;
 }
 
 .timeline-range:focus-visible {
@@ -1044,6 +1046,8 @@
   border: 1px solid var(--accent-border);
   background: color-mix(in srgb, var(--accent) 24%, var(--panel));
   cursor: grab;
+  user-select: none;
+  touch-action: none;
 }
 
 .timeline-range-thumb:active {
@@ -1302,6 +1306,8 @@
   border: 1px solid var(--border-strong);
   background: color-mix(in srgb, var(--signal) 22%, var(--panel));
   cursor: grab;
+  user-select: none;
+  touch-action: none;
 }
 
 .timeline-vhandle {
@@ -1537,8 +1543,10 @@
 .timeline-head-row[data-insert='after'] {
   box-shadow: inset 0 -2px var(--accent);
 }
-.timeline-track-select[draggable='true'] {
+.timeline-head-row:not(.locked) .timeline-track-select {
   cursor: grab;
+  user-select: none;
+  touch-action: none;
 }
 .timeline-track-arrows {
   flex: none;
