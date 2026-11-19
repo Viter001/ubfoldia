@@ -111,7 +111,9 @@ try {
   const clip = page.locator(
     '[data-testid="timeline-object-clip"][data-layer-id="' + caption.id + '"]',
   );
-  await clip.click();
+  const pressed = await clip.boundingBox();
+  await page.mouse.move(pressed.x + pressed.width / 2, pressed.y + pressed.height / 2);
+  await page.mouse.down();
   const notice = page.locator('.timeline-notice');
   await notice.waitFor();
   assert.match(await notice.innerText(), /锁定/);
@@ -124,13 +126,20 @@ try {
     'rgb(255, 255, 255)',
   );
   await page.screenshot({ path: join(run, 'locked-track.png') });
-  await notice.waitFor({ state: 'detached', timeout: 3500 });
+  await page.waitForTimeout(2200);
+  assert.ok(await notice.isVisible());
+  await page.mouse.up();
+  await notice.waitFor({ state: 'detached', timeout: 400 });
   assert.ok(await title.getByRole('button', { name: /上移一层/ }).isDisabled());
+  await title.locator('.timeline-track-select').dblclick();
+  const field = page.getByRole('textbox', { name: '轨道名称' });
+  await field.fill('对白');
+  await field.press('Enter');
   await page.evaluate(() => window.studio.invoke('save'));
   const saved = JSON.parse(await readFile(file, 'utf8')).pages[0];
   assert.deepEqual(
     saved.objectTracks.map((t) => t.name),
-    ['插画', '字幕', '底色'],
+    ['插画', '对白', '底色'],
   );
   assert.equal(saved.audioTracks[1].id, audioId);
   assert.equal(saved.layers.find((l) => l.id === caption.id).trackId, caption.trackId);

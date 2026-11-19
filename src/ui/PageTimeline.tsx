@@ -1252,6 +1252,8 @@ export function PageTimeline({
   useLayoutEffect(() => {
     if (pendingDelete && !deleteDialog.current?.open) deleteDialog.current?.showModal();
   }, [pendingDelete]);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const held = useRef(false);
   const pointerAnchor = useRef<NoticePoint | null>(null);
   const draggedHead = useRef<{ group: TrackFamily; id: string } | null>(null);
   const [insertLine, setInsertLine] = useState<{ id: string; after: boolean } | null>(null);
@@ -1378,7 +1380,7 @@ export function PageTimeline({
   }, [page.layers, page.audioClips, selection]);
 
   useEffect(() => {
-    if (!notice) return;
+    if (!notice || held.current) return;
     const timer = setTimeout(() => showNotice(null), 2100);
     return () => clearTimeout(timer);
   }, [notice]);
@@ -1597,6 +1599,33 @@ export function PageTimeline({
     )
       return;
     onCommand({ type: 'track.reorder', pageId: page.id, group, trackId, toIndex });
+  }
+
+  function renameField(group: TrackFamily, track: { id: string; name: string }) {
+    return (
+      <input
+        autoFocus
+        aria-label="轨道名称"
+        style={{ flex: 1, minWidth: 0, width: 0 }}
+        defaultValue={track.name}
+        maxLength={300}
+        onFocus={(e) => e.currentTarget.select()}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === 'Enter') e.currentTarget.blur();
+          if (e.key === 'Escape') {
+            e.currentTarget.value = track.name;
+            e.currentTarget.blur();
+          }
+        }}
+        onBlur={(e) => {
+          const name = e.currentTarget.value.trim();
+          setRenaming(null);
+          if (name && name !== track.name) patchTrack(group, track.id, { name });
+        }}
+      />
+    );
   }
 
   function dragHead(group: TrackFamily, id: string, locked: boolean) {
@@ -2251,13 +2280,27 @@ export function PageTimeline({
     event.preventDefault();
     event.stopPropagation();
     setPlaying(false);
+    function locked(message: string) {
+      const el = event.currentTarget;
+      held.current = true;
+      el.setPointerCapture(event.pointerId);
+      const release = () => {
+        held.current = false;
+        showNotice(null);
+        el.removeEventListener('lostpointercapture', release);
+        inputWindow.removeEventListener('blur', release);
+      };
+      el.addEventListener('lostpointercapture', release);
+      inputWindow.addEventListener('blur', release);
+      setNotice(message);
+    }
     if (kind === 'layer') {
       const layer = page.layers.find((item) => item.id === id);
       if (!layer) return;
       const track = page.objectTracks.find((item) => item.id === layer.trackId);
       if (track?.locked) {
         const index = page.objectTracks.findIndex((item) => item.id === layer.trackId);
-        setNotice(trackLabel(page.objectTracks.length, index) + ' 已锁定，先解锁再移动或裁剪');
+        locked(trackLabel(page.objectTracks.length, index) + ' 已锁定，先解锁再移动或裁剪');
         return;
       }
       // Shift toggles the clip in the selection; a plain press on an already
@@ -2318,7 +2361,7 @@ export function PageTimeline({
     const audioTrack = page.audioTracks.find((item) => item.id === clip.trackId);
     if (audioTrack?.locked) {
       const index = page.audioTracks.findIndex((item) => item.id === clip.trackId);
-      setNotice(audioTrackLabel(index) + ' 已锁定，先解锁再移动或裁剪');
+      locked(audioTrackLabel(index) + ' 已锁定，先解锁再移动或裁剪');
       return;
     }
     let refs = expandGroups(selectedRefs);
@@ -2552,6 +2595,7 @@ export function PageTimeline({
       });
       if (track) {
         if (target.closest('.timeline-head-row')) {
+          actions.push({ label: '重命名轨道', run: () => setRenaming(track.id) });
           const index = tracks.findIndex((item) => item.id === track.id);
           for (const step of [-1, 1])
             actions.push({
@@ -2816,16 +2860,21 @@ export function PageTimeline({
                       data-track-id={track.id}
                       {...headDrop('object', track.id, index)}
                     >
-                      <button
-                        type="button"
-                        className="timeline-track-select"
-                        onClick={() => selectTrack(track.id)}
-                        title={track.name + ' · 对象 ' + number}
-                        {...dragHead('object', track.id, track.locked)}
-                      >
-                        <span className="timeline-track-index">对象 {number}</span>
-                        <strong>{track.name}</strong>
-                      </button>
+                      {renaming === track.id ? (
+                        renameField('object', track)
+                      ) : (
+                        <button
+                          type="button"
+                          className="timeline-track-select"
+                          onClick={() => selectTrack(track.id)}
+                          onDoubleClick={() => setRenaming(track.id)}
+                          title={track.name + ' · 对象 ' + number}
+                          {...dragHead('object', track.id, track.locked)}
+                        >
+                          <span className="timeline-track-index">对象 {number}</span>
+                          <strong>{track.name}</strong>
+                        </button>
+                      )}
                       <TrackArrows
                         label={trackLabel(page.objectTracks.length, index)}
                         index={index}
@@ -2873,16 +2922,21 @@ export function PageTimeline({
                     data-track-id={track.id}
                     {...headDrop('audio', track.id, index)}
                   >
-                    <button
-                      type="button"
-                      className="timeline-track-select"
-                      onClick={() => selectTrack(track.id)}
-                      title={audioTrackLabel(index)}
-                      {...dragHead('audio', track.id, track.locked)}
-                    >
-                      <span className="timeline-track-index">{audioTrackLabel(index)}</span>
-                      <strong>{track.name}</strong>
-                    </button>
+                    {renaming === track.id ? (
+                      renameField('audio', track)
+                    ) : (
+                      <button
+                        type="button"
+                        className="timeline-track-select"
+                        onClick={() => selectTrack(track.id)}
+                        onDoubleClick={() => setRenaming(track.id)}
+                        title={audioTrackLabel(index)}
+                        {...dragHead('audio', track.id, track.locked)}
+                      >
+                        <span className="timeline-track-index">{audioTrackLabel(index)}</span>
+                        <strong>{track.name}</strong>
+                      </button>
+                    )}
                     <TrackArrows
                       label={audioTrackLabel(index)}
                       index={index}
