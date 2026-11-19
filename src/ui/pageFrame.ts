@@ -32,13 +32,15 @@ function fillEmptySide(
   mode: WorkspaceMode,
   side: 'left' | 'right',
 ): Partial<WorkspaceLayout> {
-  const fallback = defaults(mode);
-  if (side === 'left') {
-    if (layout.leftPanels.length) return {};
-    return { leftPanels: fallback.leftPanels, leftTab: fallback.leftTab };
-  }
-  if (layout.rightPanels.length) return {};
-  return { rightPanels: fallback.rightPanels, rightTab: fallback.rightTab };
+  const panels = side === 'left' ? 'leftPanels' : 'rightPanels';
+  if (layout[panels].length) return {};
+  const other = side === 'left' ? 'rightPanels' : 'leftPanels';
+  const candidates = defaults(mode)[panels];
+  const hidden = candidates.filter((id) => !layout[other].includes(id));
+  if (hidden.length) return { [panels]: hidden };
+  const first = candidates[0];
+  if (!first) return {};
+  return { [panels]: [first], [other]: layout[other].filter((id) => id !== first) };
 }
 
 /** Restoring a region only unhides it; its internal split, tabs and ratios stay untouched. */
@@ -70,13 +72,15 @@ export function restoreAllPageRegions(
   layout: WorkspaceLayout,
   mode: WorkspaceMode,
 ): Partial<WorkspaceLayout> {
+  const left = fillEmptySide(layout, mode, 'left');
+  const right = fillEmptySide({ ...layout, ...left }, mode, 'right');
   return {
     leftCollapsed: false,
     rightCollapsed: false,
     topCollapsed: false,
     bottomCollapsed: false,
-    ...fillEmptySide(layout, mode, 'left'),
-    ...fillEmptySide(layout, mode, 'right'),
+    ...left,
+    ...right,
   };
 }
 

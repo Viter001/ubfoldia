@@ -53,26 +53,35 @@ export class AgentService {
       requestId: args.requestId,
       expectedRevision: args.expectedRevision,
     };
-    if (envelope.projectId !== service.project.id) throw Error('PROJECT_MISMATCH');
+    if (envelope.projectId !== service.version.id) throw Error('PROJECT_MISMATCH');
     if (
       typeof envelope.requestId !== 'string' ||
       !envelope.requestId ||
       envelope.requestId.length > 128
     )
       throw Error('INVALID_REQUEST_ID');
-    const key = service.project.id + ':' + envelope.requestId,
+    const key = service.version.id + ':' + envelope.requestId,
       signature = JSON.stringify({ name, args }),
       receipt = this.receipts.get(key);
     if (receipt) {
       if (receipt.signature !== signature) throw Error('REQUEST_REUSED');
       return receipt.result;
     }
-    if (envelope.expectedRevision !== service.project.revision) throw Error('REVISION_CONFLICT');
+    if (envelope.expectedRevision !== service.version.revision) throw Error('REVISION_CONFLICT');
     let result: unknown;
     if (name === 'assets_import') {
       if (!Array.isArray(args.paths) || args.paths.length > 50) throw Error('INVALID_PATHS');
+      const approved: string[] = [];
+      const entries: (ImportResult | number)[] = [];
       for (const path of args.paths) {
-        const actual = await realpath(path);
+        if (typeof path !== 'string') throw Error('INVALID_PATHS');
+        let actual: string;
+        try {
+          actual = await realpath(path);
+        } catch (error) {
+          entries.push({ path, ok: false, error: String(error) });
+          continue;
+        }
         if (
           !session.approvedRoots.some((base) => {
             const rel = relative(base, actual);
@@ -80,14 +89,19 @@ export class AgentService {
           })
         )
           throw Error('SOURCE_NOT_APPROVED：请在工具中授权素材文件夹');
+        entries.push(approved.length);
+        approved.push(actual);
       }
+      const imported = approved.length ? await this.deps.assets.importMany(approved) : [];
       result = {
-        results: await this.deps.assets.importMany(args.paths),
-        revision: service.project.revision,
+        results: entries.map((entry, index) => typeof entry === 'number'
+          ? { ...imported[entry], path: args.paths[index] }
+          : entry),
+        revision: service.version.revision,
       };
     } else if (name === 'project_save') {
       await session.save();
-      result = { revision: service.project.revision, saved: true };
+      result = { revision: service.version.revision, saved: true };
     } else {
       let command: Command;
       if (name === 'pages_add')

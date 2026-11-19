@@ -32,13 +32,18 @@ async function call(name: string, args: unknown) {
       socket.write(JSON.stringify({ id: crypto.randomUUID(), token, name, args }) + '\n'),
     );
     socket.on('error', reject);
+    socket.once('close', () => reject(Error('桌面连接已关闭，未收到完整响应')));
     socket.on('data', (chunk) => {
       buffer += chunk;
       const i = buffer.indexOf('\n');
       if (i >= 0) {
-        socket.end();
-        const response = JSON.parse(buffer.slice(0, i));
-        response.error ? reject(Error(response.error)) : resolve(response.result);
+        socket.destroy();
+        try {
+          const response = JSON.parse(buffer.slice(0, i));
+          response.error ? reject(Error(response.error)) : resolve(response.result);
+        } catch (error) {
+          reject(error);
+        }
       }
     });
   });

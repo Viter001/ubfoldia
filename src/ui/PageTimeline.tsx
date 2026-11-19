@@ -807,6 +807,7 @@ type Draft = {
   offset?: number;
 };
 type Gesture = {
+  refs: ClipRef[];
   kind: 'layer' | 'audio';
   id: string;
   mode: GestureMode;
@@ -1426,18 +1427,16 @@ export function PageTimeline({
   }
 
   function selectRef(ref: ClipRef, additive = false) {
-    setSelectedRefs((current) => {
-      if (!additive) return expandGroups([ref]);
-      const currentKeys = new Set(current.map(clipRefKey));
-      const members = expandGroups([ref]);
-      const allPresent = members.every((member) => currentKeys.has(clipRefKey(member)));
-      const next = allPresent
-        ? current.filter(
-            (item) => !members.some((member) => clipRefKey(member) === clipRefKey(item)),
-          )
-        : [...current, ...members];
-      return expandGroups(next);
-    });
+    const members = expandGroups([ref]);
+    const currentKeys = new Set(selectedRefs.map(clipRefKey));
+    let next = members;
+    if (additive) {
+      const memberKeys = new Set(members.map(clipRefKey));
+      next = members.every((member) => currentKeys.has(clipRefKey(member)))
+        ? selectedRefs.filter((item) => !memberKeys.has(clipRefKey(item)))
+        : expandGroups([...selectedRefs, ...members]);
+    }
+    setSelectedRefs(next);
     if (ref.kind === 'layer') {
       const layer = page.layers.find((item) => item.id === ref.id);
       if (layer) {
@@ -1454,6 +1453,7 @@ export function PageTimeline({
       }
     }
     setNotice('');
+    return next;
   }
 
   function selectLayerClip(layer: Layer, additive = false) {
@@ -1484,13 +1484,17 @@ export function PageTimeline({
     setNotice(group === 'object' ? '已在最上方新增对象轨' : '已在最下方新增音频轨');
   }
 
-  function deleteSelection() {
-    const refs = expandGroups(selectedRefs);
+  function deleteSelection(refs = expandGroups(selectedRefs), cut = false) {
     if (!refs.length) return;
     const locked = refs.find((ref) => clipLocked(page, ref));
     if (locked) {
       setNotice('所在轨道已锁定：' + trackLabelOf(locked));
       return;
+    }
+    if (cut) {
+      const payload = captureClipboard(page, project.id, refs);
+      if (!payload) return;
+      setClipboard(payload);
     }
     onCommand({ type: 'clips.delete', pageId: page.id, clips: refs });
     setSelectedRefs([]);
@@ -1614,11 +1618,9 @@ export function PageTimeline({
       return;
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'x') {
-      const payload = captureClipboard(page, project.id, expandGroups(selectedRefs));
-      if (payload) {
+      if (selectedRefs.length) {
         event.preventDefault();
-        setClipboard(payload);
-        deleteSelection();
+        deleteSelection(expandGroups(selectedRefs), true);
       }
       return;
     }
@@ -2003,7 +2005,7 @@ export function PageTimeline({
 
   function commitGesture(gesture: Gesture) {
     const preview = gesture.preview;
-    const refs = expandGroups(selectedRefs);
+    const refs = gesture.refs;
     if (gesture.mode === 'move' && refs.length > 1) {
       const locked = refs.find((ref) => clipLocked(page, ref));
       if (locked) {
@@ -2063,14 +2065,16 @@ export function PageTimeline({
     const patch: Partial<AudioClip> = {
       trackId: preview.trackId,
       startAt: start,
-      duration: Math.max(MIN_CLIP_SECONDS, end - start),
-      offset: Math.max(0, roundTime(preview.offset ?? gesture.offset, 0.001)),
     };
+    if (gesture.mode !== 'move') {
+      patch.duration = Math.max(MIN_CLIP_SECONDS, end - start);
+      patch.offset = Math.max(0, roundTime(preview.offset ?? gesture.offset, 0.001));
+    }
     const sameTrack = preview.trackId === gesture.originalTrackId;
     const sameStart = Math.abs(start - gesture.originalStart) < 0.001;
     const sameLength =
       Math.abs(end - start - (gesture.originalEnd - gesture.originalStart)) < 0.001;
-    const sameOffset = Math.abs((patch.offset ?? 0) - gesture.offset) < 0.001;
+    const sameOffset = Math.abs((patch.offset ?? gesture.offset) - gesture.offset) < 0.001;
     if (sameTrack && sameStart && sameLength && sameOffset) return;
     onCommand({ type: 'audio.patch', pageId: page.id, clipId: gesture.id, patch });
   }
@@ -2098,16 +2102,18 @@ export function PageTimeline({
       }
       // Shift toggles the clip in the selection; a plain press on an already
       // selected clip keeps the whole set so the drag moves all of it.
-      if (additive) selectLayerClip(layer, true);
-      else if (!selectedRefs.some((ref) => ref.kind === 'layer' && ref.id === layer.id))
-        selectLayerClip(layer);
+      let refs = expandGroups(selectedRefs);
+      if (additive || !refs.some((ref) => ref.kind === kind && ref.id === id))
+        refs = selectRef({ kind, id }, additive);
       else {
         setSelection({ kind: 'layer', id: layer.id });
         onSelectTrack(layer.trackId);
         reportLayer(layer.id);
       }
       const originalEnd = layerClipEnd(page, layer, duration);
+      if (!refs.some((ref) => ref.kind === kind && ref.id === id)) return;
       const gesture: Gesture = {
+        refs,
         kind,
         id,
         mode,
@@ -2155,16 +2161,18 @@ export function PageTimeline({
       setNotice(audioTrackLabel(index) + ' 已锁定，先解锁再移动或裁剪');
       return;
     }
-    if (additive) selectAudioClip(clip, true);
-    else if (!selectedRefs.some((ref) => ref.kind === 'audio' && ref.id === clip.id))
-      selectAudioClip(clip);
+    let refs = expandGroups(selectedRefs);
+    if (additive || !refs.some((ref) => ref.kind === kind && ref.id === id))
+      refs = selectRef({ kind, id }, additive);
     else {
       setSelection({ kind: 'audio', id: clip.id });
       onSelectTrack(clip.trackId);
       reportLayer('');
     }
     const asset = project.assets.find((item) => item.id === clip.assetId);
+    if (!refs.some((ref) => ref.kind === kind && ref.id === id)) return;
     const gesture: Gesture = {
+      refs,
       kind,
       id,
       mode,
@@ -2329,15 +2337,7 @@ export function PageTimeline({
       actions.push({
         label: '剪切',
         disabled: lock,
-        run: () => {
-          const next = captureClipboard(page, project.id, refs);
-          if (!next) return;
-          setClipboard(next);
-          onCommand({ type: 'clips.delete', pageId: page.id, clips: refs });
-          setSelectedRefs([]);
-          setSelection(null);
-          reportLayer('');
-        },
+        run: () => deleteSelection(refs, true),
       });
       actions.push({
         label: '复制',

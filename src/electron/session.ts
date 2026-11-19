@@ -26,11 +26,12 @@ export class ProjectSession {
   private saved = '';
   private roots: string[] = [];
   readonly media = new Map<string, string>();
+  private readonly checkedMedia = new Map<string, { path: string; missing: boolean }>();
 
   constructor(private readonly storage: ProjectStorage = defaultStorage) {}
 
   get project(): Project | null {
-    return this.service?.project ?? null;
+    return this.service?.version ?? null;
   }
 
   get projectRoot() {
@@ -47,7 +48,7 @@ export class ProjectSession {
   }
 
   dirty() {
-    return !!this.service && baseline(this.service.project) !== this.saved;
+    return !!this.service && baseline(this.service.version) !== this.saved;
   }
 
   /** Load first, commit after validation succeeds, so a bad project leaves the old one intact. */
@@ -56,10 +57,11 @@ export class ProjectSession {
     const service = new CommandService(project);
     this.service = service;
     this.root = root;
-    this.saved = baseline(service.project);
+    this.saved = baseline(service.version);
     this.roots = [];
     this.media.clear();
-    return service.project;
+    this.checkedMedia.clear();
+    return service.version;
   }
 
   /** Persist a new project then adopt it through the same validated open path. */
@@ -70,8 +72,8 @@ export class ProjectSession {
 
   async save(): Promise<void> {
     const service = this.active();
-    await this.storage.saveProject(this.root, service.project);
-    this.saved = baseline(service.project);
+    await this.storage.saveProject(this.root, service.version);
+    this.saved = baseline(service.version);
   }
 
   approveRoot(root: string) {
@@ -82,16 +84,39 @@ export class ProjectSession {
     this.roots = [];
   }
 
+  async mediaPath(key: string): Promise<string | null> {
+    const path = this.media.get(key);
+    if (!path) return null;
+    try {
+      return await this.storage.checkedAssetPath(this.root, path);
+    } catch {
+      if (this.media.get(key) === path) {
+        this.media.delete(key);
+        this.checkedMedia.set(key, { path, missing: true });
+      }
+      return null;
+    }
+  }
+
   /** Refresh the media path cache and report assets whose files cannot be read. */
-  async state(): Promise<State> {
+  async state(refreshMedia = true): Promise<State> {
     const missing: string[] = [];
     if (this.service) {
-      const project = this.service.project;
+      const project = this.service.version;
       for (const asset of project.assets) {
+        const key = `${project.id}/${asset.id}`;
+        const cached = this.checkedMedia.get(key);
+        if (!refreshMedia && cached?.path === asset.path) {
+          if (cached.missing) missing.push(asset.id);
+          continue;
+        }
         try {
-          const path = await this.storage.checkedAssetPath(this.root, asset.path);
-          this.media.set(`${project.id}/${asset.id}`, path);
+          await this.storage.checkedAssetPath(this.root, asset.path);
+          this.media.set(key, asset.path);
+          this.checkedMedia.set(key, { path: asset.path, missing: false });
         } catch {
+          this.media.delete(key);
+          this.checkedMedia.set(key, { path: asset.path, missing: true });
           missing.push(asset.id);
         }
       }

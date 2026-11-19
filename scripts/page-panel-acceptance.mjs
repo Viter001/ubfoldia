@@ -107,6 +107,24 @@ try {
   assert.equal(await top.locator('.page-region-leaf').count(), 1);
   assert.equal(await revision(), before);
   await page.screenshot({ path: join(dir, 'main-page-panels.png') });
+  await page.evaluate(() => {
+    const key = 'ubfoldia.workspace-layout.v2';
+    const stored = JSON.parse(localStorage.getItem(key));
+    stored.page.leftPanels.push(...stored.page.rightPanels);
+    stored.page.rightPanels = [];
+    localStorage.setItem(key, JSON.stringify(stored));
+  });
+  await page.reload();
+  if (await page.getByRole('button', { name: /页面编辑/ }).isVisible()) {
+    const card = page.locator('.react-flow__node').first();
+    if (await card.isVisible()) await card.click();
+    await page.getByRole('button', { name: /页面编辑/ }).click();
+  }
+  await panelTab.click();
+  assert.equal(await ribbon.getByTestId('page-h-toggle-right').getAttribute('aria-pressed'), 'false');
+  await toggle('right');
+  await page.getByTestId('page-h-region-right').waitFor();
+  assert.equal(await ribbon.getByTestId('page-h-toggle-right').getAttribute('aria-pressed'), 'true');
   await page.getByRole('button', { name: /返回流程/ }).click();
   await page.locator('.react-flow__node').first().waitFor();
   assert.deepEqual(errors, []);

@@ -1,15 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createProject } from '../src/core/project.ts';
+import { createProject, MAX_PROJECT_ASSETS } from '../src/core/project.ts';
 import { AssetService } from '../src/electron/assets.ts';
 import { ProjectSession } from '../src/electron/session.ts';
 import { saveProject } from '../src/electron/storage.ts';
 import type { ImportProgress } from '../src/shared/studio.ts';
 
 const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+
+test('registration failure removes only the newly copied asset', async (t) => {
+  const f = await fixture(t);
+  const file = join(f.base, 'cover.png');
+  await writeFile(file, png);
+  assert.ok((await f.assets.importMany([file]))[0].ok);
+  const directory = join(f.project, 'assets');
+  const before = await readdir(directory);
+  t.mock.method(f.session.active(), 'execute', () => { throw Error('registration failed'); });
+  assert.equal((await f.assets.importMany([file]))[0].ok, false);
+  assert.deepEqual(await readdir(directory), before);
+  assert.equal(f.session.active().project.assets.length, 1);
+  const full = f.session.active().snapshot();
+  while (full.assets.length < MAX_PROJECT_ASSETS)
+    full.assets.push({ ...full.assets[0], id: 'capacity-' + full.assets.length });
+  await saveProject(f.project, full);
+  await f.session.open(f.project);
+  const attempt = (await f.assets.importMany([file]))[0];
+  assert.equal(attempt.ok, false);
+  assert.match(attempt.error ?? '', /数量已达上限/);
+  assert.deepEqual(await readdir(directory), before);
+});
 const wav = Buffer.concat([
   Buffer.from('RIFF'),
   Buffer.from([0, 0, 0, 0]),

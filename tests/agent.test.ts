@@ -108,10 +108,13 @@ test('assets_import requires an authorized root and copies approved files into t
   f.session.approveRoot(allowed);
   const result = (await f.agent.call('assets_import', {
     ...envelope(f.session, 'allowed', 0),
-    paths: [join(allowed, 'cover.png')],
+    paths: [join(allowed, 'moved.png'), join(allowed, 'cover.png')],
   })) as { results: { path: string; assetId?: string; ok: boolean }[]; revision: number };
   assert.equal(result.revision, 1);
-  assert.equal(result.results[0].ok, true);
+  assert.deepEqual(result.results.map(({ path, ok }) => [path, ok]), [
+    [join(allowed, 'moved.png'), false],
+    [join(allowed, 'cover.png'), true],
+  ]);
   const asset = f.session.active().project.assets[0];
   assert.equal(asset.kind, 'image');
   assert.equal(asset.width, 4);

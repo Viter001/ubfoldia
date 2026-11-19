@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProject } from '../src/core/project.ts';
@@ -92,4 +92,18 @@ test('state reports missing assets without caching their media path', async (t) 
   const state = await session.state();
   assert.deepEqual(state.missing, ['cover']);
   assert.equal(session.media.size, 0);
+  const key = project.id + '/cover';
+  const file = join(dir, 'assets', 'cover.png');
+  await mkdir(join(dir, 'assets'), { recursive: true });
+  await writeFile(file, 'cover');
+  assert.deepEqual((await session.state(false)).missing, ['cover']);
+  await session.state();
+  assert.ok(await session.mediaPath(key));
+  await rm(file);
+  assert.equal(await session.mediaPath(key), null);
+  assert.deepEqual((await session.state(false)).missing, ['cover']);
+  assert.equal(session.media.has(key), false);
+  await writeFile(file, 'restored');
+  await session.state();
+  assert.ok(await session.mediaPath(key));
 });

@@ -511,6 +511,27 @@ test('page playback duration follows scene motion and voice, not looping music',
   assert.equal(pagePlaybackDuration(service.project, service.project.pages[0]), 6);
 });
 
+test('muting and unmuting a track changes preview completion without trimming the clip', () => {
+  const { service, pageId } = pageService();
+  service.execute({ type: 'layer.add', pageId, kind: 'text', at: 0, duration: 2 });
+  const trackId = service.project.pages[0].audioTracks[0].id;
+  service.execute({
+    type: 'audio.add',
+    pageId,
+    assetId: audioAsset.id,
+    trackId,
+    at: 8,
+    duration: 12,
+  });
+  const duration = () => pagePlaybackDuration(service.project, service.project.pages[0]);
+  assert.equal(duration(), 20);
+  service.execute({ type: 'track.patch', pageId, group: 'audio', trackId, patch: { muted: true } });
+  assert.equal(duration(), 2);
+  assert.equal(pageExtent(service.project.pages[0]), 20);
+  service.execute({ type: 'track.patch', pageId, group: 'audio', trackId, patch: { muted: false } });
+  assert.equal(duration(), 20);
+});
+
 test('sound timers can be disposed on navigation without firing', async () => {
   const schedule = new SoundSchedule();
   let fired = 0;

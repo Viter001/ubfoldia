@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain, dialog, protocol, net as electronNet } from 'electron';
-import { join, isAbsolute } from 'node:path';
+import { join, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -33,10 +33,19 @@ let win: BrowserWindow, decoder: BrowserWindow;
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => {
+  const pendingProjects: string[] = [];
+  let openRequestedProject: ((path: string) => Promise<void>) | undefined;
+  app.on('second-instance', (_, argv, cwd) => {
     if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
+    }
+    const argument = argv.find((value) => value.startsWith('--project='));
+    if (argument?.slice(10)) {
+      const path = resolve(cwd, argument.slice(10));
+      if (openRequestedProject) void openRequestedProject(path);
+      else pendingProjects.push(path);
     }
   });
   app
@@ -147,7 +156,7 @@ else {
       };
 
       async function publish(): Promise<State> {
-        const snapshot = await session.state();
+        const snapshot = await session.state(false);
         if (win && !win.isDestroyed() && !win.webContents.isDestroyed())
           win.webContents.send('state', snapshot);
         return snapshot;
@@ -213,7 +222,7 @@ else {
 
       protocol.handle('book-asset', async (request) => {
         const u = new URL(request.url),
-          path = session.media.get(u.hostname + u.pathname);
+          path = await session.mediaPath(u.hostname + u.pathname);
         if (!path) return new Response('missing', { status: 404 });
         return electronNet.fetch(pathToFileURL(path).href);
       });
@@ -289,6 +298,20 @@ else {
       if (initial) await router.openProjectAt(initial.slice(10));
       await win.loadFile(join(__dirname, '../dist/index.html'));
       await publish();
+      openRequestedProject = async (path) => {
+        try {
+          await flusher.flush();
+          await queue.run(async () => {
+            if (session.projectRoot && resolve(session.projectRoot) === path) return;
+            if (!(await leave.mayLeave('open'))) return;
+            await router.openProjectAt(path);
+            await publish();
+          });
+        } catch (error) {
+          dialog.showErrorBox('无法打开工程', String(error));
+        }
+      };
+      for (const path of pendingProjects.splice(0)) await openRequestedProject(path);
 
       const pipe = agentPipePath(process.platform, process.pid, app.getPath('temp')),
         token = randomBytes(32).toString('hex');

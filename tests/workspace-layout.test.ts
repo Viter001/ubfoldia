@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { restorePageRegion, restoreAllPageRegions } from '../src/ui/pageFrame.ts';
 import {
   LEGACY_STORAGE_KEY,
   MAX_USER_PRESETS,
@@ -26,6 +27,19 @@ import {
 } from '../src/ui/workspaceLayout.ts';
 
 const readFrom = (value: string | null) => readLayouts({ getItem: () => value });
+
+test('restoring an empty right region rehomes a panel once and preserves the other tabs', () => {
+  const base = defaults('page');
+  const leftPanels = [...base.leftPanels, ...base.rightPanels];
+  const empty = normalizeLayout({ ...base, leftPanels, rightPanels: [], leftTab: 'assets' }, 'page');
+  for (const patch of [restorePageRegion(empty, 'page', 'right'), restoreAllPageRegions(empty, 'page')]) {
+    const restored = normalizeLayout({ ...empty, ...patch }, 'page');
+    assert.deepEqual(restored.rightPanels, ['page']);
+    assert.deepEqual(restored.leftPanels, leftPanels.filter((id) => id !== 'page'));
+    assert.equal(restored.leftTab, 'assets');
+    assert.equal(restored.rightTab, 'page');
+  }
+});
 
 test('panel registry and per-mode defaults define the page and flow layout', () => {
   assert.deepEqual(

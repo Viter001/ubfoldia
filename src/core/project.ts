@@ -31,6 +31,7 @@ import {
   type TimelineClipboard,
 } from './timeline-clipboard';
 export { PAGE_TIME_LIMIT };
+export const MAX_PROJECT_ASSETS = 10000;
 const id = z.string().min(1).max(128);
 const number = z.number().finite();
 const effect = z
@@ -302,7 +303,7 @@ export const projectSchema = z
     height: number.int().min(200).max(4096),
     startPageId: id.nullable(),
     pages: z.array(page).max(1000),
-    assets: z.array(asset).max(10000),
+    assets: z.array(asset).max(MAX_PROJECT_ASSETS),
   })
   .strict();
 const pagePatchSchema = z
@@ -605,7 +606,12 @@ function parseCommand(input: unknown): Command {
   if (typeof type !== 'string' || !commandTypes.has(type)) throw Error('未知命令');
   const parsed = commandSchema.safeParse(input);
   if (!parsed.success) throw Error('INVALID_COMMAND');
-  return parsed.data as Command;
+  const command = parsed.data;
+  if (command.type === 'track.patch') {
+    const unsupported = command.group === 'object' ? 'muted' : 'visible';
+    if (unsupported in command.patch) throw Error('INVALID_COMMAND');
+  }
+  return command as Command;
 }
 export type Project = z.infer<typeof projectSchema>;
 export type Page = Project['pages'][number];
@@ -778,14 +784,22 @@ function assignDefaultTracks(page: Page, assets: Map<string, Asset>) {
   // Assign from the front-most layer backwards so the old flat stack keeps its
   // visual order while each legacy layer lands on a distinct track.
   const missing = page.layers.filter((layer) => !layer.trackId);
-  for (let index = missing.length - 1; index >= 0; index -= 1) {
-    const layer = missing[index];
-    let track = page.objectTracks.find((candidate) => !layersOnTrack(page, candidate.id).length);
-    if (!track) {
-      track = newObjectTrack();
-      page.objectTracks.push(track);
+  if (missing.length) {
+    // Index occupied tracks once instead of rescanning every track and layer
+    // per missing layer; an already-assigned page never builds these indexes.
+    const occupied = new Set<string>();
+    for (const layer of page.layers) if (layer.trackId) occupied.add(layer.trackId);
+    const free = page.objectTracks.filter((track) => !occupied.has(track.id));
+    let nextFree = 0;
+    for (let index = missing.length - 1; index >= 0; index -= 1) {
+      let track = free[nextFree];
+      if (track) nextFree += 1;
+      else {
+        track = newObjectTrack();
+        page.objectTracks.push(track);
+      }
+      missing[index].trackId = track.id;
     }
-    layer.trackId = track.id;
   }
   sortLayersByTrack(page);
   const audioTracks = new Set(page.audioTracks.map((track) => track.id));
@@ -924,11 +938,10 @@ function requireUnlockedClips(page: Page, refs: readonly ClipRef[]): void {
   }
 }
 
+type TrackRange = { start: number; end: number; moved: boolean };
+
 /** Sweep sorted final ranges; refuse when a moved clip collides with anything. */
-function assertTrackRanges(
-  trackName: string,
-  ranges: Array<{ start: number; end: number; moved: boolean }>,
-): void {
+function assertTrackRanges(trackName: string, ranges: TrackRange[]): void {
   ranges.sort((left, right) => left.start - right.start);
   let maxEnd = Number.NEGATIVE_INFINITY;
   let maxMoved = false;
@@ -1005,38 +1018,29 @@ function applyClipMoves(page: Page, moves: readonly ClipMoveInput[]): void {
       throw Error('GROUP_MOVE');
   }
   const extent = pageExtent(page);
-  const objectTracks = new Set<string>();
-  const audioTracks = new Set<string>();
-  for (const final of finals.values())
-    if (final.ref.kind === 'layer') objectTracks.add(final.trackId);
-    else audioTracks.add(final.trackId);
-  for (const trackId of objectTracks) {
-    const track = page.objectTracks.find((item) => item.id === trackId);
-    if (!track) continue;
-    const ranges = page.layers
-      .filter((layer) => layer.trackId === trackId)
-      .map((layer) => {
-        const final = finals.get(clipRefKey({ kind: 'layer', id: layer.id }));
-        const start = final ? final.start : layer.appearAt;
-        return {
-          start,
-          end: layer.duration === null ? Math.max(extent, start) : start + layer.duration,
-          moved: Boolean(final),
-        };
-      });
-    assertTrackRanges(track.name, ranges);
+  const destinationRanges = new Map<string, TrackRange[]>();
+  for (const final of finals.values()) destinationRanges.set(final.trackId, []);
+  for (const layer of page.layers) {
+    const final = finals.get(clipRefKey({ kind: 'layer', id: layer.id }));
+    const start = final?.start ?? layer.appearAt;
+    destinationRanges.get(final?.trackId ?? layer.trackId)?.push({
+      start,
+      end: layer.duration === null ? Math.max(extent, start) : start + layer.duration,
+      moved: Boolean(final),
+    });
   }
-  for (const trackId of audioTracks) {
-    const track = page.audioTracks.find((item) => item.id === trackId);
-    if (!track) continue;
-    const ranges = page.audioClips
-      .filter((clip) => clip.trackId === trackId)
-      .map((clip) => {
-        const final = finals.get(clipRefKey({ kind: 'audio', id: clip.id }));
-        const start = final ? final.start : clip.startAt;
-        return { start, end: start + clip.duration, moved: Boolean(final) };
-      });
-    assertTrackRanges(track.name, ranges);
+  for (const clip of page.audioClips) {
+    const final = finals.get(clipRefKey({ kind: 'audio', id: clip.id }));
+    const start = final?.start ?? clip.startAt;
+    destinationRanges.get(final?.trackId ?? clip.trackId)?.push({
+      start,
+      end: start + clip.duration,
+      moved: Boolean(final),
+    });
+  }
+  for (const track of [...page.objectTracks, ...page.audioTracks]) {
+    const ranges = destinationRanges.get(track.id);
+    if (ranges) assertTrackRanges(track.name, ranges);
   }
   let touchedLayers = false;
   for (const final of finals.values()) {
@@ -1054,8 +1058,21 @@ function applyClipMoves(page: Page, moves: readonly ClipMoveInput[]): void {
   if (touchedLayers) sortLayersByTrack(page);
 }
 
+function freezeVersion<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const child of Object.values(value)) freezeVersion(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
 export class CommandService {
-  project: Project;
+  private current: Project;
+  get version(): Project { return this.current; }
+  get project(): Project {
+    if (Object.isFrozen(this.current)) this.current = this.snapshot();
+    return this.current;
+  }
   private past: Project[] = [];
   private future: Project[] = [];
   private receipts = new Map<
@@ -1063,10 +1080,10 @@ export class CommandService {
     { signature: string; result: { id?: string; revision: number } }
   >();
   constructor(project: Project) {
-    this.project = validateProject(project);
+    this.current = freezeVersion(validateProject(project));
   }
   snapshot() {
-    return structuredClone(this.project);
+    return structuredClone(this.version);
   }
   get canUndo() {
     return this.past.length > 0;
@@ -1079,7 +1096,7 @@ export class CommandService {
     const signature = JSON.stringify(command);
     if (envelope !== undefined) {
       if (!envelope || typeof envelope !== 'object') throw Error('INVALID_ENVELOPE');
-      if (envelope.projectId !== this.project.id) throw Error('PROJECT_MISMATCH');
+      if (envelope.projectId !== this.version.id) throw Error('PROJECT_MISMATCH');
       if (
         typeof envelope.requestId !== 'string' ||
         !envelope.requestId ||
@@ -1093,15 +1110,22 @@ export class CommandService {
         if (prior.signature !== signature) throw Error('REQUEST_REUSED');
         return prior.result;
       }
-      if (envelope.expectedRevision !== this.project.revision)
+      if (envelope.expectedRevision !== this.version.revision)
         throw Error('REVISION_CONFLICT：请重新读取工程');
     }
-    const p = this.snapshot();
+    const externallyMutable = !Object.isFrozen(this.version);
+    const previous = externallyMutable ? freezeVersion(this.snapshot()) : this.version;
+    const metadataOnly = !externallyMutable && command.type === 'page.patch' &&
+      Object.entries(command.patch).every(([key, value]) =>
+        value !== undefined && ['name', 'position', 'background', 'transition'].includes(key));
+    const p = { ...previous, pages: [...previous.pages], assets: previous.assets };
     let resultId: string | undefined;
     const getPage = (i: string) => {
-      const found = p.pages.find((x) => x.id === i);
-      if (!found) throw Error('页面不存在');
-      return found;
+      const index = p.pages.findIndex((page) => page.id === i);
+      if (index < 0) throw Error('页面不存在');
+      const page = p.pages[index];
+      if (Object.isFrozen(page)) p.pages[index] = metadataOnly ? { ...page } : structuredClone(page);
+      return p.pages[index];
     };
     switch (command.type) {
       case 'page.add': {
@@ -1136,7 +1160,9 @@ export class CommandService {
       case 'page.delete':
         getPage(command.pageId);
         p.pages = p.pages.filter((x) => x.id !== command.pageId);
-        for (const pg of p.pages) pg.exits = pg.exits.filter((e) => e.target !== command.pageId);
+        p.pages = p.pages.map((pg) => pg.exits.some((exit) => exit.target === command.pageId)
+          ? { ...pg, exits: pg.exits.filter((exit) => exit.target !== command.pageId) }
+          : pg);
         if (p.startPageId === command.pageId) p.startPageId = null;
         break;
       case 'page.patch': {
@@ -1559,31 +1585,36 @@ export class CommandService {
         break;
       }
       case 'asset.add':
-        p.assets.push(command.asset);
+        p.assets = [...p.assets, command.asset];
         resultId = command.asset.id;
         break;
       default:
         throw Error('未知命令');
     }
     p.revision++;
-    const validated = validateProject(p);
-    this.past.push(this.snapshot());
+    const validated = metadataOnly ? p : validateProject(p);
+    if (!metadataOnly && !externallyMutable) {
+      validated.pages = validated.pages.map((page, index) =>
+        Object.isFrozen(p.pages[index]) ? p.pages[index] : page);
+      if (p.assets === previous.assets) validated.assets = previous.assets;
+    }
+    this.past.push(previous);
     if (this.past.length > 100) this.past.shift();
     this.future = [];
-    this.project = validated;
+    this.current = freezeVersion(validated);
     const result = { id: resultId, revision: p.revision };
     if (envelope) this.receipts.set(envelope.requestId, { signature, result });
     return result;
   }
   undo() {
     if (!this.canUndo) return;
-    this.future.push(this.snapshot());
-    this.project = { ...this.past.pop()!, revision: this.project.revision + 1 };
+    this.future.push(Object.isFrozen(this.version) ? this.version : freezeVersion(this.snapshot()));
+    this.current = Object.freeze({ ...this.past.pop()!, revision: this.version.revision + 1 });
   }
   redo() {
     if (!this.canRedo) return;
-    this.past.push(this.snapshot());
-    this.project = { ...this.future.pop()!, revision: this.project.revision + 1 };
+    this.past.push(Object.isFrozen(this.version) ? this.version : freezeVersion(this.snapshot()));
+    this.current = Object.freeze({ ...this.future.pop()!, revision: this.version.revision + 1 });
   }
 }
 export function issues(p: Project): Map<string, string[]> {

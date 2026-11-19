@@ -11,6 +11,25 @@ const envelope = (
 ): Envelope => ({ projectId: s.project.id, requestId, expectedRevision });
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+test('page edits share unchanged data while undo remains isolated from mutable callers', () => {
+  const service = fresh();
+  const pageId = addPage(service, 'A');
+  addPage(service, 'B');
+  const before = service.version;
+  service.execute({ type: 'page.patch', pageId, patch: { name: 'new' } });
+  assert.equal(service.version.pages[1], before.pages[1]);
+  assert.equal(service.version.pages[0].layers, before.pages[0].layers);
+  assert.equal(before.pages[0].name, 'A');
+  const outside = service.project;
+  outside.pages[0].name = 'external';
+  service.execute({ type: 'page.patch', pageId, patch: { name: 'final' } });
+  outside.pages[0].name = 'late';
+  service.undo();
+  assert.equal(service.version.pages[0].name, 'external');
+  service.redo();
+  assert.equal(service.version.pages[0].name, 'final');
+});
+
 test('runtime payloads cannot patch ids, types, layers, or unknown command fields', () => {
   const s = fresh();
   const pageId = addPage(s, 'A'),
@@ -31,6 +50,26 @@ test('runtime payloads cannot patch ids, types, layers, or unknown command field
   }
   assert.deepEqual(s.snapshot(), before);
   assert.equal(s.project.revision, revision);
+});
+
+test('track patches reject fields from the other track kind and preserve redo', () => {
+  const service = fresh();
+  const pageId = addPage(service, 'A');
+  addPage(service, 'B');
+  service.undo();
+  const before = service.snapshot();
+  const page = before.pages[0];
+  for (const payload of [
+    { group: 'object', trackId: page.objectTracks[0].id, patch: { locked: true, muted: false } },
+    { group: 'audio', trackId: page.audioTracks[0].id, patch: { visible: false } },
+  ]) {
+    const command = { type: 'track.patch', pageId, ...payload } as Command;
+    assert.throws(() => service.execute(command), /INVALID_COMMAND/);
+    assert.deepEqual(service.project, before);
+    assert.equal(service.canRedo, true);
+  }
+  service.redo();
+  assert.equal(service.project.pages[1].name, 'B');
 });
 
 test('allowed page and layer patches still work without changing stable ids', () => {

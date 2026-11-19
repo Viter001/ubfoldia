@@ -1,5 +1,5 @@
 import type { Layer, Motion, Page, Project, Track } from './project';
-import { MILLISECOND, roundMilliseconds } from './timeline-model';
+import { audioClipPlayable, MILLISECOND, roundMilliseconds } from './timeline-model';
 
 /** Default transform origin used when an old project has no pivot yet. */
 export const DEFAULT_PIVOT = { x: 0.5, y: 0.5 } as const;
@@ -255,7 +255,7 @@ export function pagePlaybackDuration(project: Project, page: Page): number {
   let end = 0;
   for (const layer of page.layers) end = Math.max(end, layerPlaybackEnd(layer));
   for (const clip of page.audioClips) {
-    if (clip.loop || !clip.enabled) continue;
+    if (clip.loop || !audioClipPlayable(page, clip)) continue;
     end = Math.max(end, clip.startAt + clip.duration);
   }
   // Legacy fields are normally migrated on validation, but keep the fallback

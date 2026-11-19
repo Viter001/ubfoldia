@@ -4,7 +4,7 @@ import type { Project } from '../core/project';
 
 const decoded = new Map<string, Promise<number[]>>();
 
-function waveform(project: Project, assetId: string): Promise<number[]> {
+export function waveform(project: Project, assetId: string): Promise<number[]> {
   const key = project.id + ':' + assetId;
   let pending = decoded.get(key);
   if (!pending) {
@@ -29,7 +29,10 @@ function waveform(project: Project, assetId: string): Promise<number[]> {
       } finally {
         await context.close();
       }
-    })();
+    })().catch((error) => {
+      decoded.delete(key);
+      throw error;
+    });
     decoded.set(key, pending);
   }
   return pending;

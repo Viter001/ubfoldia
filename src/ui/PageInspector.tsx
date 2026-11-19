@@ -121,14 +121,15 @@ export function PageInspector({
                   <textarea
                     key={layer.text}
                     defaultValue={layer.text}
-                    onBlur={(event) =>
+                    onBlur={(event) => {
+                      if (event.currentTarget.value === (layer.text ?? '')) return;
                       onCommand({
                         type: 'layer.patch',
                         pageId: page.id,
                         layerId: layer.id,
-                        patch: { text: event.target.value },
-                      })
-                    }
+                        patch: { text: event.currentTarget.value },
+                      });
+                    }}
                   />
                 </label>
                 <Field

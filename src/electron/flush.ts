@@ -2,7 +2,7 @@ export type StateSync = { ok: boolean; error?: string };
 
 /**
  * Blur the focused editor so its blur handler commits the pending edit before
- * the following state read acts as a queue barrier.
+ * the following queue barrier completes.
  */
 export async function flushFocusedEditor(
   active: { blur(): void } | null,
@@ -22,6 +22,7 @@ export type FlushCoordinatorOptions = {
 };
 
 type FlushWaiter = {
+  armTimeout: () => ReturnType<typeof setTimeout>;
   resolve: () => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -45,11 +46,12 @@ export class FlushCoordinator {
     }
     return new Promise<void>((resolve, reject) => {
       const id = (this.options.id ?? (() => crypto.randomUUID()))();
-      const timer = setTimeout(() => {
+      const armTimeout = () => setTimeout(() => {
         if (!this.waiters.delete(id)) return;
         reject(Error('编辑器未响应，未执行保存或关闭'));
       }, this.timeoutMs);
-      this.waiters.set(id, { resolve, reject, timer });
+      const timer = armTimeout();
+      this.waiters.set(id, { resolve, reject, timer, armTimeout });
       try {
         this.options.send(id);
       } catch (error) {
@@ -58,6 +60,17 @@ export class FlushCoordinator {
         reject(error instanceof Error ? error : Error(String(error)));
       }
     });
+  }
+
+  async waitForQueue(id: string, barrier: () => Promise<void>) {
+    const waiter = this.waiters.get(id);
+    if (!waiter) throw Error('编辑器同步请求已过期');
+    clearTimeout(waiter.timer);
+    try {
+      await barrier();
+    } finally {
+      if (this.waiters.get(id) === waiter) waiter.timer = waiter.armTimeout();
+    }
   }
 
   settle(id: string, error?: string) {

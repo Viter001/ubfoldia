@@ -10,18 +10,24 @@ function listen<T>(channel: string, callback: (value: T) => void) {
 }
 
 // Flush the focused DOM editor before the main process saves or closes.
-// The state request is a queue barrier after the blur-triggered edit command.
+// The barrier follows the blur-triggered edit in the main process queue.
+let editorHooks: { blur: () => void; error: () => Promise<string | null> } | undefined;
 ipcRenderer.on('flush-editor', async (_, requestId: string) => {
   try {
+    editorHooks?.blur();
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const error = await flushFocusedEditor(active, () => ipcRenderer.invoke('studio', 'state'));
-    ipcRenderer.send('flush-editor-done', requestId, error);
+    const error = await flushFocusedEditor(active, () => ipcRenderer.invoke('flush-editor-barrier', requestId));
+    ipcRenderer.send('flush-editor-done', requestId, error ?? await editorHooks?.error());
   } catch (error) {
     ipcRenderer.send('flush-editor-done', requestId, String(error));
   }
 });
 
 contextBridge.exposeInMainWorld('studio', {
+  registerEditors: (blur: () => void, error: () => Promise<string | null>) => {
+    editorHooks = { blur, error };
+    return () => { editorHooks = undefined; };
+  },
   // Read-only platform hint used for renderer-side window chrome decisions.
   platform: process.platform,
   setTitleBarTheme: (theme: {

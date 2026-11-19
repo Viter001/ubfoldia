@@ -1104,9 +1104,6 @@ small {
   from {
     opacity: 0;
   }
-  to {
-    opacity: 1;
-  }
 }
 @media (max-width: 1150px) {
   .inspector {

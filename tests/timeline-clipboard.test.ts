@@ -618,6 +618,41 @@ test('batch move crosses tracks and keeps layer order aligned with the new track
   assert.equal(layerOf(service, clip).appearAt, 1);
 });
 
+for (const kind of ['layer', 'audio'] as const) {
+  test(`batch ${kind} moves validate destination occupancy atomically`, () => {
+    const { service, pageId } = pageService();
+    const page = pageOf(service);
+    const [first, second, third] = kind === 'layer' ? page.objectTracks : page.audioTracks;
+    const add = kind === 'layer' ? addLayer : addAudio;
+    const left = { kind, id: add(service, pageId, 0, 2, first.id) };
+    const right = { kind, id: add(service, pageId, 0, 2, second.id) };
+    add(service, pageId, 6, 2, third.id);
+    service.execute({ type: 'clips.group', pageId, clips: [left, right] });
+    service.execute({ type: 'page.patch', pageId, patch: { name: 'redo marker' } });
+    service.undo();
+    const before = service.snapshot();
+    function move(leftTrack: string, rightTrack: string, start: number) {
+      return service.execute({
+        type: 'clips.move',
+        pageId,
+        moves: [
+          { clip: left, trackId: leftTrack, start },
+          { clip: right, trackId: rightTrack, start },
+        ],
+      });
+    }
+    assert.throws(() => move(second.id, third.id, 6), /CLIP_OVERLAP/);
+    assert.throws(() => move(third.id, third.id, 4), /CLIP_OVERLAP/);
+    assert.deepEqual(service.snapshot(), before);
+    assert.equal(service.canRedo, true);
+    move(second.id, first.id, 0);
+    move(second.id, third.id, 4);
+    const reopened = validateProject(JSON.parse(JSON.stringify(service.project))).pages[0];
+    const clips = kind === 'layer' ? reopened.layers : reopened.audioClips;
+    assert.equal(clips.find((clip) => clip.id === right.id)?.trackId, third.id);
+  });
+}
+
 test('clip selection span includes gaps and rounding helpers agree on milliseconds', () => {
   const { service, pageId } = pageService();
   const a = addLayer(service, pageId, 2, 1);

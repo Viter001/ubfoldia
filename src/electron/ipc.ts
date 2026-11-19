@@ -23,6 +23,11 @@ export function registerStudioIpc(options: {
   leave: LeaveCoordinator;
   router: StudioRouter;
 }) {
+  options.ipcMain.handle('flush-editor-barrier', async (event, id) => {
+    if (!options.trusted(event) || typeof id !== 'string') throw Error('INVALID_SENDER');
+    await options.flusher.waitForQueue(id, () => options.queue.run(() => undefined));
+    return { ok: true };
+  });
   options.ipcMain.on('flush-editor-done', (event, id, error) => {
     if (!options.trusted(event) || typeof id !== 'string') return;
     options.flusher.settle(id, typeof error === 'string' ? error : undefined);

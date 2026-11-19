@@ -405,8 +405,107 @@ export function FlowWorkspace({
     [flowRef],
   );
 
+  function commitPositions(draggedId: string, current: typeof nodes, keyboard = false) {
+    const draggedNode = current.find((node) => node.id === draggedId);
+    if (!draggedNode) return;
+    const selected = new Set(
+      selectedPageIds.includes(draggedId) ? selectedPageIds : [draggedId],
+    );
+    selected.add(draggedId);
+    const targetX = snapXToColumn(draggedNode.position.x);
+    const otherNodes = current.filter((node) => !selected.has(node.id));
+    const draggedPage = project.pages.find((page) => page.id === draggedNode.id);
+    const draggedHeight =
+      draggedNode.measured?.height ??
+      PAGE_CARD_BASE_HEIGHT + (draggedPage?.exits.length ?? 0) * PAGE_EXIT_HEIGHT;
+    const otherPages = otherNodes.map((node) => ({
+      id: node.id,
+      position: node.position,
+      height:
+        node.measured?.height ??
+        PAGE_CARD_BASE_HEIGHT +
+          (project.pages.find((page) => page.id === node.id)?.exits.length ?? 0) *
+            PAGE_EXIT_HEIGHT,
+    }));
+    const targetY = keyboard ? draggedNode.position.y : snapYToAdjacentCard(
+      draggedNode.position.y,
+      targetX,
+      draggedHeight,
+      otherPages,
+    );
+    const delta = {
+      x: targetX - draggedNode.position.x,
+      y: targetY - draggedNode.position.y,
+    };
+    if (!allowOverlap) {
+      const group = current
+        .filter((node) => selected.has(node.id))
+        .map((node) => {
+          const page = project.pages.find((item) => item.id === node.id);
+          return {
+            id: node.id,
+            x: node.position.x + delta.x,
+            y: node.position.y + delta.y,
+            height:
+              node.measured?.height ??
+              PAGE_CARD_BASE_HEIGHT + (page?.exits.length ?? 0) * PAGE_EXIT_HEIGHT,
+          };
+        });
+      const others = otherPages.map((page) => ({
+        id: page.id,
+        x: page.position.x,
+        y: page.position.y,
+        height: page.height,
+      }));
+      delta.y += resolveVerticalCollisions(group, others);
+    }
+    setSnapGuide(null);
+    const updates: Array<{ pageId: string; position: { x: number; y: number } }> = [];
+    const nextPositions = new Map<string, { x: number; y: number }>();
+    for (const node of current) {
+      if (!selected.has(node.id)) continue;
+      const position = {
+        x: node.position.x + delta.x,
+        y: node.position.y + delta.y,
+      };
+      nextPositions.set(node.id, position);
+      const stored = project.pages.find((page) => page.id === node.id)?.position;
+      if (!stored || stored.x !== position.x || stored.y !== position.y)
+        updates.push({ pageId: node.id, position });
+    }
+    if (!updates.length) return;
+    setNodes((currentNodes) =>
+      currentNodes.map((node) => {
+        const position = nextPositions.get(node.id);
+        return position ? { ...node, position } : node;
+      }),
+    );
+    // One batch command keeps the whole multi-card drag as one undo step.
+    onMovePages(updates);
+  }
+
+  function moveByKey(event: React.KeyboardEvent<HTMLElement>) {
+    const target = event.target as HTMLElement;
+    const id = target.dataset.id;
+    if (!id || !target.classList.contains('react-flow__node') || event.altKey || event.metaKey || event.ctrlKey) return;
+    const step = event.shiftKey ? 20 : 5;
+    const directions: Record<string, [number, number]> = {
+      ArrowLeft: [-FLOW_COLUMN_STEP_X, 0], ArrowRight: [FLOW_COLUMN_STEP_X, 0],
+      ArrowUp: [0, -step], ArrowDown: [0, step],
+    };
+    const delta = directions[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const selected = new Set(selectedPageIds.includes(id) ? selectedPageIds : [id]);
+    const current = (flowRef.current?.getNodes() ?? nodes).map((node) => selected.has(node.id)
+      ? { ...node, position: { x: node.position.x + delta[0], y: node.position.y + delta[1] } }
+      : node);
+    commitPositions(id, current, true);
+  }
+
   return (
-    <main className="flow-canvas" ref={canvasRef}>
+    <main className="flow-canvas" ref={canvasRef} onKeyDownCapture={moveByKey}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -477,85 +576,7 @@ export function FlowWorkspace({
           const guideY = targetY < dragged.position.y ? targetY + draggedHeight + 4 : targetY - 4;
           setSnapGuide(targetY === dragged.position.y ? null : { x: targetX, y: guideY });
         }}
-        onNodeDragStop={(_, dragged) => {
-          const current = flowRef.current?.getNodes() ?? nodes;
-          const draggedNode = current.find((node) => node.id === dragged.id);
-          if (!draggedNode) return;
-          const selected = new Set(
-            selectedPageIds.includes(dragged.id) ? selectedPageIds : [dragged.id],
-          );
-          selected.add(dragged.id);
-          const targetX = snapXToColumn(draggedNode.position.x);
-          const otherNodes = current.filter((node) => !selected.has(node.id));
-          const draggedPage = project.pages.find((page) => page.id === draggedNode.id);
-          const draggedHeight =
-            draggedNode.measured?.height ??
-            PAGE_CARD_BASE_HEIGHT + (draggedPage?.exits.length ?? 0) * PAGE_EXIT_HEIGHT;
-          const otherPages = otherNodes.map((node) => ({
-            id: node.id,
-            position: node.position,
-            height:
-              node.measured?.height ??
-              PAGE_CARD_BASE_HEIGHT +
-                (project.pages.find((page) => page.id === node.id)?.exits.length ?? 0) *
-                  PAGE_EXIT_HEIGHT,
-          }));
-          const targetY = snapYToAdjacentCard(
-            draggedNode.position.y,
-            targetX,
-            draggedHeight,
-            otherPages,
-          );
-          const delta = {
-            x: targetX - draggedNode.position.x,
-            y: targetY - draggedNode.position.y,
-          };
-          if (!allowOverlap) {
-            const group = current
-              .filter((node) => selected.has(node.id))
-              .map((node) => {
-                const page = project.pages.find((item) => item.id === node.id);
-                return {
-                  id: node.id,
-                  x: node.position.x + delta.x,
-                  y: node.position.y + delta.y,
-                  height:
-                    node.measured?.height ??
-                    PAGE_CARD_BASE_HEIGHT + (page?.exits.length ?? 0) * PAGE_EXIT_HEIGHT,
-                };
-              });
-            const others = otherPages.map((page) => ({
-              id: page.id,
-              x: page.position.x,
-              y: page.position.y,
-              height: page.height,
-            }));
-            delta.y += resolveVerticalCollisions(group, others);
-          }
-          setSnapGuide(null);
-          const updates: Array<{ pageId: string; position: { x: number; y: number } }> = [];
-          const nextPositions = new Map<string, { x: number; y: number }>();
-          for (const node of current) {
-            if (!selected.has(node.id)) continue;
-            const position = {
-              x: node.position.x + delta.x,
-              y: node.position.y + delta.y,
-            };
-            nextPositions.set(node.id, position);
-            const stored = project.pages.find((page) => page.id === node.id)?.position;
-            if (!stored || stored.x !== position.x || stored.y !== position.y)
-              updates.push({ pageId: node.id, position });
-          }
-          if (!updates.length) return;
-          setNodes((currentNodes) =>
-            currentNodes.map((node) => {
-              const position = nextPositions.get(node.id);
-              return position ? { ...node, position } : node;
-            }),
-          );
-          // One batch command keeps the whole multi-card drag as one undo step.
-          onMovePages(updates);
-        }}
+        onNodeDragStop={(_, dragged) => commitPositions(dragged.id, flowRef.current?.getNodes() ?? nodes)}
         onEdgeClick={(_, e) => {
           const p = project.pages.find((candidate) => candidate.exits.some((x) => x.id === e.id));
           if (p) onSelectEdge(e.id, p.id);

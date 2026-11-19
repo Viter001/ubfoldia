@@ -140,16 +140,17 @@ export function PageWorkspace({
     const motion = target?.motion;
     // A paused canvas edit writes the current position keyframe when the layer
     // has position animation; without it the drag changes the base position.
-    if (target && motion && motion.translate.length) {
+    if (target && motion && motion.translate.length && (patch.x !== undefined || patch.y !== undefined)) {
+      const { x: baseX = target.x, y: baseY = target.y, ...rest } = patch;
       const elapsed = time - target.appearAt;
       const sample = sampleMotion(motion, elapsed);
-      const x = sample.x + (patch.x ?? target.x) - target.x;
-      const y = sample.y + (patch.y ?? target.y) - target.y;
+      const x = sample.x + baseX - target.x;
+      const y = sample.y + baseY - target.y;
       onCommand({
         type: 'layer.patch',
         pageId: page.id,
         layerId,
-        patch: { motion: setMotionTranslationAt(motion, elapsed - motion.delay, x, y) },
+        patch: { ...rest, motion: setMotionTranslationAt(motion, elapsed - motion.delay, x, y) },
       });
       return;
     }

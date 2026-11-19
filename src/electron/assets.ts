@@ -1,6 +1,6 @@
-import { copyFile, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
-import type { Asset } from '../core/project';
+import { MAX_PROJECT_ASSETS, type Asset } from '../core/project';
 import type {
   ImportFolderResultValue,
   ImportProgress,
@@ -96,7 +96,7 @@ export class AssetService {
       rootReal = await realpath(root),
       assetRel = relative(rootReal, assetsReal);
     if (assetRel.startsWith('..') || isAbsolute(assetRel)) throw Error('ASSET_OUTSIDE_PROJECT');
-    await copyFile(sourceReal, join(root, asset.path));
+    await writeFile(join(assetsReal, basename(asset.path)), bytes, { flag: 'wx' });
     return asset;
   }
 
@@ -120,8 +120,16 @@ export class AssetService {
     });
     for (const [index, file] of files.entries()) {
       try {
+        const service = this.deps.session.active();
+        const root = this.deps.session.projectRoot;
+        if (service.version.assets.length >= MAX_PROJECT_ASSETS) throw Error('工程素材数量已达上限');
         const asset = await this.importFile(file.path, file.relativePath);
-        this.deps.session.active().execute({ type: 'asset.add', asset });
+        try {
+          service.execute({ type: 'asset.add', asset });
+        } catch (error) {
+          await unlink(join(root, asset.path));
+          throw error;
+        }
         results.push({
           path: file.path,
           ...(file.relativePath ? { relativePath: file.relativePath } : {}),

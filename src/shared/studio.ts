@@ -113,6 +113,7 @@ export type StudioFailure = {
 export type StudioResult<A extends StudioAction> = StudioSuccess<A> | StudioFailure;
 
 export type StudioBridge = {
+  registerEditors: (blur: () => void, error: () => Promise<string | null>) => () => void;
   /** process.platform of the desktop host; read-only. */
   platform: string;
   /** Update the native Windows caption strip when the editor theme changes. */

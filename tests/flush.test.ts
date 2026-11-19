@@ -29,6 +29,25 @@ test('uses a readable fallback when the bridge gives no error text', async () =>
   assert.equal(await flushFocusedEditor(null, async () => ({ ok: false })), '状态同步失败');
 });
 import { FlushCoordinator } from '../src/electron/flush.ts';
+import { SerialQueue } from '../src/electron/queue.ts';
+
+test('a responsive renderer can wait behind a slow import and then save', async () => {
+  const coordinator = new FlushCoordinator({
+    send: () => {}, isAvailable: () => true, id: () => 'save', timeoutMs: 10,
+  });
+  const queue = new SerialQueue();
+  const events: string[] = [];
+  const importing = queue.run(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    events.push('import');
+  });
+  const save = coordinator.flush().then(() => queue.run(() => events.push('save')));
+  const edit = queue.run(() => events.push('edit'));
+  const ack = coordinator.waitForQueue('save', () => queue.run(() => undefined))
+    .then(() => coordinator.settle('save'));
+  await Promise.all([save, importing, edit, ack]);
+  assert.deepEqual(events, ['import', 'edit', 'save']);
+});
 
 test('coordinates a flush request with the renderer and settles exactly once', async () => {
   const sent: string[] = [];
