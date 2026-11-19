@@ -34,6 +34,8 @@ export { PAGE_TIME_LIMIT };
 export const MAX_PROJECT_ASSETS = 10000;
 const id = z.string().min(1).max(128);
 const number = z.number().finite();
+/** Optional page floor in seconds; old projects omit it and keep prior timing. */
+const pageMinimumDuration = number.min(0.1).max(PAGE_TIME_LIMIT);
 const effect = z
   .object({ type: z.enum(['none', 'fade']), duration: number.min(0.1).max(3) })
   .strict();
@@ -208,6 +210,8 @@ const page = z
     id,
     name: z.string().min(1).max(300),
     position: z.object({ x: number, y: number }).strict(),
+    /** Authoring floor in seconds; content may extend the page beyond it. */
+    minimumDuration: pageMinimumDuration.optional(),
     layers: z.array(layer).max(1000),
     exits: z
       .array(z.object({ id, label: z.string().max(300), target: id.nullable() }).strict())
@@ -310,6 +314,7 @@ const pagePatchSchema = z
   .object({
     name: z.string().min(1).max(300),
     position: z.object({ x: number, y: number }).strict(),
+    minimumDuration: pageMinimumDuration,
     music: track,
     voice: track,
     transition: effect,
@@ -639,7 +644,9 @@ export type Command =
   | {
       type: 'page.patch';
       pageId: string;
-      patch: Partial<Pick<Page, 'name' | 'position' | 'transition' | 'background'>> & {
+      patch: Partial<
+        Pick<Page, 'name' | 'position' | 'transition' | 'background' | 'minimumDuration'>
+      > & {
         music?: TrackInput | null;
         voice?: TrackInput | null;
       };
@@ -1168,6 +1175,8 @@ export class CommandService {
       case 'page.patch': {
         const pg = getPage(command.pageId);
         const { music, voice, ...rest } = command.patch;
+        if (rest.minimumDuration !== undefined)
+          rest.minimumDuration = roundMilliseconds(rest.minimumDuration);
         Object.assign(pg, rest);
         for (const [kind, input] of [
           ['music', music],

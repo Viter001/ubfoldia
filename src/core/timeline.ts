@@ -250,9 +250,10 @@ function trackPlaybackEnd(project: Project, track: Track | null | undefined): nu
 /**
  * Page-local completion time for the preview status. Looping audio is ambient
  * and intentionally does not finish a page; one-shot clips and scene motion do.
+ * An authored minimum duration keeps the page running even without content.
  */
 export function pagePlaybackDuration(project: Project, page: Page): number {
-  let end = 0;
+  let end = page.minimumDuration ?? 0;
   for (const layer of page.layers) end = Math.max(end, layerPlaybackEnd(layer));
   for (const clip of page.audioClips) {
     if (clip.loop || !audioClipPlayable(page, clip)) continue;

@@ -107,13 +107,13 @@ const RULER_HEIGHT = 28;
 const DIVIDER_HEIGHT = 7;
 
 function timelineExtent(project: Project, page: Page) {
-  let end = pageExtent(page, MIN_EXTENT_SECONDS);
+  let end = pageExtent(page, page.minimumDuration ?? MIN_EXTENT_SECONDS);
   for (const track of [page.music, page.voice]) {
     if (!track) continue;
     const duration = project.assets.find((asset) => asset.id === track.assetId)?.duration;
     end = Math.max(end, track.startAt + (typeof duration === 'number' ? duration : 3));
   }
-  return Math.min(PAGE_TIME_LIMIT, Math.max(MIN_EXTENT_SECONDS, Math.ceil(end * 2) / 2));
+  return Math.min(PAGE_TIME_LIMIT, page.minimumDuration ? end : Math.ceil(end * 2) / 2);
 }
 
 function isTyping(target: EventTarget | null) {
@@ -1099,7 +1099,8 @@ export function PageTimeline({
     [project.assets],
   );
   const [view, setView] = useState({ start: 0, end: MIN_EXTENT_SECONDS });
-  const editingEnd = Math.max(duration, view.end, time);
+  const [rangeExtent, setRangeExtent] = useState(0);
+  const editingEnd = Math.max(duration, rangeExtent, view.end, time);
   const [width, setWidth] = useState(640);
   const [playing, setPlaying] = useState(false);
   const timelineWindow = useContext(TimelineWindowContext);
@@ -1139,6 +1140,7 @@ export function PageTimeline({
   } | null>(null);
   const [showThumbnails, setShowThumbnails] = useState(false);
   const [showWaveforms, setShowWaveforms] = useState(false);
+  const [durationDraft, setDurationDraft] = useState<string | null>(null);
   const [clockDraft, setClockDraft] = useState(formatTimecode(time));
   const [menu, setMenu] = useState<TimelineMenu | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -1235,7 +1237,9 @@ export function PageTimeline({
   }, []);
 
   useEffect(() => {
-    setView({ start: 0, end: Math.max(MIN_EXTENT_SECONDS, durationRef.current) });
+    setRangeExtent(0);
+    setDurationDraft(null);
+    setView({ start: 0, end: durationRef.current });
     setPlaying(false);
     setSelection(null);
     setDraft(null);
@@ -1347,6 +1351,7 @@ export function PageTimeline({
   }
 
   function fitTimeline() {
+    setRangeExtent(0);
     setView({ start: 0, end: duration });
   }
 
@@ -1687,10 +1692,9 @@ export function PageTimeline({
           end: original.end,
         });
       } else {
-        setView({
-          start: original.start,
-          end: clamp(original.end + delta, original.start + minimum, editingEnd),
-        });
+        const nextEnd = clamp(original.end + delta, original.start + minimum, PAGE_TIME_LIMIT);
+        if (nextEnd > duration) setRangeExtent((current) => Math.max(current, nextEnd));
+        setView({ start: original.start, end: nextEnd });
       }
     };
     const end = () => {
@@ -2460,7 +2464,44 @@ export function PageTimeline({
                     }
                   }}
                 />
-                <span> / {formatTimecode(duration)}</span>
+                <span aria-hidden="true">/</span>
+                <input
+                  aria-label="页面时长"
+                  title="设置页面时长，输入秒数或时间码。已有内容决定最短可用长度。"
+                  value={durationDraft ?? formatTimecode(duration)}
+                  onFocus={(event) => event.currentTarget.select()}
+                  onChange={(event) => setDurationDraft(event.currentTarget.value)}
+                  onBlur={(event) => {
+                    if (durationDraft === null) return;
+                    const seconds = parseTimecode(event.currentTarget.value);
+                    setDurationDraft(null);
+                    if (seconds === null || seconds < 0.1 || seconds > PAGE_TIME_LIMIT) {
+                      setNotice('请输入至少 0.1 且不超过 ' + PAGE_TIME_LIMIT + ' 秒的时长');
+                      return;
+                    }
+                    if (seconds !== duration) {
+                      onCommand({
+                        type: 'page.patch',
+                        pageId: page.id,
+                        patch: { minimumDuration: seconds },
+                      });
+                      const end = timelineExtent(project, { ...page, minimumDuration: seconds });
+                      setPlaying(false);
+                      if (time > end) onTime(end);
+                      setView({ start: 0, end });
+                      if (seconds < end) setNotice('已有片段延伸至 ' + formatTimecode(end));
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') event.currentTarget.blur();
+                    else if (event.key === 'Escape') {
+                      event.stopPropagation();
+                      setDurationDraft(null);
+                      event.currentTarget.value = formatTimecode(duration);
+                      event.currentTarget.blur();
+                    }
+                  }}
+                />
               </div>
               <div className="timeline-tools" role="toolbar" aria-label="时间线工具">
                 <button
@@ -2660,7 +2701,7 @@ export function PageTimeline({
                     const delta = event.key === 'ArrowDown' ? step : -step;
                     setView({
                       start: view.start,
-                      end: clamp(view.end + delta, view.start + 0.5, editingEnd),
+                      end: clamp(view.end + delta, view.start + 0.5, PAGE_TIME_LIMIT),
                     });
                   }
                 }}

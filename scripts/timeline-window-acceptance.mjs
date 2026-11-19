@@ -9,7 +9,7 @@ await mkdir(dir, { recursive: true });
 await cp('examples/林间来信', project, { recursive: true });
 const projectFile = join(project, 'project.json');
 const fixture = JSON.parse(await readFile(projectFile, 'utf8'));
-fixture.pages[0].layers[0].duration = 6;
+for (const layer of fixture.pages[0].layers) layer.duration = null;
 await writeFile(projectFile, JSON.stringify(fixture));
 const env = { ...process.env, STUDIO_USER_DATA: join(dir, 'profile') };
 delete env.ELECTRON_RUN_AS_NODE;
@@ -49,6 +49,44 @@ try {
   const ruler = page.getByTestId('timeline-ruler');
   const clock = page.getByRole('textbox', { name: '当前时间' });
   assert.equal(Number(await ruler.getAttribute('aria-valuemax')), 6);
+  // A page containing only "until page exit" objects must be extensible at time zero.
+  const endHandle = page.locator('.timeline-range-handle.end');
+  const handle = await endHandle.boundingBox();
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + handle.width / 2 + 80, handle.y + handle.height / 2);
+  await page.mouse.up();
+  assert.ok(
+    Number(await ruler.getAttribute('aria-valuemax')) > 6,
+    'range can grow past six seconds',
+  );
+  assert.equal(Number(await ruler.getAttribute('aria-valuenow')), 0);
+  const length = page.getByRole('textbox', { name: '页面时长', exact: true });
+  await length.fill('12');
+  await length.press('Enter');
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="页面时长"]').value === '00:00:12.000',
+  );
+  await page.evaluate(() => window.studio.invoke('save'));
+  const stored = JSON.parse(await readFile(projectFile, 'utf8')).pages[0];
+  assert.equal(stored.minimumDuration, 12);
+  assert.ok(stored.layers.every((layer) => layer.duration === null));
+  await clock.fill('00:00:05.900');
+  await clock.press('Enter');
+  await top.locator('.canvas-caption').click();
+  await page.keyboard.press('Space');
+  await page.waitForFunction(
+    () =>
+      Number(
+        document.querySelector('[data-testid="timeline-ruler"]').getAttribute('aria-valuenow'),
+      ) > 6.2,
+  );
+  await page.keyboard.press('Space');
+  await page.evaluate(() => window.studio.invoke('undo'));
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="页面时长"]').value === '00:00:06.000',
+  );
+  await page.getByRole('button', { name: '适应整页' }).click();
   const rulerBox = await ruler.boundingBox();
   const edge = rulerBox.x + rulerBox.width - 2;
   await page.mouse.move(edge - 40, rulerBox.y + 12);

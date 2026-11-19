@@ -65,9 +65,9 @@ export function overlaps(left: TimeRange, right: TimeRange, epsilon = TIME_EPSIL
   return left.start < right.end - epsilon && right.start < left.end - epsilon;
 }
 
-/** Latest page-local second touched by a clip, motion window or track. */
+/** Latest page-local second touched by a clip, motion window, track or page floor. */
 export function pageExtent(page: Page, minimum = 0): number {
-  let end = minimum;
+  let end = Math.max(minimum, page.minimumDuration ?? 0);
   for (const layer of page.layers) {
     end = Math.max(end, layer.appearAt);
     if (layer.duration !== null) end = Math.max(end, layer.appearAt + layer.duration);
