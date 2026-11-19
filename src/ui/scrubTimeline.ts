@@ -6,6 +6,7 @@ export function scrubTimeline(
   event: ReactPointerEvent<HTMLDivElement>,
   view: { start: number; end: number },
   seek: (time: number) => void,
+  contentEnd: number,
   pan: (view: { start: number; end: number }) => void,
 ) {
   if (event.button !== 0) return;
@@ -29,7 +30,9 @@ export function scrubTimeline(
     const next = Math.max(
       0,
       Math.min(
-        PAGE_TIME_LIMIT - span,
+        direction > 0
+          ? Math.max(start, Math.min(PAGE_TIME_LIMIT, contentEnd + 60) - span)
+          : PAGE_TIME_LIMIT - span,
         start + (direction * span * Math.min(now - previous, 80)) / 1500,
       ),
     );

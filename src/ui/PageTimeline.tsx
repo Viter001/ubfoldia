@@ -1164,7 +1164,7 @@ export function PageTimeline({
     () => project.assets.filter((asset) => asset.kind === 'audio'),
     [project.assets],
   );
-  const [view, setView] = useState({ start: 0, end: MIN_EXTENT_SECONDS });
+  const [view, setView] = useState({ start: 0, end: 300 });
   const [rangeExtent, setRangeExtent] = useState(0);
   const editingEnd = Math.max(duration, rangeExtent, view.end, time);
   const [width, setWidth] = useState(640);
@@ -1283,8 +1283,6 @@ export function PageTimeline({
     const rect = anchor.getBoundingClientRect();
     showNotice({ doc, text, ...(pointerAnchor.current ?? { x: rect.left, y: rect.bottom }) });
   }
-  const durationRef = useRef(duration);
-  durationRef.current = duration;
 
   const span = Math.max(0.2, view.end - view.start);
   const cssPx = width / span;
@@ -1337,7 +1335,7 @@ export function PageTimeline({
     setPendingDelete(null);
     showNotice(null);
     setDurationDraft(null);
-    setView({ start: 0, end: durationRef.current });
+    setView({ start: 0, end: 300 });
     setPlaying(false);
     setSelection(null);
     setDraft(null);
@@ -1348,10 +1346,10 @@ export function PageTimeline({
   // When the page grows while the view is still fully zoomed out, follow it.
   const previousDuration = useRef(duration);
   useEffect(() => {
-    if (view.end > duration) {
+    if (duration < previousDuration.current && view.end === previousDuration.current) {
       const span = Math.min(view.end - view.start, duration);
       setView({ start: duration - span, end: duration });
-    } else if (view.end >= previousDuration.current - 0.01 && duration > view.end)
+    } else if (Math.abs(view.end - previousDuration.current) < 0.01 && duration > view.end)
       setView((current) => ({ ...current, end: duration }));
     previousDuration.current = duration;
   }, [duration]);
@@ -2345,21 +2343,7 @@ export function PageTimeline({
           end: originalEnd,
         },
       };
-      gestureRef.current = gesture;
-      setDraft(gesture.preview);
-      const move = (moveEvent: PointerEvent) => updateGesture(moveEvent, gesture);
-      const end = () => {
-        inputWindow.removeEventListener('pointermove', move);
-        inputWindow.removeEventListener('pointerup', end);
-        inputWindow.removeEventListener('pointercancel', end);
-        gestureRef.current = null;
-        setDraft(null);
-        setSnapGuide(null);
-        if (gesture.moved) commitGesture(gesture);
-      };
-      inputWindow.addEventListener('pointermove', move);
-      inputWindow.addEventListener('pointerup', end);
-      inputWindow.addEventListener('pointercancel', end);
+      followClip(gesture);
       return;
     }
     const clip = page.audioClips.find((item) => item.id === id);
@@ -2405,21 +2389,62 @@ export function PageTimeline({
         offset: clip.offset,
       },
     };
-    gestureRef.current = gesture;
-    setDraft(gesture.preview);
-    const move = (moveEvent: PointerEvent) => updateGesture(moveEvent, gesture);
-    const end = () => {
-      inputWindow.removeEventListener('pointermove', move);
-      inputWindow.removeEventListener('pointerup', end);
-      inputWindow.removeEventListener('pointercancel', end);
-      gestureRef.current = null;
-      setDraft(null);
-      setSnapGuide(null);
-      if (gesture.moved) commitGesture(gesture);
-    };
-    inputWindow.addEventListener('pointermove', move);
-    inputWindow.addEventListener('pointerup', end);
-    inputWindow.addEventListener('pointercancel', end);
+    followClip(gesture);
+
+    function followClip(gesture: Gesture) {
+      gestureRef.current = gesture;
+      setDraft(gesture.preview);
+      let last: PointerEvent | null = null;
+      let frame = 0;
+      let previous = 0;
+      let start = view.start;
+      const rect = rightRef.current!.getBoundingClientRect();
+      const originalX = gesture.startX;
+      function tick(now: number) {
+        if (!last) return;
+        const direction =
+          last.clientX >= rect.right - 16 ? 1 : last.clientX <= rect.left + 12 ? -1 : 0;
+        start = clamp(
+          start + (direction * span * Math.min(now - previous, 80)) / 1500,
+          0,
+          PAGE_TIME_LIMIT - span,
+        );
+        previous = now;
+        setView({ start, end: start + span });
+        gesture.startX = originalX - (start - view.start) * gesture.pps;
+        updateGesture(last, gesture);
+        frame = direction ? inputWindow.requestAnimationFrame(tick) : 0;
+      }
+      function move(e: PointerEvent) {
+        if (e.pointerId !== event.pointerId) return;
+        last = e;
+        updateGesture(e, gesture);
+        if (
+          !frame &&
+          gesture.moved &&
+          (e.clientX >= rect.right - 16 || e.clientX <= rect.left + 12)
+        ) {
+          previous = inputWindow.performance.now();
+          frame = inputWindow.requestAnimationFrame(tick);
+        }
+      }
+      function end(e: Event) {
+        if ('pointerId' in e && e.pointerId !== event.pointerId) return;
+        inputWindow.cancelAnimationFrame(frame);
+        inputWindow.removeEventListener('pointermove', move);
+        inputWindow.removeEventListener('pointerup', end);
+        inputWindow.removeEventListener('pointercancel', end);
+        inputWindow.removeEventListener('blur', end);
+        gestureRef.current = null;
+        setDraft(null);
+        setSnapGuide(null);
+        if (gesture.moved && e.type === 'pointerup') commitGesture(gesture);
+      }
+      inputWindow.addEventListener('pointermove', move);
+      inputWindow.addEventListener('pointerup', end);
+      inputWindow.addEventListener('pointercancel', end);
+      inputWindow.addEventListener('blur', end);
+    }
   }
 
   function allowAudioDrop(event: ReactDragEvent<HTMLDivElement>, trackId: string) {
@@ -3061,6 +3086,9 @@ export function PageTimeline({
                     setPlaying(false);
                     onTime(roundMilliseconds(value));
                   },
+                  page.layers.some((layer) => layer.duration === null)
+                    ? duration
+                    : pageExtent({ ...page, minimumDuration: undefined }),
                   setView,
                 )
               }

@@ -48,7 +48,37 @@ try {
   }
   const ruler = page.getByTestId('timeline-ruler');
   const clock = page.getByRole('textbox', { name: '当前时间' });
-  assert.equal(Number(await ruler.getAttribute('aria-valuemax')), 6);
+  assert.equal(Number(await ruler.getAttribute('aria-valuemax')), 300);
+  await ruler.hover();
+  await page.waitForTimeout(350);
+  const initialRuler = await ruler.boundingBox();
+  const initialEdge = initialRuler.x + initialRuler.width - 2;
+  await page.mouse.move(initialEdge - 15, initialRuler.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(initialEdge, initialRuler.y + 8);
+  await page.waitForTimeout(350);
+  await page.mouse.up();
+  assert.equal(Number(await ruler.getAttribute('aria-valuemax')), 300);
+  assert.ok(Number(await ruler.getAttribute('aria-valuenow')) > 240);
+  const trim = page.getByTestId('timeline-object-clip').last().locator('.timeline-clip-handle.end');
+  const trimBox = await trim.boundingBox();
+  await page.mouse.move(trimBox.x + trimBox.width / 2, trimBox.y + trimBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(initialEdge, trimBox.y + trimBox.height / 2, { steps: 12 });
+  await page.waitForTimeout(500);
+  await page.mouse.up();
+  const extended = await page.evaluate(async () => Math.max(...(await window.studio.invoke('state')).value.project.pages[0].layers.map(layer => layer.appearAt + (layer.duration ?? 0))));
+  assert.ok(extended > 300, 'trimming at the edge extends content beyond five minutes');
+  await page.mouse.move(initialEdge - 18, initialRuler.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(initialEdge, initialRuler.y + 8);
+  await page.waitForTimeout(1000);
+  await page.mouse.up();
+  const edgeTime = Number(await ruler.getAttribute('aria-valuenow'));
+  assert.ok(Math.abs(edgeTime - extended - 60) < 3, 'playhead scroll stops one minute past extended content: ' + [edgeTime, extended]);
+  await page.getByRole('button', { name: /撤销/ }).first().click();
+  await ruler.press('Home');
+  await page.getByRole('button', {name:'适应整页'}).click();
   // A page containing only "until page exit" objects must be extensible at time zero.
   const endHandle = page.locator('.timeline-range-handle.end');
   const handle = await endHandle.boundingBox();
