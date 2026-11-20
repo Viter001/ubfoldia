@@ -1206,7 +1206,6 @@ export function PageTimeline({
   } | null>(null);
   const [showThumbnails, setShowThumbnails] = useState(false);
   const [showWaveforms, setShowWaveforms] = useState(false);
-  const [durationDraft, setDurationDraft] = useState<string | null>(null);
   const [clockDraft, setClockDraft] = useState(formatTimecode(time));
   const [menu, setMenu] = useState<TimelineMenu | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -1334,7 +1333,6 @@ export function PageTimeline({
     setRangeExtent(0);
     setPendingDelete(null);
     showNotice(null);
-    setDurationDraft(null);
     setView({ start: 0, end: 300 });
     setPlaying(false);
     setSelection(null);
@@ -3457,46 +3455,6 @@ export function PageTimeline({
             aria-label="时间线显示设置"
             style={{ left: settingsMenu.left, top: settingsMenu.top }}
           >
-            <label>
-              页面时长
-              <input
-                aria-label="页面时长"
-                title="设置页面时长，输入秒数或时间码。已有内容决定最短可用长度。"
-                value={durationDraft ?? formatTimecode(duration)}
-                onFocus={(event) => event.currentTarget.select()}
-                onChange={(event) => setDurationDraft(event.currentTarget.value)}
-                onBlur={(event) => {
-                  if (durationDraft === null) return;
-                  const seconds = parseTimecode(event.currentTarget.value);
-                  setDurationDraft(null);
-                  if (seconds === null || seconds < 0.1 || seconds > PAGE_TIME_LIMIT) {
-                    setNotice('请输入至少 0.1 且不超过 ' + PAGE_TIME_LIMIT + ' 秒的时长');
-                    return;
-                  }
-                  if (seconds !== duration) {
-                    onCommand({
-                      type: 'page.patch',
-                      pageId: page.id,
-                      patch: { minimumDuration: seconds },
-                    });
-                    const end = timelineExtent(project, { ...page, minimumDuration: seconds });
-                    setPlaying(false);
-                    if (time > end) onTime(end);
-                    setView({ start: 0, end });
-                    if (seconds < end) setNotice('已有片段延伸至 ' + formatTimecode(end));
-                  }
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') event.currentTarget.blur();
-                  else if (event.key === 'Escape') {
-                    event.stopPropagation();
-                    setDurationDraft(null);
-                    event.currentTarget.value = formatTimecode(duration);
-                    event.currentTarget.blur();
-                  }
-                }}
-              />
-            </label>
             <label>
               <input
                 type="checkbox"

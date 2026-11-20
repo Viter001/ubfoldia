@@ -94,32 +94,9 @@ try {
   );
   assert.equal(Number(await ruler.getAttribute('aria-valuenow')), 0);
   await page.getByTestId('timeline-settings').click();
-  const length = page.getByRole('textbox', { name: '页面时长', exact: true });
-  await length.fill('12');
-  await length.press('Enter');
-  await page.waitForFunction(
-    () => document.querySelector('[aria-label="页面时长"]').value === '00:00:12.000',
-  );
-  await page.evaluate(() => window.studio.invoke('save'));
-  const stored = JSON.parse(await readFile(projectFile, 'utf8')).pages[0];
-  assert.equal(stored.minimumDuration, 12);
-  assert.ok(stored.layers.every((layer) => layer.duration === null));
-  await clock.fill('00:00:05.900');
-  await clock.press('Enter');
-  await top.locator('.canvas-caption').click();
-  await page.keyboard.press('Space');
-  await page.waitForFunction(
-    () =>
-      Number(
-        document.querySelector('[data-testid="timeline-ruler"]').getAttribute('aria-valuenow'),
-      ) > 6.2,
-  );
-  await page.keyboard.press('Space');
-  await page.evaluate(() => window.studio.invoke('undo'));
-  await page.getByTestId('timeline-settings').click();
-  await page.waitForFunction(
-    () => document.querySelector('[aria-label="页面时长"]').value === '00:00:06.000',
-  );
+  await page.getByRole('group', {name:'时间线显示设置'}).waitFor();
+  assert.equal(await page.getByRole('textbox', {name:'页面时长'}).count(), 0);
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '适应整页' }).click();
   const rulerBox = await ruler.boundingBox();
   const edge = rulerBox.x + rulerBox.width - 2;
