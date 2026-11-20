@@ -51,6 +51,8 @@ try {
   assert.equal(Number(await ruler.getAttribute('aria-valuemax')), 300);
   await ruler.hover();
   await page.waitForTimeout(350);
+  assert.equal(await page.locator('.timeline-clock-row input').count(), 1);
+  assert.match(await ruler.innerText(), /00:0[1-5]:00/);
   const initialRuler = await ruler.boundingBox();
   const initialEdge = initialRuler.x + initialRuler.width - 2;
   await page.mouse.move(initialEdge - 15, initialRuler.y + 8);
@@ -91,6 +93,7 @@ try {
     'range can grow past six seconds',
   );
   assert.equal(Number(await ruler.getAttribute('aria-valuenow')), 0);
+  await page.getByTestId('timeline-settings').click();
   const length = page.getByRole('textbox', { name: '页面时长', exact: true });
   await length.fill('12');
   await length.press('Enter');
@@ -113,6 +116,7 @@ try {
   );
   await page.keyboard.press('Space');
   await page.evaluate(() => window.studio.invoke('undo'));
+  await page.getByTestId('timeline-settings').click();
   await page.waitForFunction(
     () => document.querySelector('[aria-label="页面时长"]').value === '00:00:06.000',
   );

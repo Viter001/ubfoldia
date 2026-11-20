@@ -1914,13 +1914,13 @@
   justify-content: flex-end;
   gap: 6px;
 }
-.timeline-clock-row input[aria-label='页面时长'] {
+.timeline-display-menu input[aria-label='页面时长'] {
   color: var(--text);
   cursor: text;
   text-decoration: underline dotted var(--muted);
   text-underline-offset: 3px;
 }
-.timeline-clock-row input[aria-label='页面时长']:focus {
+.timeline-display-menu input[aria-label='页面时长']:focus {
   text-decoration: none;
 }
 @container timeline (max-width: 460px) {
