@@ -251,6 +251,17 @@
   padding: 0 4px;
   line-height: 20px;
 }
+/* A migrated leaf is a real tab group; extra tabs stay inside the narrow split. */
+.page-region-leaf .workspace-panel-heading .workspace-tabs button {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Accepting a second module highlights the group body, not only the blank placeholder. */
+.page-region-group.module-drop-hover .page-region-module {
+  outline: 2px dashed var(--accent);
+  outline-offset: -6px;
+}
 .page-leaf-title {
   flex: 1;
   min-width: 0;
@@ -259,4 +270,67 @@
   text-overflow: ellipsis;
   font-size: 11px;
   color: var(--muted);
+}
+
+/* A leaf that received a module renders that module in place of the blank placeholder. */
+.page-region-module {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.page-region-module > .inspector,
+.page-region-module > .library {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: 100%;
+  box-sizing: border-box;
+  border: 0;
+}
+.page-region-blank .page-region-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.page-region-blank .page-region-placeholder small {
+  color: var(--muted);
+  text-align: center;
+}
+
+/* Drag and drop: tabs carry a module, blank leaves and tab groups receive one. */
+.workspace-tabs button.module-tab {
+  cursor: grab;
+  user-select: none;
+}
+body.module-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+body.module-dragging .workspace-tabs button.module-tab {
+  cursor: grabbing;
+}
+.module-drop-hover {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.page-region-blank.module-drop-hover .page-region-placeholder small {
+  color: var(--accent);
+}
+.module-drag-ghost {
+  position: fixed;
+  z-index: 1200;
+  pointer-events: none;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  box-shadow: 0 6px 18px #0008;
+  opacity: 0.94;
 }

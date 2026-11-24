@@ -1,4 +1,15 @@
-import { isLabTree, type LabNode } from './panel-lab';
+import {
+  activateLeafModule,
+  addLeafModule,
+  collectLeafModules,
+  findPanel,
+  isLabTree,
+  leafActive,
+  leafModules,
+  setLeafModules,
+  withoutModule,
+  type LabNode,
+} from './panel-lab';
 import { H_REGION_ORDER, type HRegionKey } from './hFrame';
 export type WorkspaceMode = 'page' | 'flow';
 export type PanelSide = 'left' | 'right';
@@ -88,6 +99,87 @@ const splitRatio = (value: unknown, min: number, max: number): number | undefine
     ? Math.round(Math.max(min, Math.min(max, value)))
     : undefined;
 
+/** Modules hosted by region-tree leaves; each module can only live in one leaf. */
+export function treeModules(trees?: Partial<Record<HRegionKey, LabNode>>): Set<string> {
+  const modules = new Set<string>();
+  if (!trees) return modules;
+  for (const region of H_REGION_ORDER) {
+    const tree = trees[region];
+    if (!tree) continue;
+    for (const id of collectLeafModules(tree)) modules.add(id);
+  }
+  return modules;
+}
+
+export function regionHostsModule(layout: WorkspaceLayout, region: HRegionKey): boolean {
+  const tree = layout.regionTrees?.[region];
+  return !!tree && collectLeafModules(tree).length > 0;
+}
+
+export function panelTitleFor(id: string): string {
+  return PANEL_REGISTRY.find((panel) => panel.id === id)?.title ?? id;
+}
+
+/**
+ * Drop unknown or repeated leaf modules so old or hand-edited layouts stay unique.
+ * The content leaf hosts the canvas/timeline/tab group and never a migrated module.
+ */
+function sanitizeTree(
+  node: LabNode,
+  allowed: ReadonlySet<string>,
+  seen: Set<string>,
+  contentId: string,
+): LabNode {
+  if (node.type === 'panel') {
+    const modules = leafModules(node);
+    if (!modules.length) return node;
+    const kept: string[] = [];
+    for (const id of modules) {
+      if (node.id === contentId || !allowed.has(id) || seen.has(id)) continue;
+      seen.add(id);
+      kept.push(id);
+    }
+    const active = leafActive(node);
+    const tabsMatch =
+      node.tabs === undefined
+        ? kept.length <= 1
+        : node.tabs.length === Math.max(0, kept.length - 1) &&
+          node.tabs.every((id, index) => id === kept[index + 1]);
+    const unchanged =
+      kept.length === modules.length &&
+      kept.every((id, index) => id === modules[index]) &&
+      (!node.active || kept.includes(node.active)) &&
+      tabsMatch;
+    if (unchanged) return node;
+    return setLeafModules(node, kept, active && kept.includes(active) ? active : undefined);
+  }
+  let changed = false;
+  const children = node.children.map((child) => {
+    const next = sanitizeTree(child.node, allowed, seen, contentId);
+    if (next !== child.node) changed = true;
+    return next === child.node ? child : { ...child, node: next };
+  });
+  return changed ? { ...node, children } : node;
+}
+
+/** Clear one module from every region tree while keeping the leaves in place. */
+export function clearTreeModule(
+  trees: Partial<Record<HRegionKey, LabNode>> | undefined,
+  id: string,
+): Partial<Record<HRegionKey, LabNode>> | undefined {
+  if (!trees) return trees;
+  let changed = false;
+  const next: Partial<Record<HRegionKey, LabNode>> = {};
+  for (const region of H_REGION_ORDER) {
+    const tree = trees[region];
+    if (!tree) continue;
+    const cleared = withoutModule(tree, id);
+    if (cleared !== tree) changed = true;
+    next[region] = cleared;
+  }
+  return changed ? next : trees;
+}
+
 export function normalizeLayout(raw: unknown, mode: WorkspaceMode): WorkspaceLayout {
   const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
   const d = defaults(safeMode);
@@ -95,11 +187,24 @@ export function normalizeLayout(raw: unknown, mode: WorkspaceMode): WorkspaceLay
   const value = raw as Record<string, unknown>;
   const allowed = MODE_PANELS[safeMode];
   const seen = new Set<string>();
+  // Leaf modules claim their id before the tab groups, so a stale group entry can never
+  // make the same module appear twice after a reload or an old saved layout.
+  const hosted = new Set<string>();
+  const regionTrees: Partial<Record<HRegionKey, LabNode>> = {};
+  if (safeMode === 'page' && value.regionTrees && typeof value.regionTrees === 'object') {
+    const trees = value.regionTrees as Record<string, unknown>;
+    for (const region of H_REGION_ORDER) {
+      const tree = trees[region];
+      if (!isLabTree(tree) || tree.type !== 'split') continue;
+      const clean = sanitizeTree(tree, allowed, hosted, 'content-' + region);
+      if (clean.type === 'split') regionTrees[region] = clean;
+    }
+  }
   const takePanels = (candidate: unknown, fallback: string[]): string[] => {
     const source = Array.isArray(candidate) ? candidate : fallback;
     const panels: string[] = [];
     for (const id of source) {
-      if (typeof id !== 'string' || !allowed.has(id) || seen.has(id)) continue;
+      if (typeof id !== 'string' || !allowed.has(id) || seen.has(id) || hosted.has(id)) continue;
       seen.add(id);
       panels.push(id);
     }
@@ -132,13 +237,7 @@ export function normalizeLayout(raw: unknown, mode: WorkspaceMode): WorkspaceLay
   if (middleSplit !== undefined) layout.middleSplit = middleSplit;
   const sideSplit = splitRatio(value.sideSplit, 12, 88);
   if (sideSplit !== undefined) layout.sideSplit = sideSplit;
-  if (safeMode === 'page' && value.regionTrees && typeof value.regionTrees === 'object') {
-    const trees = value.regionTrees as Record<string, unknown>;
-    for (const region of H_REGION_ORDER) {
-      const tree = trees[region];
-      if (isLabTree(tree) && tree.type === 'split') (layout.regionTrees ??= {})[region] = tree;
-    }
-  }
+  if (Object.keys(regionTrees).length) layout.regionTrees = regionTrees;
   return layout;
 }
 
@@ -164,6 +263,8 @@ export function layoutsEqual(a: WorkspaceLayout, b: WorkspaceLayout): boolean {
 }
 
 function inferMode(layout: Partial<WorkspaceLayout>): WorkspaceMode {
+  // Split region trees only exist in the page editor, even when every panel moved into a leaf.
+  if (layout.regionTrees && Object.keys(layout.regionTrees).length) return 'page';
   const ids = [...(layout.leftPanels ?? []), ...(layout.rightPanels ?? [])];
   if (ids.includes('agent')) return 'flow';
   if (ids.some((id) => MODE_PANELS.page.has(id) && !MODE_PANELS.flow.has(id))) return 'page';
@@ -245,6 +346,71 @@ export function activatePanel(
   if (base.leftPanels.includes(id)) return base.leftTab === id ? base : { ...base, leftTab: id };
   if (base.rightPanels.includes(id)) return base.rightTab === id ? base : { ...base, rightTab: id };
   return base;
+}
+
+/**
+ * Move a module tab to a side group. A module that lived in a split leaf leaves that leaf
+ * blank so the same module never appears in two places.
+ */
+export function movePanelToSide(
+  layout: WorkspaceLayout,
+  mode: WorkspaceMode,
+  id: string,
+  side: PanelSide,
+): WorkspaceLayout {
+  const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
+  const base = normalizeLayout(layout, safeMode);
+  if (!MODE_PANELS[safeMode].has(id) || (side !== 'left' && side !== 'right')) return base;
+  const current = side === 'left' ? base.leftPanels : base.rightPanels;
+  if (current.includes(id)) return activatePanel(base, safeMode, id);
+  const regionTrees = clearTreeModule(base.regionTrees, id);
+  return placePanel(regionTrees ? { ...base, regionTrees } : base, safeMode, id, side);
+}
+
+/**
+ * Drop one module into a split leaf. A blank leaf receives its first tab; an occupied leaf
+ * receives another tab and shows it. The module leaves both tab groups and any other leaf,
+ * so the target leaf becomes its only host and a reload restores the same owner.
+ */
+export function movePanelToLeaf(
+  layout: WorkspaceLayout,
+  mode: WorkspaceMode,
+  region: HRegionKey,
+  leafId: string,
+  id: string,
+): WorkspaceLayout {
+  const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
+  const base = normalizeLayout(layout, safeMode);
+  if (safeMode !== 'page' || !MODE_PANELS[safeMode].has(id)) return base;
+  const tree = base.regionTrees?.[region];
+  if (!tree) return base;
+  const target = findPanel(tree, leafId);
+  if (!target || target.id === 'content-' + region) return base;
+  if (leafModules(target).includes(id)) {
+    const activated = activateLeafModule(tree, leafId, id);
+    if (activated === tree) return base;
+    return normalizeLayout(
+      { ...base, regionTrees: { ...base.regionTrees, [region]: activated } },
+      safeMode,
+    );
+  }
+  const regionTrees: Partial<Record<HRegionKey, LabNode>> = {};
+  for (const key of H_REGION_ORDER) {
+    const current = base.regionTrees?.[key];
+    if (current) regionTrees[key] = withoutModule(current, id);
+  }
+  const nextTree = regionTrees[region];
+  if (!nextTree) return base;
+  regionTrees[region] = addLeafModule(nextTree, leafId, id, panelTitleFor(id));
+  return normalizeLayout(
+    {
+      ...base,
+      regionTrees,
+      leftPanels: base.leftPanels.filter((panel) => panel !== id),
+      rightPanels: base.rightPanels.filter((panel) => panel !== id),
+    },
+    safeMode,
+  );
 }
 
 export type Preset = {

@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from 'react';
 import { WorkspacePanelGroup } from './WorkspacePanelGroup';
 import { PageFrame } from './PageHFrame';
 import type { useWorkspaceLayout } from './useWorkspaceLayout';
+import { movePanelToLeaf, movePanelToSide, type PanelPlacement } from './workspaceLayout';
+import type { ModuleDropTarget } from './moduleDrag';
 import type { Command, Layer, Page, Project } from '../core/project';
 import { sampleMotion, setMotionTranslationAt } from '../core/timeline';
 import { AssetLibrary } from './AssetLibrary';
@@ -120,6 +122,16 @@ export function PageWorkspace({
       />
     );
   }
+  // Adding a module from a group menu also reclaims it from a split leaf.
+  function placeModule(id: string, side: PanelPlacement) {
+    if (side === 'hidden') workspace.placePanel(id, side);
+    else workspace.patch(movePanelToSide(workspace.layout, 'page', id, side));
+  }
+  function dropModule(id: string, target: ModuleDropTarget) {
+    if (target.kind === 'leaf')
+      workspace.patch(movePanelToLeaf(workspace.layout, 'page', target.region, target.leafId, id));
+    else workspace.patch(movePanelToSide(workspace.layout, 'page', id, target.side));
+  }
   const group = (side: 'left' | 'right') => (
     <WorkspacePanelGroup
       mode="page"
@@ -128,11 +140,12 @@ export function PageWorkspace({
       active={workspace.layout[side === 'left' ? 'leftTab' : 'rightTab']}
       onSelect={workspace.selectPanel}
       layout={workspace.layout}
-      onPlace={workspace.placePanel}
+      onPlace={placeModule}
       onCollapse={(collapsed) =>
         workspace.patch({ [side === 'left' ? 'leftCollapsed' : 'rightCollapsed']: collapsed })
       }
       renderPanel={renderPanel}
+      onModuleDrop={dropModule}
     />
   );
   function moveLayer(layerId: string, patch: Partial<Layer>) {
@@ -140,7 +153,12 @@ export function PageWorkspace({
     const motion = target?.motion;
     // A paused canvas edit writes the current position keyframe when the layer
     // has position animation; without it the drag changes the base position.
-    if (target && motion && motion.translate.length && (patch.x !== undefined || patch.y !== undefined)) {
+    if (
+      target &&
+      motion &&
+      motion.translate.length &&
+      (patch.x !== undefined || patch.y !== undefined)
+    ) {
       const { x: baseX = target.x, y: baseY = target.y, ...rest } = patch;
       const elapsed = time - target.appearAt;
       const sample = sampleMotion(motion, elapsed);
@@ -206,6 +224,8 @@ export function PageWorkspace({
         detachedTimeline={tw.detached}
         layout={workspace.layout}
         patch={workspace.patch}
+        renderModule={renderPanel}
+        onModuleDrop={dropModule}
         regions={{
           left: group('left'),
           top: canvas,

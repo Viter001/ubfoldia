@@ -1,15 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  activateLeafModule,
+  addLeafModule,
   closePanel,
+  collectLeafModules,
   collectPanels,
   createGridCross,
   createLocalCross,
   findPanel,
+  isLabTree,
+  leafActive,
+  leafModules,
   makePanel,
   resizeGrid,
   resizePair,
+  setLeafPanel,
   splitPanel,
+  withoutModule,
 } from '../src/ui/panel-lab.ts';
 
 test('splitting a panel adds a sibling in each direction and preserves the original', () => {
@@ -109,4 +117,97 @@ test('findPanel and collectPanels walk nested local splits', () => {
     collectPanels(root).map((panel) => panel.id),
     ['a4', 'a3', 'a1', 'a2'],
   );
+});
+
+test('a leaf can receive one module and clear it again without touching other leaves', () => {
+  const root = createLocalCross();
+  const assigned = setLeafPanel(root, 'a2', 'animation', '效果');
+  assert.equal(findPanel(assigned, 'a2')?.panel, 'animation');
+  assert.equal(findPanel(assigned, 'a2')?.title, '效果');
+  assert.deepEqual(collectLeafModules(assigned), ['animation']);
+  assert.equal(findPanel(assigned, 'a1')?.panel, undefined);
+  assert.equal(setLeafPanel(root, 'missing', 'audio'), root);
+
+  const cleared = setLeafPanel(assigned, 'a2', null);
+  assert.equal(findPanel(cleared, 'a2')?.title, '效果');
+  assert.equal('panel' in (findPanel(cleared, 'a2') as object), false);
+  assert.deepEqual(collectLeafModules(cleared), []);
+  assert.equal(setLeafPanel(cleared, 'a2', null), cleared);
+
+  const removed = withoutModule(assigned, 'animation');
+  assert.deepEqual(collectLeafModules(removed), []);
+  assert.equal(withoutModule(removed, 'animation'), removed);
+  assert.equal(withoutModule(removed, 'audio'), removed);
+});
+
+test('a migrated leaf becomes a tab group that receives a second module', () => {
+  const root = createLocalCross();
+  const one = addLeafModule(root, 'a2', 'animation', '效果');
+  const first = findPanel(one, 'a2');
+  assert.deepEqual(leafModules(first!), ['animation']);
+  assert.equal(leafActive(first!), 'animation');
+  assert.equal(first?.panel, 'animation');
+  assert.equal(first?.title, '效果');
+
+  const two = addLeafModule(one, 'a2', 'audio');
+  const group = findPanel(two, 'a2');
+  assert.deepEqual(leafModules(group!), ['animation', 'audio']);
+  assert.deepEqual(group?.tabs, ['audio']);
+  assert.equal(group?.title, '效果');
+  assert.equal(leafActive(group!), 'audio');
+  assert.deepEqual(collectLeafModules(two), ['animation', 'audio']);
+  assert.equal(addLeafModule(two, 'a2', 'audio'), two);
+
+  const switched = activateLeafModule(two, 'a2', 'animation');
+  assert.deepEqual(leafModules(findPanel(switched, 'a2')!), ['animation', 'audio']);
+  assert.equal(leafActive(findPanel(switched, 'a2')!), 'animation');
+  assert.equal('active' in (findPanel(switched, 'a2') as object), false);
+  assert.equal(activateLeafModule(switched, 'a2', 'animation'), switched);
+  assert.equal(activateLeafModule(switched, 'a2', 'missing'), switched);
+
+  const returnedAudio = withoutModule(two, 'audio');
+  assert.deepEqual(leafModules(findPanel(returnedAudio, 'a2')!), ['animation']);
+  assert.equal(leafActive(findPanel(returnedAudio, 'a2')!), 'animation');
+  assert.equal('tabs' in (findPanel(returnedAudio, 'a2') as object), false);
+  assert.equal(withoutModule(two, 'missing'), two);
+
+  const returnedActive = withoutModule(two, 'animation');
+  const remaining = findPanel(returnedActive, 'a2')!;
+  assert.deepEqual(leafModules(remaining), ['audio']);
+  assert.equal(remaining.panel, 'audio');
+  assert.equal(leafActive(remaining), 'audio');
+  assert.equal('tabs' in remaining, false);
+
+  const emptied = withoutModule(two, 'audio');
+  const emptied2 = withoutModule(emptied, 'animation');
+  assert.deepEqual(leafModules(findPanel(emptied2, 'a2')!), []);
+  assert.equal(findPanel(emptied2, 'a2')?.title, '效果');
+});
+
+test('setLeafPanel still replaces or clears a whole tab group', () => {
+  const group = addLeafModule(
+    addLeafModule(createLocalCross(), 'a2', 'animation', '效果'),
+    'a2',
+    'audio',
+  );
+  const replaced = setLeafPanel(group, 'a2', 'audio', '音频');
+  assert.deepEqual(leafModules(findPanel(replaced, 'a2')!), ['audio']);
+  assert.equal(findPanel(replaced, 'a2')?.title, '音频');
+  assert.equal('tabs' in (findPanel(replaced, 'a2') as object), false);
+
+  const cleared = setLeafPanel(group, 'a2', null);
+  assert.deepEqual(leafModules(findPanel(cleared, 'a2')!), []);
+  assert.equal(findPanel(cleared, 'a2')?.title, '效果');
+  assert.equal(setLeafPanel(cleared, 'a2', null), cleared);
+});
+
+test('isLabTree only accepts well-formed hosted module ids for compatibility', () => {
+  assert.equal(isLabTree(makePanel('p', 'P', 0)), true);
+  assert.equal(isLabTree({ ...makePanel('p', 'P', 0), panel: 'animation' }), true);
+  assert.equal(isLabTree({ ...makePanel('p', 'P', 0), panel: 4 }), false);
+  assert.equal(isLabTree({ ...makePanel('p', 'P', 0), panel: '' }), false);
+  assert.equal(isLabTree({ ...makePanel('p', 'P', 0), tabs: ['audio'], active: 'audio' }), true);
+  assert.equal(isLabTree({ ...makePanel('p', 'P', 0), tabs: 'audio' }), false);
+  assert.equal(isLabTree({ ...makePanel('p', 'P', 0), tabs: [''] }), false);
+  assert.equal(isLabTree({ ...makePanel('p', 'P', 0), tabs: ['audio'], active: 3 }), false);
 });

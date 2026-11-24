@@ -2,6 +2,7 @@ import { PageRegionTree } from './PageRegionTree';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { H_REGION_ORDER, clamp, layoutHFrame, type FrameBarKind, type HRegionKey } from './hFrame';
 import { pageRegionVisibility } from './pageFrame';
+import type { ModuleDropTarget } from './moduleDrag';
 import type { WorkspaceLayout } from './workspaceLayout';
 
 type BarSpec = {
@@ -33,12 +34,18 @@ export function PageFrame({
   layout,
   patch,
   regions,
+  renderModule,
+  onModuleDrop,
   detachedTimeline = false,
 }: {
   layout: WorkspaceLayout;
   patch: (patch: Partial<WorkspaceLayout>) => void;
   detachedTimeline?: boolean;
   regions: Record<HRegionKey, ReactNode>;
+  /** Renders a registered module that a split leaf received. */
+  renderModule?: (id: string) => ReactNode;
+  /** Moves one module tab between leaf groups and side groups. */
+  onModuleDrop?: (id: string, target: ModuleDropTarget) => void;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1200);
@@ -212,7 +219,14 @@ export function PageFrame({
                 height: `${rect.height}%`,
               }}
             >
-              <PageRegionTree omitContent={region === 'bottom' && detachedTimeline} region={region} layout={layout} patch={patch}>
+              <PageRegionTree
+                omitContent={region === 'bottom' && detachedTimeline}
+                region={region}
+                layout={layout}
+                patch={patch}
+                renderModule={renderModule}
+                onModuleDrop={onModuleDrop}
+              >
                 {regions[region]}
               </PageRegionTree>
             </div>

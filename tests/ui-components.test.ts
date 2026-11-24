@@ -10,6 +10,8 @@ import { PageWorkspace } from '../src/ui/PageWorkspace.tsx';
 import { FlowInspector } from '../src/ui/FlowInspector.tsx';
 import { WorkspaceControls } from '../src/ui/WorkspaceControls.tsx';
 import { WorkspacePanelGroup } from '../src/ui/WorkspacePanelGroup.tsx';
+import { PageRegionTree } from '../src/ui/PageRegionTree.tsx';
+import { addLeafModule, makePanel, setLeafPanel, splitPanel } from '../src/ui/panel-lab.ts';
 
 function sample() {
   const service = new CommandService(createProject('界面测试', 1280, 720));
@@ -155,6 +157,134 @@ test('the workspace control opens a named dialog and panel groups expose add and
   assert.match(rail, /aria-label="展开左侧栏"/);
   assert.match(rail, /aria-label="向左侧栏添加面板"/);
   assert.doesNotMatch(rail, /aria-label="左侧面板操作"/);
+});
+
+test('page region leaves render a migrated module and expose blank leaves as drop targets', () => {
+  const tree = setLeafPanel(
+    splitPanel(
+      makePanel('content-left', '左区', 1),
+      'content-left',
+      'down',
+      makePanel('blank-1', '空白面板', 0),
+      'split-left',
+    ),
+    'blank-1',
+    'animation',
+    '效果',
+  );
+  const layout = { ...defaults('page'), regionTrees: { left: tree } };
+  const html = renderToStaticMarkup(
+    React.createElement(PageRegionTree, {
+      region: 'left',
+      layout,
+      patch: noop,
+      renderModule: (id: string) =>
+        React.createElement('div', { className: 'module-body' }, '模块 ' + id),
+      children: React.createElement('div', { className: 'group-body' }, '分组'),
+    }),
+  );
+  assert.match(html, /data-page-module="animation"/);
+  assert.match(html, /class="page-region-module"/);
+  assert.match(html, /模块 animation/);
+  assert.match(html, /role="tablist" aria-label="左区分格"/);
+  assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>效果</);
+  assert.match(html, /data-page-modules="animation"/);
+  assert.doesNotMatch(html, /page-leaf-title/);
+  assert.match(html, /class="group-body"/);
+
+  // The same leaf renders every hosted module as its own tab.
+  const groupTree = addLeafModule(
+    addLeafModule(
+      splitPanel(
+        makePanel('content-left', '左区', 1),
+        'content-left',
+        'down',
+        makePanel('blank-1', '空白面板', 0),
+        'split-left',
+      ),
+      'blank-1',
+      'animation',
+      '效果',
+    ),
+    'blank-1',
+    'audio',
+  );
+  const group = renderToStaticMarkup(
+    React.createElement(PageRegionTree, {
+      region: 'left',
+      layout: { ...defaults('page'), regionTrees: { left: groupTree } },
+      patch: noop,
+      renderModule: (id: string) =>
+        React.createElement('div', { className: 'module-body' }, '模块 ' + id),
+      onModuleDrop: noop,
+      children: React.createElement('div', { className: 'group-body' }, '分组'),
+    }),
+  );
+  assert.match(group, /data-page-modules="animation audio"/);
+  assert.match(group, /data-module-tab="animation"/);
+  assert.match(group, /data-module-tab="audio"/);
+  assert.match(group, /role="tab"[^>]*aria-selected="true"[^>]*>音频</);
+  assert.match(group, /aria-controls="[^"]*panel-audio"/);
+  assert.match(group, /模块 audio/);
+  assert.doesNotMatch(group, /模块 animation/);
+
+  const blankTree = splitPanel(
+    makePanel('content-left', '左区', 1),
+    'content-left',
+    'down',
+    makePanel('blank-2', '空白面板', 0),
+    'split-left-2',
+  );
+  const blank = renderToStaticMarkup(
+    React.createElement(PageRegionTree, {
+      region: 'left',
+      layout: { ...defaults('page'), regionTrees: { left: blankTree } },
+      patch: noop,
+      renderModule: () => null,
+      children: React.createElement('div', { className: 'group-body' }, '分组'),
+    }),
+  );
+  assert.match(blank, /data-module-drop="leaf"/);
+  assert.match(blank, /data-drop-region="left"/);
+  assert.match(blank, /data-drop-leaf="blank-2"/);
+  assert.match(blank, /空白面板 · 从 ＋ 迁入或拖入模块标签/);
+});
+
+test('panel groups mark themselves as module drop targets when dragging is enabled', () => {
+  const layout = defaults('page');
+  const html = renderToStaticMarkup(
+    React.createElement(WorkspacePanelGroup, {
+      mode: 'page',
+      side: 'left',
+      panels: ['layers', 'assets'],
+      active: 'layers',
+      onSelect: noop,
+      renderPanel: () => null,
+      layout,
+      onPlace: noop,
+      onCollapse: noop,
+      onModuleDrop: noop,
+    }),
+  );
+  assert.match(html, /data-module-drop="group"/);
+  assert.match(html, /data-module-side="left"/);
+  assert.match(html, /data-module-tab="layers"/);
+  assert.match(html, /class="module-tab"/);
+
+  const quiet = renderToStaticMarkup(
+    React.createElement(WorkspacePanelGroup, {
+      mode: 'page',
+      side: 'left',
+      panels: ['layers'],
+      active: 'layers',
+      onSelect: noop,
+      renderPanel: () => null,
+      layout,
+      onPlace: noop,
+      onCollapse: noop,
+    }),
+  );
+  assert.doesNotMatch(quiet, /data-module-drop/);
 });
 
 test('the ribbon keeps tab ids, group labels and the original file controls', () => {

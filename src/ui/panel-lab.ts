@@ -6,6 +6,12 @@ export type LabPanel = {
   id: string;
   title: string;
   tone: number;
+  /** First module hosted by this leaf; blank leaves leave it undefined. */
+  panel?: string;
+  /** Further modules hosted as tabs beside `panel`, in tab order. */
+  tabs?: string[];
+  /** Module the leaf shows when it is not the first tab; defaults to the first module. */
+  active?: string;
 };
 
 export type LabSplitChild = {
@@ -38,6 +44,83 @@ export function nextLabId(prefix = 'node') {
 
 export function makePanel(id: string, title: string, tone: number): LabPanel {
   return { type: 'panel', id, title, tone };
+}
+
+/** Modules hosted by one leaf, in tab order; older leaves only carry `panel`. */
+export function leafModules(leaf: LabPanel): string[] {
+  const modules: string[] = [];
+  for (const id of [leaf.panel, ...(leaf.tabs ?? [])]) {
+    if (id && !modules.includes(id)) modules.push(id);
+  }
+  return modules;
+}
+
+/** Module the leaf shows; an unknown or absent `active` falls back to the first tab. */
+export function leafActive(leaf: LabPanel): string | undefined {
+  const modules = leafModules(leaf);
+  return leaf.active && modules.includes(leaf.active) ? leaf.active : modules[0];
+}
+
+/**
+ * Rebuild one leaf around an ordered module list. A single module keeps the older
+ * `panel` shape so saved layouts stay readable, extra modules become `tabs`, and
+ * `active` only stores a non-default choice.
+ */
+export function setLeafModules(
+  leaf: LabPanel,
+  modules: string[],
+  active?: string,
+  title?: string,
+): LabPanel {
+  const { panel: _panel, tabs: _tabs, active: _active, ...rest } = leaf;
+  const next: LabPanel = { ...rest };
+  if (title !== undefined) next.title = title;
+  const [first, ...others] = modules;
+  if (!first) return next;
+  next.panel = first;
+  if (others.length) next.tabs = others;
+  if (active && active !== first) next.active = active;
+  return next;
+}
+
+/** Add one module to a leaf's tab group and show it; a blank leaf receives its first tab. */
+export function addLeafModule(
+  root: LabNode,
+  leafId: string,
+  panelId: string,
+  title?: string,
+): LabNode {
+  if (root.type === 'panel') {
+    if (root.id !== leafId) return root;
+    const modules = leafModules(root);
+    const next = modules.includes(panelId) ? modules : [...modules, panelId];
+    if (next.length === modules.length && leafActive(root) === panelId) return root;
+    return setLeafModules(root, next, panelId, modules.length ? undefined : title);
+  }
+  let changed = false;
+  const children = root.children.map((child) => {
+    const next = addLeafModule(child.node, leafId, panelId, title);
+    if (next !== child.node) changed = true;
+    return next === child.node ? child : { ...child, node: next };
+  });
+  return changed ? { ...root, children } : root;
+}
+
+/** Show one hosted tab without moving it in the tab order. */
+export function activateLeafModule(root: LabNode, leafId: string, panelId: string): LabNode {
+  if (root.type === 'panel') {
+    if (root.id !== leafId) return root;
+    const modules = leafModules(root);
+    if (!modules.includes(panelId) || leafActive(root) === panelId) return root;
+    return setLeafModules(root, modules, panelId);
+  }
+  let changed = false;
+  const children = root.children.map((child) => {
+    const next = activateLeafModule(child.node, leafId, panelId);
+    if (next !== child.node) changed = true;
+    return next === child.node ? child : { ...child, node: next };
+  });
+  return changed ? { ...root, children } : root;
 }
 
 export function normalizeSizes(children: LabSplitChild[]): LabSplitChild[] {
@@ -161,6 +244,60 @@ export function resizeGrid(grid: LabGrid, boundary: 'row' | 'column', delta: num
   return { ...grid, columns: [grid.columns[0] + amount, grid.columns[1] - amount] };
 }
 
+/** Assign one module to a leaf, or clear the whole group, without touching the rest of the tree. */
+export function setLeafPanel(
+  root: LabNode,
+  leafId: string,
+  panelId: string | null,
+  title?: string,
+): LabNode {
+  if (root.type === 'panel') {
+    if (root.id !== leafId) return root;
+    const modules = leafModules(root);
+    if (panelId === null) {
+      if (!modules.length) return root;
+      return setLeafModules(root, [], undefined);
+    }
+    if (
+      modules.length === 1 &&
+      modules[0] === panelId &&
+      (title === undefined || root.title === title)
+    )
+      return root;
+    return setLeafModules(root, [panelId], undefined, title);
+  }
+  let changed = false;
+  const children = root.children.map((child) => {
+    const next = setLeafPanel(child.node, leafId, panelId, title);
+    if (next !== child.node) changed = true;
+    return next === child.node ? child : { ...child, node: next };
+  });
+  return changed ? { ...root, children } : root;
+}
+
+/** Remove a hosted module from every leaf, keeping the rest of its tab group. */
+export function withoutModule(root: LabNode, panelId: string): LabNode {
+  if (root.type === 'panel') {
+    const modules = leafModules(root);
+    if (!modules.includes(panelId)) return root;
+    const remaining = modules.filter((id) => id !== panelId);
+    const active = leafActive(root) === panelId ? remaining[0] : leafActive(root);
+    return setLeafModules(root, remaining, active);
+  }
+  let changed = false;
+  const children = root.children.map((child) => {
+    const next = withoutModule(child.node, panelId);
+    if (next !== child.node) changed = true;
+    return next === child.node ? child : { ...child, node: next };
+  });
+  return changed ? { ...root, children } : root;
+}
+
+/** Hosted module ids in reading order; blank leaves contribute nothing. */
+export function collectLeafModules(root: LabNode): string[] {
+  return collectPanels(root).flatMap((leaf) => leafModules(leaf));
+}
+
 /** Find a panel in a tree, used by the test UI for stable titles. */
 export function findPanel(node: LabNode, id: string): LabPanel | undefined {
   if (node.type === 'panel') return node.id === id ? node : undefined;
@@ -176,7 +313,16 @@ export function isLabTree(value: unknown): value is LabNode {
   if (!value || typeof value !== 'object') return false;
   const n = value as Record<string, unknown>;
   if (typeof n.id !== 'string') return false;
-  if (n.type === 'panel') return typeof n.title === 'string' && typeof n.tone === 'number';
+  if (n.type === 'panel') {
+    const validId = (value: unknown) => typeof value === 'string' && value.length > 0;
+    return (
+      typeof n.title === 'string' &&
+      typeof n.tone === 'number' &&
+      (n.panel === undefined || validId(n.panel)) &&
+      (n.tabs === undefined || (Array.isArray(n.tabs) && n.tabs.every(validId))) &&
+      (n.active === undefined || validId(n.active))
+    );
+  }
   return (
     n.type === 'split' &&
     (n.axis === 'x' || n.axis === 'y') &&

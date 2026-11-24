@@ -2,12 +2,14 @@ import { LeafMenuItems } from './LeafCommands';
 import { useId, type ReactNode } from 'react';
 import {
   PANEL_REGISTRY,
+  treeModules,
   type WorkspaceMode,
   type WorkspaceLayout,
   type PanelPlacement,
 } from './workspaceLayout';
 import { PanelTabs } from './WorkspaceFrame';
 import { WorkspacePopover } from './WorkspacePopover';
+import type { ModuleDropTarget } from './moduleDrag';
 
 export function panelTitle(id: string, mode: WorkspaceMode) {
   return mode === 'flow' && id === 'page'
@@ -25,6 +27,7 @@ export function WorkspacePanelGroup({
   layout,
   onPlace,
   onCollapse,
+  onModuleDrop,
 }: {
   mode: WorkspaceMode;
   side: 'left' | 'right';
@@ -35,14 +38,21 @@ export function WorkspacePanelGroup({
   layout: WorkspaceLayout;
   onPlace: (id: string, side: PanelPlacement) => void;
   onCollapse: (collapsed: boolean) => void;
+  /** Enables tab dragging and marks this group as a drop target. */
+  onModuleDrop?: (id: string, target: ModuleDropTarget) => void;
 }) {
   const prefix = useId();
   const sideName = side === 'left' ? '左侧' : '右侧';
   const other = side === 'left' ? 'right' : 'left';
   const collapsed = layout[side === 'left' ? 'leftCollapsed' : 'rightCollapsed'];
   const rail = collapsed || !panels.length;
+  const hostedLeaves = treeModules(layout.regionTrees);
   return (
-    <div className={`workspace-panel-group${rail ? ' workspace-panel-rail' : ''}`} data-side={side}>
+    <div
+      className={`workspace-panel-group${rail ? ' workspace-panel-rail' : ''}`}
+      data-side={side}
+      {...(onModuleDrop ? { 'data-module-drop': 'group', 'data-module-side': side } : {})}
+    >
       <div className="workspace-panel-heading">
         {!rail && (
           <PanelTabs
@@ -51,6 +61,7 @@ export function WorkspacePanelGroup({
             onChange={onSelect}
             label={`${sideName}面板`}
             idPrefix={prefix}
+            onModuleDrop={onModuleDrop}
           />
         )}
         {rail && panels.length > 0 && (
@@ -72,9 +83,9 @@ export function WorkspacePanelGroup({
                 <div className="workspace-menu-heading">添加到{sideName}栏</div>
                 {PANEL_REGISTRY.filter((panel) => panel.modes.includes(mode)).map((panel) => {
                   const exists = panels.includes(panel.id);
-                  const elsewhere = layout[
-                    other === 'left' ? 'leftPanels' : 'rightPanels'
-                  ].includes(panel.id);
+                  const elsewhere =
+                    layout[other === 'left' ? 'leftPanels' : 'rightPanels'].includes(panel.id) ||
+                    hostedLeaves.has(panel.id);
                   return (
                     <button
                       key={panel.id}

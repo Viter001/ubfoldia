@@ -1,4 +1,5 @@
 import { Children, useEffect, useRef, useState, type ReactNode } from 'react';
+import { readModuleDropTarget, type ModuleDropTarget } from './moduleDrag';
 import type { WorkspaceLayout } from './workspaceLayout';
 
 /** Fixed docking regions. Stored widths remain intact when a small window constrains them. */
@@ -116,13 +117,89 @@ export function PanelTabs({
   onChange,
   label = '属性面板',
   idPrefix,
+  onModuleDrop,
 }: {
   items: [string, string][];
   value: string;
   onChange: (value: string) => void;
   label?: string;
   idPrefix?: string;
+  /** Enables a pointer drag; the callback receives the dropped module id and target. */
+  onModuleDrop?: (id: string, target: ModuleDropTarget) => void;
 }) {
+  const drag = useRef<{
+    id: string;
+    title: string;
+    startX: number;
+    startY: number;
+    active: boolean;
+  } | null>(null);
+  const highlighted = useRef<HTMLElement | null>(null);
+  const suppressClick = useRef(0);
+  const [ghost, setGhost] = useState<{ title: string; x: number; y: number } | null>(null);
+
+  function clearHighlight() {
+    highlighted.current?.classList.remove('module-drop-hover');
+    highlighted.current = null;
+  }
+
+  useEffect(
+    () => () => {
+      clearHighlight();
+      document.body.classList.remove('module-dragging');
+    },
+    [],
+  );
+
+  function begin(event: React.PointerEvent<HTMLButtonElement>, id: string, title: string) {
+    if (!onModuleDrop || event.button !== 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { id, title, startX: event.clientX, startY: event.clientY, active: false };
+  }
+
+  function move(event: React.PointerEvent<HTMLButtonElement>) {
+    const state = drag.current;
+    if (!state) return;
+    if (!state.active) {
+      if (Math.hypot(event.clientX - state.startX, event.clientY - state.startY) < 6) return;
+      state.active = true;
+      document.body.classList.add('module-dragging');
+    }
+    setGhost({ title: state.title, x: event.clientX, y: event.clientY });
+    const hovered =
+      document
+        .elementFromPoint(event.clientX, event.clientY)
+        ?.closest<HTMLElement>('[data-module-drop]') ?? null;
+    const next = hovered && readModuleDropTarget(hovered) ? hovered : null;
+    if (next !== highlighted.current) {
+      highlighted.current?.classList.remove('module-drop-hover');
+      highlighted.current = next;
+      highlighted.current?.classList.add('module-drop-hover');
+    }
+  }
+
+  function end(event: React.PointerEvent<HTMLButtonElement>) {
+    const state = drag.current;
+    drag.current = null;
+    if (!state?.active) {
+      clearHighlight();
+      return;
+    }
+    suppressClick.current = Date.now() + 250;
+    document.body.classList.remove('module-dragging');
+    clearHighlight();
+    setGhost(null);
+    const target = readModuleDropTarget(document.elementFromPoint(event.clientX, event.clientY));
+    if (target) onModuleDrop?.(state.id, target);
+  }
+
+  function cancel() {
+    drag.current = null;
+    document.body.classList.remove('module-dragging');
+    clearHighlight();
+    setGhost(null);
+  }
+
   return (
     <div className="workspace-tabs" role="tablist" aria-label={label}>
       {items.map(([id, title], index) => (
@@ -133,7 +210,16 @@ export function PanelTabs({
           aria-controls={idPrefix ? `${idPrefix}-panel-${id}` : undefined}
           aria-selected={value === id}
           tabIndex={value === id ? 0 : -1}
-          onClick={() => onChange(id)}
+          className={onModuleDrop ? 'module-tab' : undefined}
+          data-module-tab={onModuleDrop ? id : undefined}
+          onPointerDown={(event) => begin(event, id, title)}
+          onPointerMove={move}
+          onPointerUp={end}
+          onPointerCancel={cancel}
+          onClick={() => {
+            if (Date.now() < suppressClick.current) return;
+            onChange(id);
+          }}
           onKeyDown={(event) => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
             event.preventDefault();
@@ -150,6 +236,15 @@ export function PanelTabs({
           {title}
         </button>
       ))}
+      {ghost && (
+        <div
+          className="module-drag-ghost"
+          style={{ left: ghost.x + 12, top: ghost.y + 12 }}
+          aria-hidden="true"
+        >
+          {ghost.title}
+        </div>
+      )}
     </div>
   );
 }

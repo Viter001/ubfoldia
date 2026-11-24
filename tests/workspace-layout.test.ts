@@ -1,6 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { restorePageRegion, restoreAllPageRegions } from '../src/ui/pageFrame.ts';
+import {
+  pageRegionVisibility,
+  resetPageFrame,
+  restorePageRegion,
+  restoreAllPageRegions,
+} from '../src/ui/pageFrame.ts';
+import {
+  collectLeafModules,
+  findPanel,
+  leafActive,
+  leafModules,
+  makePanel,
+  setLeafPanel,
+  splitPanel,
+  type LabNode,
+} from '../src/ui/panel-lab.ts';
 import {
   LEGACY_STORAGE_KEY,
   MAX_USER_PRESETS,
@@ -13,6 +28,8 @@ import {
   factoryLayouts,
   isLayoutModified,
   layoutReducer,
+  movePanelToLeaf,
+  movePanelToSide,
   normalizeLayout,
   patchLayout,
   placePanel,
@@ -22,6 +39,7 @@ import {
   resetLayoutInStore,
   savePresetAsToStore,
   savePresetToStore,
+  treeModules,
   writeLayouts,
   type WorkspaceMode,
 } from '../src/ui/workspaceLayout.ts';
@@ -31,11 +49,20 @@ const readFrom = (value: string | null) => readLayouts({ getItem: () => value })
 test('restoring an empty right region rehomes a panel once and preserves the other tabs', () => {
   const base = defaults('page');
   const leftPanels = [...base.leftPanels, ...base.rightPanels];
-  const empty = normalizeLayout({ ...base, leftPanels, rightPanels: [], leftTab: 'assets' }, 'page');
-  for (const patch of [restorePageRegion(empty, 'page', 'right'), restoreAllPageRegions(empty, 'page')]) {
+  const empty = normalizeLayout(
+    { ...base, leftPanels, rightPanels: [], leftTab: 'assets' },
+    'page',
+  );
+  for (const patch of [
+    restorePageRegion(empty, 'page', 'right'),
+    restoreAllPageRegions(empty, 'page'),
+  ]) {
     const restored = normalizeLayout({ ...empty, ...patch }, 'page');
     assert.deepEqual(restored.rightPanels, ['page']);
-    assert.deepEqual(restored.leftPanels, leftPanels.filter((id) => id !== 'page'));
+    assert.deepEqual(
+      restored.leftPanels,
+      leftPanels.filter((id) => id !== 'page'),
+    );
     assert.equal(restored.leftTab, 'assets');
     assert.equal(restored.rightTab, 'page');
   }
@@ -498,4 +525,285 @@ test('lastMode is explicit and storage failures keep the session usable', () => 
   assert.deepEqual(denied, factoryLayouts());
   const next = patchLayout(denied, 'page', { leftWidth: 320 });
   assert.equal(next.page.leftWidth, 320);
+});
+
+function splitWithBlank(region: 'left' | 'right', leafId = 'blank-1'): LabNode {
+  const contentId = 'content-' + region;
+  return splitPanel(
+    makePanel(contentId, region === 'left' ? '左区' : '右区', 1),
+    contentId,
+    'down',
+    makePanel(leafId, '空白面板', 0),
+    'split-' + region,
+  );
+}
+
+test('normalizeLayout lets a leaf own a module and drops the conflicting group tab', () => {
+  const tree = setLeafPanel(splitWithBlank('right'), 'blank-1', 'animation', '效果');
+  const layout = normalizeLayout(
+    {
+      ...defaults('page'),
+      regionTrees: { right: tree },
+      rightPanels: ['page', 'layer', 'transition', 'animation', 'audio'],
+      rightTab: 'animation',
+    },
+    'page',
+  );
+  assert.ok(layout.regionTrees?.right);
+  assert.deepEqual(collectLeafModules(layout.regionTrees!.right), ['animation']);
+  assert.deepEqual(layout.rightPanels, ['page', 'layer', 'transition', 'audio']);
+  assert.equal(layout.rightTab, 'page');
+  assert.deepEqual([...treeModules(layout.regionTrees)], ['animation']);
+});
+
+test('old blank trees load unchanged and unknown or repeated leaf modules are cleared', () => {
+  const old = normalizeLayout(
+    { ...defaults('page'), regionTrees: { left: splitWithBlank('left') } },
+    'page',
+  );
+  assert.deepEqual(collectLeafModules(old.regionTrees!.left!), []);
+  assert.equal(JSON.stringify(old.regionTrees).includes('"panel":'), false);
+
+  const unknown = setLeafPanel(
+    splitWithBlank('right', 'blank-right'),
+    'blank-right',
+    'nope',
+    '未知',
+  );
+  const invalid = normalizeLayout({ ...defaults('page'), regionTrees: { right: unknown } }, 'page');
+  assert.deepEqual(collectLeafModules(invalid.regionTrees!.right!), []);
+  assert.equal(JSON.stringify(invalid.regionTrees).includes('"panel":'), false);
+
+  // The content leaf is the canvas/timeline/tab host, never a module owner.
+  const contentModule = setLeafPanel(splitWithBlank('left'), 'content-left', 'layers', '图层');
+  const guarded = normalizeLayout(
+    { ...defaults('page'), regionTrees: { left: contentModule } },
+    'page',
+  );
+  assert.deepEqual(collectLeafModules(guarded.regionTrees!.left!), []);
+  assert.ok(guarded.leftPanels.includes('layers'));
+
+  const leftTree = setLeafPanel(splitWithBlank('left'), 'blank-1', 'audio', '音频');
+  const rightTree = setLeafPanel(
+    splitWithBlank('right', 'blank-right'),
+    'blank-right',
+    'audio',
+    '音频',
+  );
+  const duplicated = normalizeLayout(
+    {
+      ...defaults('page'),
+      regionTrees: { left: leftTree, right: rightTree },
+      leftPanels: [],
+      leftTab: '',
+      rightPanels: ['audio'],
+      rightTab: 'audio',
+    },
+    'page',
+  );
+  assert.deepEqual(collectLeafModules(duplicated.regionTrees!.left!), ['audio']);
+  assert.deepEqual(collectLeafModules(duplicated.regionTrees!.right!), []);
+  assert.deepEqual(duplicated.rightPanels, []);
+  assert.equal(duplicated.rightTab, '');
+});
+
+test('a side region stays visible while its split leaf holds the only module', () => {
+  const tree = setLeafPanel(splitWithBlank('left'), 'blank-1', 'animation', '效果');
+  const layout = normalizeLayout(
+    { ...defaults('page'), regionTrees: { left: tree }, leftPanels: [], leftTab: '' },
+    'page',
+  );
+  assert.equal(pageRegionVisibility(layout).left, true);
+  assert.equal(pageRegionVisibility({ ...layout, leftCollapsed: true }).left, false);
+  const restored = restoreAllPageRegions({ ...layout, leftCollapsed: true }, 'page');
+  assert.equal(restored.leftCollapsed, false);
+  assert.equal(restored.leftPanels, undefined);
+});
+
+test('resetting the H frame returns leaf modules to their default groups', () => {
+  const tree = setLeafPanel(splitWithBlank('left'), 'blank-1', 'animation', '效果');
+  const layout = normalizeLayout(
+    {
+      ...defaults('page'),
+      regionTrees: { left: tree },
+      rightPanels: ['page', 'layer', 'transition', 'audio'],
+    },
+    'page',
+  );
+  const patch = resetPageFrame(layout, 'page');
+  assert.equal(patch.regionTrees, undefined);
+  assert.ok(patch.rightPanels?.includes('animation'));
+  assert.equal(patch.middleSplit, 46);
+  assert.equal(patch.sideSplit, 50);
+  const reset = normalizeLayout({ ...layout, ...patch }, 'page');
+  assert.equal(reset.regionTrees, undefined);
+  assert.equal(treeModules(reset.regionTrees).size, 0);
+  assert.ok(reset.rightPanels.includes('animation'));
+  assert.equal(reset.rightTab, 'page');
+});
+
+test('moving a module into a blank leaf removes its tab and survives a reload', () => {
+  const tree = splitWithBlank('left');
+  const start = normalizeLayout({ ...defaults('page'), regionTrees: { left: tree } }, 'page');
+  const layout = movePanelToLeaf(start, 'page', 'left', 'blank-1', 'animation');
+  assert.deepEqual(collectLeafModules(layout.regionTrees!.left!), ['animation']);
+  assert.equal(layout.rightPanels.includes('animation'), false);
+  assert.equal(layout.rightTab, 'page');
+  assert.equal(layout.leftPanels.includes('animation'), false);
+  assert.deepEqual(movePanelToLeaf(layout, 'page', 'left', 'blank-1', 'animation'), layout);
+
+  const blockedLeaf = movePanelToLeaf(layout, 'page', 'left', 'content-left', 'audio');
+  assert.deepEqual(blockedLeaf, layout);
+  assert.deepEqual(
+    movePanelToLeaf(defaults('page'), 'page', 'left', 'blank-1', 'audio'),
+    normalizeLayout(defaults('page'), 'page'),
+    'a side without a split cannot host a leaf module',
+  );
+
+  const writes: string[] = [];
+  writeLayouts(
+    {
+      setItem: (_key, value) => {
+        writes.push(value);
+      },
+    },
+    { ...factoryLayouts(), page: layout },
+  );
+  const loaded = readLayouts({ getItem: (key) => (key === STORAGE_KEY ? writes[0] : null) });
+  assert.deepEqual(collectLeafModules(loaded.page.regionTrees!.left!), ['animation']);
+  assert.equal(loaded.page.rightPanels.includes('animation'), false);
+});
+
+test('a second module dropped into an occupied leaf joins its tab group and survives a reload', () => {
+  const start = normalizeLayout(
+    { ...defaults('page'), regionTrees: { left: splitWithBlank('left') } },
+    'page',
+  );
+  const one = movePanelToLeaf(start, 'page', 'left', 'blank-1', 'animation');
+  const two = movePanelToLeaf(one, 'page', 'left', 'blank-1', 'audio');
+  const leaf = findPanel(two.regionTrees!.left!, 'blank-1')!;
+  assert.deepEqual(leafModules(leaf), ['animation', 'audio']);
+  assert.equal(leafActive(leaf), 'audio');
+  assert.deepEqual(collectLeafModules(two.regionTrees!.left!), ['animation', 'audio']);
+  assert.equal(two.rightPanels.includes('animation'), false);
+  assert.equal(two.rightPanels.includes('audio'), false);
+
+  // Dropping a hosted tab back onto its own group only shows that tab again.
+  const switched = movePanelToLeaf(two, 'page', 'left', 'blank-1', 'animation');
+  const switchedLeaf = findPanel(switched.regionTrees!.left!, 'blank-1')!;
+  assert.deepEqual(leafModules(switchedLeaf), ['animation', 'audio']);
+  assert.equal(leafActive(switchedLeaf), 'animation');
+  assert.deepEqual(movePanelToLeaf(switched, 'page', 'left', 'blank-1', 'animation'), switched);
+
+  // Dragging one tab out keeps the other tab hosted and active.
+  const moved = movePanelToSide(switched, 'page', 'animation', 'right');
+  const movedLeaf = findPanel(moved.regionTrees!.left!, 'blank-1')!;
+  assert.deepEqual(leafModules(movedLeaf), ['audio']);
+  assert.equal(leafActive(movedLeaf), 'audio');
+  assert.ok(moved.rightPanels.includes('animation'));
+
+  const reloaded = normalizeLayout(two, 'page');
+  const reloadedLeaf = findPanel(reloaded.regionTrees!.left!, 'blank-1')!;
+  assert.deepEqual(leafModules(reloadedLeaf), ['animation', 'audio']);
+  assert.equal(leafActive(reloadedLeaf), 'audio');
+  assert.deepEqual([...treeModules(reloaded.regionTrees)], ['animation', 'audio']);
+
+  const writes: string[] = [];
+  writeLayouts(
+    {
+      setItem: (_key, value) => {
+        writes.push(value);
+      },
+    },
+    { ...factoryLayouts(), page: two },
+  );
+  const loaded = readLayouts({ getItem: (key) => (key === STORAGE_KEY ? writes[0] : null) });
+  const loadedLeaf = findPanel(loaded.page.regionTrees!.left!, 'blank-1')!;
+  assert.deepEqual(leafModules(loadedLeaf), ['animation', 'audio']);
+  assert.equal(leafActive(loadedLeaf), 'audio');
+});
+
+test('normalizeLayout keeps one owner per module across tab groups', () => {
+  const group: LabNode = {
+    type: 'panel',
+    id: 'blank-1',
+    title: '空白面板',
+    tone: 0,
+    panel: 'animation',
+    tabs: ['audio', 'animation', 'nope'],
+    active: 'audio',
+  };
+  const tree = splitPanel(
+    makePanel('content-left', '左区', 1),
+    'content-left',
+    'down',
+    group,
+    'split-left',
+  );
+  const layout = normalizeLayout(
+    { ...defaults('page'), regionTrees: { left: tree }, leftPanels: [], leftTab: '' },
+    'page',
+  );
+  const leaf = findPanel(layout.regionTrees!.left!, 'blank-1')!;
+  assert.deepEqual(leafModules(leaf), ['animation', 'audio']);
+  assert.deepEqual(leaf.tabs, ['audio']);
+  assert.equal(leafActive(leaf), 'audio');
+  assert.equal(JSON.stringify(leaf).includes('nope'), false);
+  assert.equal(JSON.stringify(leaf).split('"animation"').length, 2);
+
+  // A hand-edited leaf that repeats its only module is rebuilt to the canonical shape.
+  const repeated = normalizeLayout(
+    {
+      ...defaults('page'),
+      regionTrees: {
+        left: splitPanel(
+          makePanel('content-left', '左区', 1),
+          'content-left',
+          'down',
+          {
+            type: 'panel',
+            id: 'blank-2',
+            title: '空白面板',
+            tone: 0,
+            panel: 'audio',
+            tabs: ['audio'],
+          },
+          'split-left-2',
+        ),
+      },
+      leftPanels: [],
+      leftTab: '',
+    },
+    'page',
+  );
+  const deduped = findPanel(repeated.regionTrees!.left!, 'blank-2')!;
+  assert.deepEqual(leafModules(deduped), ['audio']);
+  assert.equal('tabs' in deduped, false);
+});
+
+test('moving a leaf module back to a group clears the leaf and activates its tab', () => {
+  const tree = setLeafPanel(splitWithBlank('right'), 'blank-1', 'audio', '音频');
+  const start = normalizeLayout(
+    {
+      ...defaults('page'),
+      regionTrees: { right: tree },
+      rightPanels: ['page', 'layer', 'transition', 'animation'],
+      rightTab: 'page',
+    },
+    'page',
+  );
+  const moved = movePanelToSide(start, 'page', 'audio', 'left');
+  assert.deepEqual(collectLeafModules(moved.regionTrees!.right!), []);
+  assert.deepEqual(moved.leftPanels, ['layers', 'assets', 'audio']);
+  assert.equal(moved.leftTab, 'audio');
+  assert.deepEqual(moved.rightPanels, ['page', 'layer', 'transition', 'animation']);
+
+  const activated = movePanelToSide({ ...moved, leftTab: 'layers' }, 'page', 'audio', 'left');
+  assert.equal(activated.leftTab, 'audio');
+  assert.deepEqual(activated.leftPanels, moved.leftPanels);
+
+  const reordered = movePanelToSide(defaults('page'), 'page', 'animation', 'left');
+  assert.deepEqual(reordered.leftPanels, ['layers', 'assets', 'animation']);
+  assert.deepEqual(reordered.rightPanels, ['page', 'layer', 'transition', 'audio']);
+  assert.equal(reordered.leftTab, 'animation');
 });
