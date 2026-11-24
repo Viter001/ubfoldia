@@ -53,6 +53,24 @@ try {
   await page.waitForTimeout(350);
   assert.equal(await page.locator('.timeline-clock-row input').count(), 1);
   assert.match(await ruler.innerText(), /00:0[1-5]:00/);
+  const range = page.getByTestId('timeline-range-horizontal');
+  const rail = await range.locator('.timeline-range-track').boundingBox();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const grip = await range.locator('.timeline-range-handle.end').boundingBox();
+    const x = grip.x + grip.width / 2;
+    const y = grip.y + grip.height / 2;
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x - rail.width / 3,y,{steps:4});
+    await page.mouse.move(rail.x + rail.width + 50,y,{steps:4});
+    await page.mouse.up();
+    assert.equal(Number(await range.getAttribute('aria-valuemax')),300,'zoom must not grow the overview');
+  }
+  await range.hover({position:{x:20,y:10}});
+  await page.mouse.wheel(0,-100);
+  await page.waitForFunction(() => document.querySelector('[data-testid="timeline-range-horizontal"]').getAttribute('aria-valuetext') === '0s 至 240s');
+  await page.mouse.wheel(0,100);
+  await page.waitForFunction(() => document.querySelector('[data-testid="timeline-range-horizontal"]').getAttribute('aria-valuetext') === '0s 至 300s');
   const initialRuler = await ruler.boundingBox();
   const initialEdge = initialRuler.x + initialRuler.width - 2;
   await page.mouse.move(initialEdge - 15, initialRuler.y + 8);

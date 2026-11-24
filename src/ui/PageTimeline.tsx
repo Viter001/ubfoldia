@@ -1166,7 +1166,7 @@ export function PageTimeline({
   );
   const [view, setView] = useState({ start: 0, end: 300 });
   const [rangeExtent, setRangeExtent] = useState(0);
-  const editingEnd = Math.max(duration, rangeExtent, view.end, time);
+  const editingEnd = Math.max(300, duration, rangeExtent, view.end, time);
   const [width, setWidth] = useState(640);
   const [playing, setPlaying] = useState(false);
   const timelineWindow = useContext(TimelineWindowContext);
@@ -1863,10 +1863,11 @@ export function PageTimeline({
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    const rect = rangeRef.current?.getBoundingClientRect();
+    const rect = rangeRef.current?.querySelector('.timeline-range-track')?.getBoundingClientRect();
     if (!rect) return;
     const startX = event.clientX;
     const original = { ...view };
+    setRangeExtent(editingEnd);
     const minimum = Math.min(editingEnd, 0.5);
     const move = (moveEvent: PointerEvent) => {
       const delta = ((moveEvent.clientX - startX) / rect.width) * editingEnd;
@@ -1879,8 +1880,7 @@ export function PageTimeline({
           end: original.end,
         });
       } else {
-        const nextEnd = clamp(original.end + delta, original.start + minimum, PAGE_TIME_LIMIT);
-        if (nextEnd > duration) setRangeExtent((current) => Math.max(current, nextEnd));
+        const nextEnd = clamp(original.end + delta, original.start + minimum, editingEnd);
         setView({ start: original.start, end: nextEnd });
       }
     };
@@ -2982,6 +2982,22 @@ export function PageTimeline({
                 aria-valuemax={editingEnd}
                 aria-valuenow={Number(view.start.toFixed(2))}
                 aria-valuetext={formatSeconds(view.start) + ' 至 ' + formatSeconds(view.end)}
+                onWheel={(event) => {
+                  if (!event.deltaY) return;
+                  event.stopPropagation();
+                  setRangeExtent(editingEnd);
+                  setView((current) => {
+                    const width = current.end - current.start;
+                    const next = clamp(width * (event.deltaY > 0 ? 1.25 : 0.8), 0.5, editingEnd);
+                    const anchor = clamp(time, current.start, current.end);
+                    const start = clamp(
+                      anchor - ((anchor - current.start) * next) / width,
+                      0,
+                      editingEnd - next,
+                    );
+                    return { start, end: start + next };
+                  });
+                }}
                 onKeyDown={(event) => {
                   const step = (view.end - view.start) * (event.shiftKey ? 0.5 : 0.1);
                   if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
@@ -2994,7 +3010,7 @@ export function PageTimeline({
                     const delta = event.key === 'ArrowDown' ? step : -step;
                     setView({
                       start: view.start,
-                      end: clamp(view.end + delta, view.start + 0.5, PAGE_TIME_LIMIT),
+                      end: clamp(view.end + delta, view.start + 0.5, editingEnd),
                     });
                   }
                 }}
@@ -3020,11 +3036,11 @@ export function PageTimeline({
                       aria-label="时间范围终点"
                       onPointerDown={(event) => beginRangeDrag(event, 'right')}
                     />
-                    <span
-                      className="timeline-range-playhead"
-                      style={{ left: (time / editingEnd) * 100 + '%' }}
-                    />
                   </div>
+                  <span
+                    className="timeline-range-playhead"
+                    style={{ left: (time / editingEnd) * 100 + '%' }}
+                  />
                 </div>
               </div>
             </div>
