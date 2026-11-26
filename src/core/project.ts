@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { uid } from './ids';
 import { BoundedReceiptStore } from './receipts';
+import { referencedAssetIdsInPages } from './assets-cleanup';
 import {
   DEFAULT_CLIP_SECONDS,
   MILLISECOND,
@@ -1111,6 +1112,41 @@ export class CommandService {
   }
   get receiptCount() {
     return this.receipts.size;
+  }
+  get historyVersions(): readonly Project[] {
+    return [...this.past, ...this.future];
+  }
+  pruneAssets(assetIds: readonly string[]): Asset[] {
+    if (!assetIds.length) return [];
+    const protectedIds = referencedAssetIdsInPages(this.current.pages);
+    for (const version of this.historyVersions) {
+      for (const id of referencedAssetIdsInPages(version.pages)) protectedIds.add(id);
+    }
+    const dropIds = new Set(assetIds.filter((id) => !protectedIds.has(id)));
+    if (!dropIds.size) return [];
+    const pruned = this.current.assets.filter((asset) => dropIds.has(asset.id));
+    if (!pruned.length) return [];
+    const next = this.snapshot();
+    next.assets = next.assets.filter((asset) => !dropIds.has(asset.id));
+    next.revision = this.current.revision + 1;
+    this.past = this.past.map((version) =>
+      version.assets.some((asset) => dropIds.has(asset.id))
+        ? freezeVersion({
+            ...structuredClone(version),
+            assets: version.assets.filter((asset) => !dropIds.has(asset.id)),
+          })
+        : version,
+    );
+    this.future = this.future.map((version) =>
+      version.assets.some((asset) => dropIds.has(asset.id))
+        ? freezeVersion({
+            ...structuredClone(version),
+            assets: version.assets.filter((asset) => !dropIds.has(asset.id)),
+          })
+        : version,
+    );
+    this.current = freezeVersion(validateProject(next));
+    return pruned;
   }
   snapshot() {
     return structuredClone(this.version);

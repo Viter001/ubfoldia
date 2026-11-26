@@ -2,6 +2,8 @@ import type { Project } from '../core/project';
 import type { StudioBridge } from '../shared/studio';
 
 export type {
+  CleanupAssetsPreview,
+  CleanupAssetsResult,
   ImportFolderResultValue,
   ImportResultValue,
   NewProjectInput,

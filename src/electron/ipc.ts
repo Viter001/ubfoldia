@@ -4,7 +4,14 @@ import type { LeaveCoordinator } from './leave';
 import type { SerialQueue } from './queue';
 import type { StudioRouter } from './router';
 
-export const FLUSH_ACTIONS = new Set(['save', 'open', 'new', 'recent-open']);
+export const FLUSH_ACTIONS = new Set([
+  'save',
+  'open',
+  'new',
+  'recent-open',
+  'cleanup-assets-preview',
+  'cleanup-assets',
+]);
 
 /** Import actions open a native picker, so they must not stack behind one another. */
 const IMPORT_ACTIONS = new Set(['import', 'import-folder']);

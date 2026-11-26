@@ -16,6 +16,7 @@ export function AssetLibrary({
   onAddLayer,
   onImport,
   onImportFolder,
+  onCleanupAssets,
   onPlay,
   onStop,
   onCommand,
@@ -34,6 +35,7 @@ export function AssetLibrary({
   onAddLayer: (kind: 'text' | 'image', assetId?: string) => void;
   onImport: () => void;
   onImportFolder: () => void;
+  onCleanupAssets?: () => void;
   onPlay: (assetId: string) => void;
   onStop: () => void;
   onCommand: (command: Command) => void;
@@ -173,6 +175,17 @@ export function AssetLibrary({
           >
             ＋ 导入素材文件夹
           </button>
+          {onCleanupAssets && (
+            <button
+              className="full"
+              onClick={onCleanupAssets}
+              disabled={importBusy}
+              title={importTitle}
+              data-testid="asset-cleanup"
+            >
+              清理未引用素材
+            </button>
+          )}
           <div className="asset-list">
             {project.assets.map((asset) => (
               <div

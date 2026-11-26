@@ -124,6 +124,11 @@ export class ProjectSession {
     this.roots = [];
   }
 
+  clearMediaCache() {
+    this.media.clear();
+    this.checkedMedia.clear();
+  }
+
   async mediaPath(key: string): Promise<string | null> {
     const path = this.media.get(key);
     if (!path) return null;

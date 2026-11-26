@@ -1,11 +1,15 @@
 import { mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
 import { MAX_PROJECT_ASSETS, type Asset } from '../core/project';
+import { scanUnusedAssets } from '../core/assets-cleanup';
 import type {
+  CleanupAssetsPreview,
   ImportFolderResultValue,
   ImportProgress,
   ImportResult,
   ImportSource,
+  OrphanAssetFile,
+  UnusedAssetItem,
 } from '../shared/studio';
 import type { ProjectSession } from './session';
 
@@ -224,5 +228,103 @@ export class AssetService {
       paths.map((path) => ({ path })),
       { source: 'files', onProgress },
     );
+  }
+
+  private async inspectCleanup() {
+    const service = this.deps.session.active();
+    const root = this.deps.session.projectRoot;
+    const scan = scanUnusedAssets({
+      current: service.version,
+      history: service.historyVersions,
+    });
+    const diskFiles = new Map<string, { actual: string; size: number }>();
+    try {
+      const rootReal = await realpath(root);
+      const assetsReal = await realpath(join(root, 'assets'));
+      const relAssets = relative(rootReal, assetsReal);
+      if (relAssets && !relAssets.startsWith('..') && !isAbsolute(relAssets)) {
+        const entries = await readdir(assetsReal, { withFileTypes: true });
+        entries.sort((a, b) => a.name.localeCompare(b.name));
+        for (const entry of entries) {
+          if (entry.isSymbolicLink() || !entry.isFile()) continue;
+          const actual = await realpath(join(assetsReal, entry.name));
+          const relFile = relative(assetsReal, actual);
+          if (!relFile || relFile.startsWith('..') || isAbsolute(relFile)) continue;
+          const info = await stat(actual);
+          if (info.isFile()) diskFiles.set(`assets/${entry.name}`, { actual, size: info.size });
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+
+    const unusedPaths = new Set<string>();
+    const unusedAssets: UnusedAssetItem[] = scan.unused.map((asset) => {
+      unusedPaths.add(asset.path);
+      return {
+        id: asset.id,
+        name: asset.name,
+        path: asset.path,
+        kind: asset.kind,
+        bytes: diskFiles.get(asset.path)?.size ?? 0,
+      };
+    });
+    const orphanFiles: OrphanAssetFile[] = [];
+    for (const [relPath, file] of diskFiles) {
+      if (scan.protectedAssetPaths.has(relPath) || unusedPaths.has(relPath)) continue;
+      orphanFiles.push({ path: relPath, bytes: file.size });
+    }
+    const targetPaths = [
+      ...unusedAssets
+        .map((item) => diskFiles.get(item.path))
+        .filter((file): file is { actual: string; size: number } => Boolean(file)),
+      ...orphanFiles
+        .map((item) => diskFiles.get(item.path))
+        .filter((file): file is { actual: string; size: number } => Boolean(file)),
+    ];
+    const totalBytes = targetPaths.reduce((sum, item) => sum + item.size, 0);
+    return {
+      service,
+      unusedAssets,
+      orphanFiles,
+      protectedCount: scan.protectedByHistory.length,
+      totalBytes,
+      dirty: this.deps.session.dirty(),
+      targetPaths,
+    };
+  }
+
+  async previewCleanup(): Promise<CleanupAssetsPreview> {
+    const { unusedAssets, orphanFiles, protectedCount, totalBytes, dirty } =
+      await this.inspectCleanup();
+    return { unusedAssets, orphanFiles, protectedCount, totalBytes, dirty };
+  }
+
+  async cleanupUnused(): Promise<{
+    removedAssets: number;
+    removedFiles: number;
+    freedBytes: number;
+  }> {
+    const { service, unusedAssets, targetPaths } = await this.inspectCleanup();
+    let pruned: Asset[] = [];
+    if (unusedAssets.length > 0) {
+      pruned = service.pruneAssets(unusedAssets.map((item) => item.id));
+      this.deps.session.clearMediaCache();
+    }
+    if (pruned.length > 0 || this.deps.session.dirty()) {
+      await this.deps.session.save();
+    }
+    let removedFiles = 0;
+    let freedBytes = 0;
+    for (const target of targetPaths) {
+      try {
+        await unlink(target.actual);
+        removedFiles += 1;
+        freedBytes += target.size;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+    return { removedAssets: pruned.length, removedFiles, freedBytes };
   }
 }

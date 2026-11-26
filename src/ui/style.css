@@ -1318,6 +1318,28 @@ button:disabled {
 .modal .help {
   overflow-wrap: anywhere;
 }
+.asset-cleanup-list {
+  list-style: none;
+  margin: 12px 0;
+  padding: 8px 10px;
+  max-height: 200px;
+  overflow: auto;
+  border: 1px solid var(--modal-border);
+  background: var(--bg);
+  display: grid;
+  gap: 6px;
+}
+.asset-cleanup-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+.asset-cleanup-list span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .player {
   background: var(--bg);
 }

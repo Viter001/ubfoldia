@@ -23,13 +23,14 @@ import { FlowInspector, type BatchPageDraft } from './FlowInspector';
 import { PageWorkspace } from './PageWorkspace';
 import { NewProjectDialog } from './NewProjectDialog';
 import { DeletePageDialog } from './DeletePageDialog';
+import { CleanupAssetsDialog } from './CleanupAssetsDialog';
 import { initialInteraction, interactionReducer } from './interaction';
 import { useStudioSession } from './useStudioSession';
 import { useLeaveDialog } from './useLeaveDialog';
 import { useAudition } from './useAudition';
 import { useFlowView } from './flow-view';
 import { globalKeyIntent } from './leave';
-import type { NewProjectInput } from './api';
+import type { CleanupAssetsPreview, NewProjectInput } from './api';
 import { applyTheme, loadTheme, themeById, type ThemeId } from './themes';
 
 export function App() {
@@ -74,6 +75,8 @@ export function App() {
   }, [pageId, project?.id]);
   const [newDialog, setNewDialog] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [cleanupPreview, setCleanupPreview] = useState<CleanupAssetsPreview | null>(null);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
   const flowRef = useRef<FlowInstance | null>(null);
   // Owned above the conditionally rendered canvas so pan/zoom and the one-shot
   // fit survive page-workspace and preview round trips.
@@ -546,6 +549,10 @@ export function App() {
                 onAddLayer={addLayer}
                 onImport={importAssets}
                 onImportFolder={importAssetFolder}
+                onCleanupAssets={async () => {
+                  const previewResult = await invoke('cleanup-assets-preview');
+                  if (previewResult) setCleanupPreview(previewResult);
+                }}
                 importBusy={importView.busy}
                 importHint={importProgressLabel(importView)}
                 importPercent={importProgressPercent(importView)}
@@ -581,6 +588,29 @@ export function App() {
           onConfirm={async () => {
             await invoke('command', { type: 'page.delete', pageId: page.id });
             setDeleting(false);
+          }}
+        />
+      )}
+      {cleanupPreview && project && (
+        <CleanupAssetsDialog
+          preview={cleanupPreview}
+          busy={cleanupBusy}
+          onCancel={() => {
+            if (!cleanupBusy) setCleanupPreview(null);
+          }}
+          onConfirm={async () => {
+            setCleanupBusy(true);
+            try {
+              const result = await invoke('cleanup-assets');
+              if (result) {
+                setCleanupPreview(null);
+                setMessage(
+                  `已清理 ${result.removedAssets} 个未引用素材与 ${result.removedFiles} 个磁盘文件`,
+                );
+              }
+            } finally {
+              setCleanupBusy(false);
+            }
           }}
         />
       )}

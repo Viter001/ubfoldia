@@ -32,7 +32,8 @@ export type LeaveGate = {
 export type StudioRouterDeps = {
   session: ProjectSession;
   recent: RecentProjectsService;
-  assets: Pick<AssetService, 'importMany' | 'importFolder'>;
+  assets: Pick<AssetService, 'importMany' | 'importFolder'> &
+    Partial<Pick<AssetService, 'previewCleanup' | 'cleanupUnused'>>;
   agent: Pick<AgentService, 'reset'>;
   leave: LeaveGate;
   dialogs: StudioDialogs;
@@ -169,6 +170,16 @@ export class StudioRouter {
         const result = await this.deps.assets.importFolder(folder, this.deps.progress);
         await this.deps.publish();
         return result;
+      }
+      case 'cleanup-assets-preview': {
+        if (!this.deps.assets.previewCleanup) throw Error('UNSUPPORTED_CLEANUP');
+        return this.deps.assets.previewCleanup();
+      }
+      case 'cleanup-assets': {
+        if (!this.deps.assets.cleanupUnused) throw Error('UNSUPPORTED_CLEANUP');
+        const summary = await this.deps.assets.cleanupUnused();
+        const state = await this.deps.publish();
+        return { ...summary, state };
       }
       case 'approve': {
         this.deps.session.active();

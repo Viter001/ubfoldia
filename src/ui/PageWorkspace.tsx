@@ -30,6 +30,7 @@ export function PageWorkspace({
   onAddLayer,
   onImport,
   onImportFolder,
+  onCleanupAssets,
   onPlay,
   onStop,
   onCommand,
@@ -55,6 +56,7 @@ export function PageWorkspace({
   onAddLayer: (kind: 'text' | 'image', assetId?: string) => void;
   onImport: () => void;
   onImportFolder: () => void;
+  onCleanupAssets?: () => void;
   onPlay: (assetId: string) => void;
   onStop: () => void;
   onCommand: (command: Command) => void;
@@ -99,6 +101,7 @@ export function PageWorkspace({
         onAddLayer={onAddLayer}
         onImport={onImport}
         onImportFolder={onImportFolder}
+        onCleanupAssets={onCleanupAssets}
         onPlay={onPlay}
         onStop={onStop}
         onCommand={onCommand}

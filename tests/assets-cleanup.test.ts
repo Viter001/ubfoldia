@@ -1,0 +1,184 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { CommandService, createProject } from '../src/core/project.ts';
+import { scanUnusedAssets } from '../src/core/assets-cleanup.ts';
+import { AssetService } from '../src/electron/assets.ts';
+import { ProjectSession } from '../src/electron/session.ts';
+import { saveProject } from '../src/electron/storage.ts';
+import { CleanupAssetsDialog } from '../src/ui/CleanupAssetsDialog.tsx';
+
+const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+const wav = Buffer.concat([
+  Buffer.from('RIFF'),
+  Buffer.from([0, 0, 0, 0]),
+  Buffer.from('WAVEfmt '),
+]);
+
+async function fixture(t: { after(fn: () => Promise<void>): void }) {
+  const base = await mkdtemp(join(tmpdir(), 'asset-cleanup-test-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const dir = join(base, 'story');
+  await saveProject(dir, createProject('素材清理', 1280, 720));
+  const session = new ProjectSession();
+  await session.open(dir);
+  const assets = new AssetService({
+    session,
+    decoder: {
+      decodeImage: async () => ({ width: 8, height: 6 }),
+      decodeAudio: async () => ({ duration: 2 }),
+    },
+  });
+  return { base, dir, session, assets };
+}
+
+test('unused asset scan protects active and undo-referenced assets while allowing safe prune', () => {
+  const service = new CommandService(createProject('裁剪', 1280, 720));
+  const pageId = service.execute({ type: 'page.add', name: 'P1' }).id!;
+  const usedImg = {
+    id: 'img-used',
+    name: 'used.png',
+    kind: 'image' as const,
+    path: 'assets/img-used.png',
+    mime: 'image/png',
+  };
+  const undoImg = {
+    id: 'img-undo',
+    name: 'undo.png',
+    kind: 'image' as const,
+    path: 'assets/img-undo.png',
+    mime: 'image/png',
+  };
+  const unusedAudio = {
+    id: 'aud-unused',
+    name: 'unused.wav',
+    kind: 'audio' as const,
+    path: 'assets/aud-unused.wav',
+    mime: 'audio/wav',
+    duration: 2,
+  };
+  service.execute({ type: 'asset.add', asset: usedImg });
+  service.execute({ type: 'asset.add', asset: undoImg });
+  service.execute({ type: 'asset.add', asset: unusedAudio });
+  service.execute({ type: 'layer.add', pageId, kind: 'image', assetId: usedImg.id });
+  const undoLayerId = service.execute({
+    type: 'layer.add',
+    pageId,
+    kind: 'image',
+    assetId: undoImg.id,
+  }).id!;
+  // Delete the second layer; undoImg stays protected while it remains on the undo stack.
+  service.execute({ type: 'layer.delete', pageId, layerId: undoLayerId });
+
+  const scan = scanUnusedAssets({
+    current: service.version,
+    history: service.historyVersions,
+  });
+  assert.deepEqual(
+    scan.unused.map((item) => item.id),
+    [unusedAudio.id],
+  );
+  assert.deepEqual(
+    scan.protectedByHistory.map((item) => item.id),
+    [undoImg.id],
+  );
+
+  // Attempting to prune an undo-protected asset is ignored; unusedAudio is pruned cleanly.
+  const pruned = service.pruneAssets([undoImg.id, unusedAudio.id]);
+  assert.deepEqual(
+    pruned.map((item) => item.id),
+    [unusedAudio.id],
+  );
+  assert.equal(
+    service.version.assets.some((item) => item.id === unusedAudio.id),
+    false,
+  );
+  // Undo of the layer delete still succeeds cleanly with its asset intact.
+  service.undo();
+  assert.equal(service.version.pages[0].layers.length, 2);
+});
+
+test('AssetService previewCleanup and cleanupUnused remove unused assets and disk orphans safely', async (t) => {
+  const f = await fixture(t);
+  const srcA = join(f.base, 'keep.png');
+  const srcB = join(f.base, 'drop.png');
+  const srcC = join(f.base, 'undone-import.wav');
+  await writeFile(srcA, png);
+  await writeFile(srcB, png);
+  await writeFile(srcC, wav);
+
+  const [resA, resB, resC] = await f.assets.importMany([srcA, srcB, srcC]);
+  assert.ok(resA.ok && resB.ok && resC.ok);
+  const service = f.session.active();
+  const pageId = service.execute({ type: 'page.add', name: '第一页' }).id!;
+  service.execute({ type: 'layer.add', pageId, kind: 'image', assetId: resA.assetId });
+
+  // Also add a stray orphan file on disk directly inside assets/.
+  const orphanPath = join(f.dir, 'assets', 'orphan-file.png');
+  await writeFile(orphanPath, png);
+
+  const preview = await f.assets.previewCleanup();
+  assert.equal(preview.unusedAssets.length, 2);
+  assert.deepEqual(
+    preview.orphanFiles.map((item) => item.path),
+    ['assets/orphan-file.png'],
+  );
+  assert.equal(preview.dirty, true);
+  assert.equal(preview.totalBytes, png.length * 2 + wav.length);
+
+  const result = await f.assets.cleanupUnused();
+  assert.equal(result.removedAssets, 2);
+  assert.equal(result.removedFiles, 3);
+  assert.equal(result.freedBytes, png.length * 2 + wav.length);
+  assert.equal(f.session.dirty(), false);
+
+  const diskAssets = await readdir(join(f.dir, 'assets'));
+  assert.equal(diskAssets.length, 1);
+  const saved = JSON.parse(await readFile(join(f.dir, 'project.json'), 'utf8'));
+  assert.equal(saved.assets.length, 1);
+  assert.equal(saved.assets[0].id, resA.assetId);
+  await assert.rejects(stat(orphanPath));
+});
+
+test('CleanupAssetsDialog renders empty, preview, dirty and history notices', () => {
+  const emptyHtml = renderToStaticMarkup(
+    React.createElement(CleanupAssetsDialog, {
+      preview: {
+        unusedAssets: [],
+        orphanFiles: [],
+        protectedCount: 0,
+        totalBytes: 0,
+        dirty: false,
+      },
+      busy: false,
+      onCancel: () => {},
+      onConfirm: () => {},
+    }),
+  );
+  assert.match(emptyHtml, /没有可清理的未使用素材或孤立文件/);
+
+  const populatedHtml = renderToStaticMarkup(
+    React.createElement(CleanupAssetsDialog, {
+      preview: {
+        unusedAssets: [
+          { id: 'a1', name: '多余图片.png', path: 'assets/a1.png', kind: 'image', bytes: 2048 },
+        ],
+        orphanFiles: [{ path: 'assets/stray.wav', bytes: 4096 }],
+        protectedCount: 1,
+        totalBytes: 6144,
+        dirty: true,
+      },
+      busy: false,
+      onCancel: () => {},
+      onConfirm: () => {},
+    }),
+  );
+  assert.match(populatedHtml, /多余图片\.png/);
+  assert.match(populatedHtml, /assets\/stray\.wav（孤立文件）/);
+  assert.match(populatedHtml, /保存并清理/);
+  assert.match(populatedHtml, /仍在本次撤销\/重做历史中被页面引用/);
+});

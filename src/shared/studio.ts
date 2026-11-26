@@ -81,6 +81,34 @@ export type ImportFolderResultValue = {
   skipped: number;
 };
 
+export type UnusedAssetItem = {
+  id: string;
+  name: string;
+  path: string;
+  kind: 'image' | 'audio';
+  bytes: number;
+};
+
+export type OrphanAssetFile = {
+  path: string;
+  bytes: number;
+};
+
+export type CleanupAssetsPreview = {
+  unusedAssets: UnusedAssetItem[];
+  orphanFiles: OrphanAssetFile[];
+  protectedCount: number;
+  totalBytes: number;
+  dirty: boolean;
+};
+
+export type CleanupAssetsResult = {
+  removedAssets: number;
+  removedFiles: number;
+  freedBytes: number;
+  state: State;
+};
+
 /** The two import entry points share one renderer lock and one progress stream. */
 export type ImportSource = 'files' | 'folder';
 
@@ -122,6 +150,8 @@ export type StudioRequests = {
   save: { payload: void; result: State };
   import: { payload: void; result: ImportResultValue | null };
   'import-folder': { payload: void; result: ImportFolderResultValue | null };
+  'cleanup-assets-preview': { payload: void; result: CleanupAssetsPreview };
+  'cleanup-assets': { payload: void; result: CleanupAssetsResult };
   approve: { payload: void; result: State };
 };
 
