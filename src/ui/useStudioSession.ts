@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { State, StudioAction, StudioPayload, StudioValue } from './api';
+import { createFocusRefresh } from './focus-refresh';
 
 const emptyState: State = {
   project: null,
@@ -11,11 +12,6 @@ const emptyState: State = {
   approvedRoots: [],
 };
 
-/** Runtime boundary check: only a snapshot with `project` replaces renderer state. */
-function isState(value: unknown): value is State {
-  return !!value && typeof value === 'object' && 'project' in value;
-}
-
 /** One-shot recent-project warning carried by a state-like response. */
 function recentWarning(value: unknown): string {
   if (!value || typeof value !== 'object' || !('recentWarning' in value)) return '';
@@ -26,6 +22,10 @@ function recentWarning(value: unknown): string {
 /**
  * Owns the renderer's project snapshot, the typed bridge requests and the
  * banner message. It does not own selection or workspace state.
+ *
+ * Full states enter React only through `window.studio.subscribe`; an invoke
+ * response is the command's return value, and the preload bridge hands the
+ * same snapshot to the subscription once (it never applies a second time).
  */
 export function useStudioSession() {
   const [state, setState] = useState<State>(emptyState);
@@ -42,7 +42,6 @@ export function useStudioSession() {
         const response = await window.studio.invoke(action, ...args);
         if (!response.ok) throw Error(response.error);
         const value = response.value;
-        if (isState(value)) setState(value);
         const warning = recentWarning(value);
         if (warning) setMessage(warning);
         return value ?? null;
@@ -55,14 +54,16 @@ export function useStudioSession() {
   );
 
   useEffect(() => {
-    void invoke('state');
     const off = window.studio.subscribe(setState);
-    const refresh = () => {
-      void invoke('state');
-    };
+    // Focus can fire in bursts; one bounded full refresh rechecks every asset
+    // (including ones skipped by an earlier refresh) without piling up IPC.
+    const focus = createFocusRefresh({ run: () => void invoke('state') });
+    const refresh = () => focus();
     window.addEventListener('focus', refresh);
+    void invoke('state');
     return () => {
       window.removeEventListener('focus', refresh);
+      focus.cancel();
       off();
     };
   }, [invoke]);

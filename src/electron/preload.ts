@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { LeaveChoice, LeavePrompt, LeaveResult } from '../shared/leave';
-import type { ImportProgress } from '../shared/studio';
+import { createStateDelivery, type ImportProgress, type State } from '../shared/studio';
 import { flushFocusedEditor } from './flush';
 
 function listen<T>(channel: string, callback: (value: T) => void) {
@@ -25,6 +25,14 @@ ipcRenderer.on('flush-editor', async (_, requestId: string) => {
   }
 });
 
+const stateListeners = new Set<(state: State) => void>();
+// Every full state enters through one gate: the invoke response for the same
+// renderer, or a push from an Agent/startup/cancelled dialog.
+const deliverState = createStateDelivery((state) => {
+  for (const listener of [...stateListeners]) listener(state);
+});
+ipcRenderer.on('state', (_, value: unknown) => deliverState(value));
+
 contextBridge.exposeInMainWorld('studio', {
   registerEditors: (blur: () => void, error: () => Promise<string | null>) => {
     editorHooks = { blur, error };
@@ -39,8 +47,22 @@ contextBridge.exposeInMainWorld('studio', {
     overlayColor: string;
     symbolColor: string;
   }) => ipcRenderer.send('titlebar-theme', theme),
-  invoke: (action: string, payload?: unknown) => ipcRenderer.invoke('studio', action, payload),
-  subscribe: (callback: (state: unknown) => void) => listen('state', callback),
+  invoke: async (action: string, payload?: unknown) => {
+    const response = (await ipcRenderer.invoke('studio', action, payload)) as {
+      ok: boolean;
+      value?: unknown;
+    };
+    // Direct window.studio.invoke callers get the return value and mounted
+    // subscribers get the same snapshot locally, without a second IPC push.
+    if (response?.ok) deliverState(response.value);
+    return response;
+  },
+  subscribe: (callback: (state: State) => void) => {
+    stateListeners.add(callback);
+    return () => {
+      stateListeners.delete(callback);
+    };
+  },
   onImportProgress: (callback: (progress: ImportProgress) => void) =>
     listen('import-progress', callback),
   onLeaveRequest: (callback: (prompt: LeavePrompt) => void) => listen('leave-request', callback),

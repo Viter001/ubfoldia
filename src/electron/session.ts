@@ -24,6 +24,10 @@ export class ProjectSession {
   private service: CommandService | null = null;
   private root = '';
   private saved = '';
+  /** Serializing the whole project is only needed when the version object changes. */
+  private signature: { version: Project; value: string } | null = null;
+  /** Saves run in order even when a caller does not await the previous one. */
+  private saveTail: Promise<void> = Promise.resolve();
   private roots: string[] = [];
   readonly media = new Map<string, string>();
   private readonly checkedMedia = new Map<string, { path: string; missing: boolean }>();
@@ -47,8 +51,16 @@ export class ProjectSession {
     return this.service;
   }
 
+  private content(version: Project): string {
+    if (this.signature?.version !== version) {
+      this.signature = { version, value: baseline(version) };
+    }
+    return this.signature.value;
+  }
+
+  /** Content equality, not revision equality: undo back to the saved point is clean. */
   dirty() {
-    return !!this.service && baseline(this.service.version) !== this.saved;
+    return !!this.service && this.content(this.service.version) !== this.saved;
   }
 
   /** Load first, commit after validation succeeds, so a bad project leaves the old one intact. */
@@ -58,6 +70,7 @@ export class ProjectSession {
     this.service = service;
     this.root = root;
     this.saved = baseline(service.version);
+    this.signature = { version: service.version, value: this.saved };
     this.roots = [];
     this.media.clear();
     this.checkedMedia.clear();
@@ -70,10 +83,37 @@ export class ProjectSession {
     return this.open(root);
   }
 
-  async save(): Promise<void> {
-    const service = this.active();
-    await this.storage.saveProject(this.root, service.version);
-    this.saved = baseline(service.version);
+  /**
+   * The version written is the one current when this save actually runs, and
+   * the baseline only moves if the same project is still open afterwards.
+   */
+  save(): Promise<void> {
+    let service: CommandService;
+    try {
+      service = this.active();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    const root = this.root;
+    const task = this.saveTail.then(
+      () => this.performSave(service, root),
+      () => this.performSave(service, root),
+    );
+    this.saveTail = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
+  private async performSave(service: CommandService, root: string): Promise<void> {
+    if (this.service !== service || this.root !== root) {
+      throw Error('PROJECT_CHANGED：工程已切换，保存已取消');
+    }
+    const version = service.version;
+    const written = this.content(version);
+    await this.storage.saveProject(root, version);
+    if (this.service === service && this.root === root) this.saved = written;
   }
 
   approveRoot(root: string) {

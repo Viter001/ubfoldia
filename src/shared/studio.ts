@@ -22,7 +22,37 @@ export type State = {
   missing: string[];
   approvedRoots: string[];
   recentWarning?: string;
+  /**
+   * Main-process order for this snapshot. Renderers use it to drop a response
+   * or broadcast that arrives after a newer state (creation order is delivery
+   * order inside one serial queue).
+   */
+  sequence?: number;
 };
+
+/** Only a snapshot carrying `project` may replace renderer state. */
+export function isStateSnapshot(value: unknown): value is State {
+  return !!value && typeof value === 'object' && 'project' in value;
+}
+
+/**
+ * One delivery point for the renderer: a state returned by `invoke` and the
+ * same state pushed by an Agent both pass through here. Duplicates and stale
+ * sequences are dropped so React sees each full state once.
+ */
+export function createStateDelivery(emit: (state: State) => void) {
+  let lastSequence = -1;
+  return (value: unknown): boolean => {
+    if (!isStateSnapshot(value)) return false;
+    const sequence = value.sequence;
+    if (typeof sequence === 'number') {
+      if (!Number.isFinite(sequence) || sequence <= lastSequence) return false;
+      lastSequence = sequence;
+    }
+    emit(value);
+    return true;
+  };
+}
 
 export type NewProjectInput = {
   name: string;

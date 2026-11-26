@@ -7,10 +7,9 @@ const userData = resolve('.agent/runs/mvp/electron-profile-' + Date.now());
 await mkdir(userData, { recursive: true });
 const env = { ...process.env, STUDIO_USER_DATA: userData };
 delete env.ELECTRON_RUN_AS_NODE;
+const executable = process.env.STUDIO_EXECUTABLE || process.env.STUDIO_ELECTRON_RUNTIME;
 const app = await electron.launch({
-  ...(process.env.STUDIO_EXECUTABLE
-    ? { executablePath: resolve(process.env.STUDIO_EXECUTABLE) }
-    : {}),
+  ...(executable ? { executablePath: resolve(executable) } : {}),
   args: [
     ...(process.env.STUDIO_TEST_NO_SANDBOX === '1'
       ? [

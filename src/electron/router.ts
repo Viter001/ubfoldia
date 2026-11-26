@@ -36,8 +36,11 @@ export type StudioRouterDeps = {
   agent: Pick<AgentService, 'reset'>;
   leave: LeaveGate;
   dialogs: StudioDialogs;
-  /** Sends the state event to the renderer and returns the same snapshot. */
-  publish: () => Promise<State>;
+  /**
+   * Builds a complete state snapshot; broadcasts it unless the caller returns
+   * the same snapshot through its own response.
+   */
+  publish: (options?: { broadcast?: boolean; refreshMedia?: boolean }) => Promise<State>;
   /** Relays import progress while the matching picker/import is still running. */
   progress?: (event: ImportProgress) => void;
 };
@@ -76,7 +79,9 @@ export class StudioRouter {
   async handle(action: StudioAction, payload?: unknown): Promise<unknown> {
     switch (action) {
       case 'state': {
-        const current = await this.deps.session.state();
+        // A poll returns its snapshot directly; the preload bridge gives the
+        // same object to mounted subscribers, so no broadcast is needed.
+        const current = await this.deps.publish({ broadcast: false, refreshMedia: true });
         const warning = this.deps.recent.takeWarning();
         return warning ? { ...current, recentWarning: warning } : current;
       }
@@ -207,7 +212,9 @@ export class StudioRouter {
   }
 
   private async finish(): Promise<State> {
-    const snapshot = await this.deps.publish();
+    // The invoke response itself carries the new state; broadcasting it too
+    // would deliver the same full snapshot to the renderer twice.
+    const snapshot = await this.deps.publish({ broadcast: false });
     const warning = this.deps.recent.takeWarning();
     return warning ? { ...snapshot, recentWarning: warning } : snapshot;
   }

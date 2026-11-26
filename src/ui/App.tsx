@@ -33,8 +33,7 @@ import type { NewProjectInput } from './api';
 import { applyTheme, loadTheme, themeById, type ThemeId } from './themes';
 
 export function App() {
-  const { state, setState, error, message, setError, setMessage, clearBanner, invoke } =
-    useStudioSession();
+  const { state, error, message, setError, setMessage, clearBanner, invoke } = useStudioSession();
   // One controller spans both import entries and both workspaces, so the lock
   // and the visible progress cannot drift apart.
   const [importController] = useState(() => new ImportController());
@@ -189,7 +188,6 @@ export function App() {
     const response = await window.studio.invoke('recent-open', path);
     if (!response.ok) throw Error(response.error || '无法打开最近工程');
     if (!response.value?.project) return false;
-    setState(response.value);
     if (response.value.recentWarning) setMessage(response.value.recentWarning);
     dispatch({ type: 'replace', project: response.value.project });
     return true;

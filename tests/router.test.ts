@@ -29,10 +29,12 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   };
   const assets = new AssetService({ session, decoder });
   const published: State[] = [];
+  const broadcasts: State[] = [];
   const importProgress: ImportProgress[] = [];
-  const publish = async () => {
-    const snapshot = await session.state();
+  const publish = async (options: { broadcast?: boolean; refreshMedia?: boolean } = {}) => {
+    const snapshot = await session.state(options.refreshMedia ?? true);
     published.push(snapshot);
+    if (options.broadcast !== false) broadcasts.push(snapshot);
     return snapshot;
   };
   const agent = new AgentService({ session, assets, publish });
@@ -81,6 +83,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     dialogs,
     router,
     published,
+    broadcasts,
     importProgress,
     leaveReasons,
   };
@@ -119,10 +122,16 @@ test('cancelling ordinary open keeps the current project and only republishes it
   const before = f.published.length;
 
   f.dialogs.pickProjectFile = async () => null;
+  const broadcastsBefore = f.broadcasts.length;
   assert.equal(await f.router.handle('open'), null);
   assert.equal(f.session.active().project.id, projectId);
   assert.equal(f.session.projectRoot, f.dir);
   assert.ok(f.published.length > before, 'the renderer still receives a state refresh');
+  assert.equal(
+    f.broadcasts.length,
+    broadcastsBefore + 1,
+    'a cancelled dialog has no invoke state to return, so it pushes one snapshot',
+  );
   assert.equal(lastState(f).project?.id, projectId);
 });
 
@@ -280,6 +289,39 @@ test('UI and agent commands share one serial queue and one undo history', async 
   const recovered = f.queue.run(() => f.router.handle('redo'));
   await assert.rejects(failed, /队列失败/);
   assert.equal((await recovered)?.project?.pages.length, 2);
+});
+
+test('a state-returning invoke is delivered once, while an agent change is pushed once', async (t) => {
+  const f = await fixture(t);
+  f.dialogs.pickProjectFile = async () => join(f.dir, 'project.json');
+  await f.router.handle('open');
+  const beforeCommand = f.broadcasts.length;
+
+  const state = await f.router.handle('command', { type: 'page.add', name: '一次状态' });
+  assert.equal(state?.project?.pages.length, 1);
+  assert.equal(
+    f.broadcasts.length,
+    beforeCommand,
+    'the invoke response is the only full state sent for this command',
+  );
+
+  const beforeAgent = f.broadcasts.length;
+  await f.agent.call('pages_add', {
+    projectId: f.session.active().project.id,
+    requestId: 'push-once',
+    expectedRevision: 1,
+    name: 'Agent 推送',
+  });
+  assert.equal(
+    f.broadcasts.length,
+    beforeAgent + 1,
+    'an agent change has no invoke response, so it pushes exactly one state',
+  );
+  assert.equal(f.broadcasts.at(-1)?.project?.pages.length, 2);
+
+  const beforePoll = f.broadcasts.length;
+  await f.router.handle('state');
+  assert.equal(f.broadcasts.length, beforePoll, 'a state poll returns without broadcasting');
 });
 
 test('a failed recent open reports a helpful error and keeps the old project', async (t) => {

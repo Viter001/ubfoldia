@@ -162,9 +162,20 @@ else {
         }
       };
 
-      async function publish(): Promise<State> {
-        const snapshot = await session.state(false);
-        if (win && !win.isDestroyed() && !win.webContents.isDestroyed())
+      // Every delivered snapshot gets a monotonic sequence. Renderers use it
+      // to ignore a slow response that resolves after a newer Agent push.
+      let stateSequence = 0;
+      async function publish(options: { broadcast?: boolean; refreshMedia?: boolean } = {}) {
+        const snapshot: State = {
+          ...(await session.state(options.refreshMedia ?? false)),
+          sequence: ++stateSequence,
+        };
+        if (
+          options.broadcast !== false &&
+          win &&
+          !win.isDestroyed() &&
+          !win.webContents.isDestroyed()
+        )
           win.webContents.send('state', snapshot);
         return snapshot;
       }
