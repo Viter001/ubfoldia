@@ -8,8 +8,8 @@ await cp('examples/林间来信', join(run, 'project'), { recursive: true });
 const env = { ...process.env, STUDIO_USER_DATA: join(run, 'profile'), TEMP: run, TMP: run };
 delete env.ELECTRON_RUN_AS_NODE;
 const app = await electron.launch({
-  executablePath: process.env.STUDIO_ELECTRON_RUNTIME,
-  args: ['.', '--project=' + join(run, 'project')],
+  executablePath: process.env.STUDIO_EXECUTABLE || process.env.STUDIO_ELECTRON_RUNTIME,
+  args: [...(process.env.STUDIO_EXECUTABLE ? [] : ['.']), '--project=' + join(run, 'project')],
   env,
 });
 let page;
@@ -58,25 +58,25 @@ try {
   await menu.getByRole('button', { name: '音频 打开' }).click();
   menu = await popup('左侧面板操作');
   await menu.getByRole('button', { name: '收起左侧栏', exact: true }).click();
-  await page.getByRole('button', { name: '展开左侧栏', exact: true }).click();
+  await page.getByRole('tab', { name: '面板', exact: true }).click();
+  await page.getByTestId('page-h-toggle-left').click();
+  await page.getByRole('tab', { name: '开始', exact: true }).click();
   await page.getByRole('tabpanel', { name: '音频', exact: true }).waitFor();
   const trigger = page.getByRole('button', { name: '工作区', exact: true });
   await trigger.focus();
   await trigger.press('Enter');
   await page.getByRole('dialog', { name: '工作区', exact: true }).press('Escape');
   assert.equal(await trigger.evaluate((e) => e === document.activeElement), true);
-  // Close every left panel, then recover from its retained rail using only keys.
+  // Close every left panel; H-frame hides the empty region and restores it via the 面板 tab.
   while (await page.locator('[data-side="left"] [role="tab"]').count()) {
     menu = await popup('左侧面板操作');
     await menu.getByRole('button', { name: '关闭面板', exact: true }).click();
   }
-  const addLeft = page.getByRole('button', { name: '向左侧栏添加面板', exact: true });
-  await page.waitForFunction(
-    () => document.activeElement?.getAttribute('aria-label') === '向左侧栏添加面板',
-  );
-  await addLeft.press('Enter');
-  menu = page.getByRole('dialog', { name: '向左侧栏添加面板', exact: true });
-  await menu.getByRole('button', { name: '图层 打开' }).press('Enter');
+  await page.getByRole('tab', { name: '面板', exact: true }).click();
+  const restoreLeft = page.getByTestId('page-h-toggle-left');
+  await restoreLeft.focus();
+  await restoreLeft.press('Enter');
+  await page.getByRole('tab', { name: '开始', exact: true }).click();
   await page.getByRole('tabpanel', { name: '图层', exact: true }).waitFor();
   // The active ribbon tab remains the single collapse control.
   const tab = page.getByRole('tab', { name: '开始', exact: true });

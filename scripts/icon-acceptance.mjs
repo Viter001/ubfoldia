@@ -17,7 +17,7 @@ for (let i = 0; i < 7; i++) {
 const env = { ...process.env, STUDIO_USER_DATA: resolve(root, 'profile-' + Date.now()) };
 delete env.ELECTRON_RUN_AS_NODE;
 const app = await electron.launch({
-  executablePath: process.env.STUDIO_EXECUTABLE,
+  executablePath: process.env.STUDIO_EXECUTABLE || process.env.STUDIO_ELECTRON_RUNTIME,
   args: process.env.STUDIO_EXECUTABLE ? [] : ['.'],
   env,
 });

@@ -2,6 +2,7 @@ import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { waitForPredicate } from './lib/electron-harness.mjs';
 
 /**
  * Focused desktop acceptance for the formal page timeline. Run from the project
@@ -89,7 +90,8 @@ try {
   assert.ok(Math.abs(Number(await ruler.getAttribute('aria-valuenow')) - 4) < 0.05);
   const before = await currentPage();
   await page.locator('button:visible').filter({ hasText: '添加文字' }).first().click();
-  await page.waitForFunction(
+  await waitForPredicate(
+    page,
     (count) =>
       window.studio
         .invoke('state')
@@ -104,7 +106,8 @@ try {
   assert.ok(Math.abs(firstText.appearAt - 4) < 0.1);
   assert.equal(firstText.duration, 5);
   await page.locator('button:visible').filter({ hasText: '添加文字' }).first().click();
-  await page.waitForFunction(
+  await waitForPredicate(
+    page,
     (count) =>
       window.studio
         .invoke('state')
@@ -422,7 +425,8 @@ try {
   const sourceAudio = beforePaste.audioClips.find((item) => item.id === audioId);
   await page.getByTestId('timeline-object-track-head').first().click({ button: 'right' });
   await page.getByRole('menuitem', { name: '粘贴' }).click();
-  await page.waitForFunction(
+  await waitForPredicate(
+    page,
     (count) =>
       window.studio
         .invoke('state')
@@ -451,7 +455,8 @@ try {
   await page.getByRole('tab', { name: '开始', exact: true }).click();
   await page.getByRole('tab', { name: '开始', exact: true }).click();
   await page.getByRole('button', { name: /撤销/ }).first().click();
-  await page.waitForFunction(
+  await waitForPredicate(
+    page,
     (count) =>
       window.studio
         .invoke('state')

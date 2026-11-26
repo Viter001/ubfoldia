@@ -2,6 +2,7 @@ import { _electron as electron } from 'playwright';
 import { resolve, join } from 'node:path';
 import { mkdir, cp, writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { waitForPredicate } from './lib/electron-harness.mjs';
 
 const run = resolve('.agent/runs/workspace-presets', String(Date.now()));
 const projectDir = join(run, 'project');
@@ -37,7 +38,8 @@ async function state() {
   return page.evaluate(async () => {
     const r = await window.studio.invoke('state');
     if (!r.ok) throw Error(r.error);
-    return r.value;
+    const { sequence: _sequence, ...snapshot } = r.value;
+    return snapshot;
   });
 }
 async function stored() {
@@ -211,7 +213,11 @@ try {
     .getByRole('tablist', { name: '左侧面板' })
     .getByRole('tab', { name: '音频', exact: true })
     .waitFor();
-  await page.getByRole('combobox', { name: '背景音频', exact: true }).waitFor();
+  await page
+    .getByRole('tabpanel', { name: '音频', exact: true })
+    .locator('.audio-track')
+    .first()
+    .waitFor();
   assert.deepEqual(await state(), baseline, 'preset/panel changes leave project and history alone');
   await page
     .getByRole('tablist', { name: '右侧面板' })
@@ -222,13 +228,13 @@ try {
     .getByLabel('页面名称', { exact: true })
     .fill('移动面板前的输入');
   await position('页面属性', 'left');
-  await page.waitForFunction(() =>
+  await waitForPredicate(page, () =>
     window.studio
       .invoke('state')
       .then((r) => r.value.project.pages.some((p) => p.name === '移动面板前的输入')),
   );
   await page.evaluate(() => window.studio.invoke('undo'));
-  await page.waitForFunction(() =>
+  await waitForPredicate(page, () =>
     window.studio
       .invoke('state')
       .then((r) => !r.value.project.pages.some((p) => p.name === '移动面板前的输入')),
@@ -252,7 +258,7 @@ try {
   await saveDialog.getByRole('alert').waitFor();
   await page.keyboard.press('Escape');
   assert.equal(await page.getByRole('dialog', { name: '工作区', exact: true }).count(), 0);
-  const separator = page.getByRole('separator', { name: '调整左侧栏宽度' });
+  const separator = page.getByTestId('page-h-left-bar');
   await separator.focus();
   await separator.press('ArrowRight');
   await saveLayout();
@@ -279,7 +285,7 @@ try {
     );
     await position('音频', 'right', true);
     await position('音频', 'left', true);
-    const center = await page.locator('.workspace-center').boundingBox();
+    const center = await page.getByTestId('page-h-region-top').boundingBox();
     assert.ok(center.width > 200 && center.height > 100);
     await shot('narrow-' + zoom);
   }
@@ -294,7 +300,7 @@ try {
   );
   assert.equal((await stored()).page.leftWidth, savedWidth);
   await choose('edit');
-  await page.getByRole('separator', { name: '调整左侧栏宽度' }).press('ArrowRight');
+  await page.getByTestId('page-h-left-bar').press('ArrowRight');
   await saveLayout();
   await choose('flow');
   await choose('edit');

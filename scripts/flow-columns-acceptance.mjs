@@ -22,10 +22,9 @@ const env = { ...process.env, STUDIO_USER_DATA: profile, TEMP: run, TMP: run };
 delete env.ELECTRON_RUN_AS_NODE;
 
 async function launch() {
+  const executable = process.env.STUDIO_EXECUTABLE || process.env.STUDIO_ELECTRON_RUNTIME;
   const app = await electron.launch({
-    ...(process.env.STUDIO_EXECUTABLE
-      ? { executablePath: resolve(process.env.STUDIO_EXECUTABLE) }
-      : {}),
+    ...(executable ? { executablePath: resolve(executable) } : {}),
     args: [
       ...(process.env.STUDIO_TEST_NO_SANDBOX === '1'
         ? [
@@ -121,6 +120,7 @@ try {
   assert.ok(fork, 'sample branch page');
   assert.equal(fork.position.x, 410, 'sample keeps its legacy x on disk');
   const forkNode = page.locator(`.react-flow__node[data-id="${fork.id}"]`);
+  await forkNode.waitFor({ state: 'visible' });
   const projected = await forkNode.evaluate((element) => {
     const matrix = new DOMMatrixReadOnly(getComputedStyle(element).transform);
     return { x: matrix.m41, y: matrix.m42 };

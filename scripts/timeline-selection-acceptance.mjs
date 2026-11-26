@@ -32,10 +32,11 @@ Object.assign(first.layers[0], {
 await writeFile(join(fixture, 'project.json'), JSON.stringify(project));
 const env = { ...process.env, STUDIO_USER_DATA: join(fixture, 'profile') };
 delete env.ELECTRON_RUN_AS_NODE;
-const executablePath = env.STUDIO_EXECUTABLE;
+const packaged = env.STUDIO_EXECUTABLE;
+const executablePath = packaged || env.STUDIO_ELECTRON_RUNTIME;
 const app = await electron.launch({
   executablePath,
-  args: [...(executablePath ? [] : ['.']), '--project=' + fixture],
+  args: [...(packaged ? [] : ['.']), '--project=' + fixture],
   env,
 });
 try {
@@ -72,6 +73,7 @@ try {
     await page.mouse.up();
   }
   await drag(await page.getByTestId('page-h-middle-bar').boundingBox(), 0, -180);
+  await page.getByTestId('timeline-fit').click();
   await page.locator('[data-layer="clip-A"]').click();
   const beforeResize = (await layers()).find((layer) => layer.name === 'A');
   await drag(await page.getByRole('button', { name: '调整图层大小' }).boundingBox(), 22, 12);

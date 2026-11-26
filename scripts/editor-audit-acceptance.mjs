@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
+import { waitForPredicate } from './lib/electron-harness.mjs';
 
 const runs = resolve('.agent/runs');
 await mkdir(runs, { recursive: true });
@@ -17,8 +18,9 @@ alternate.id = 'second-project';
 await writeFile(join(other, 'project.json'), JSON.stringify(alternate));
 const env = { ...process.env, STUDIO_USER_DATA: join(run, 'profile') };
 delete env.ELECTRON_RUN_AS_NODE;
-const executablePath = env.STUDIO_EXECUTABLE;
-const prefix = executablePath ? [] : ['.'];
+const packaged = env.STUDIO_EXECUTABLE;
+const executablePath = packaged || env.STUDIO_ELECTRON_RUNTIME;
+const prefix = packaged ? [] : ['.'];
 const app = await electron.launch({ executablePath, args: [...prefix, '--project=' + dir], env });
 try {
   let page;
@@ -37,7 +39,8 @@ try {
   const position = (project) => project.pages.find((item) => item.id === id).position;
   const before = position((await state()).project);
   await card.press('ArrowDown');
-  await page.waitForFunction(
+  await waitForPredicate(
+    page,
     async ([id, y]) =>
       (await window.studio.invoke('state')).value.project.pages.find((pg) => pg.id === id).position
         .y === y,
@@ -78,7 +81,7 @@ try {
   const marks = (project) => project.pages.find((pg) => pg.id === id).markers.length;
   const count = marks((await state()).project);
   await ruler.press('Control+s');
-  await page.waitForFunction(async () => !(await window.studio.invoke('state')).value.dirty);
+  await waitForPredicate(page, async () => !(await window.studio.invoke('state')).value.dirty);
   assert.equal(marks(await disk()), count);
   await ruler.press('Control+z');
   assert.equal(marks((await state()).project), count - 1);
@@ -105,7 +108,8 @@ try {
   assert.equal((await state()).root, dir);
   await secondLaunch();
   await page.getByRole('button', { name: /不保存|放弃/ }).click();
-  await page.waitForFunction(
+  await waitForPredicate(
+    page,
     async () => (await window.studio.invoke('state')).value.project.id === 'second-project',
   );
   console.log(

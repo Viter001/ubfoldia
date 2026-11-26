@@ -15,11 +15,10 @@ let app;
 let page;
 const errors = [];
 async function launch() {
+  const executable = process.env.STUDIO_EXECUTABLE || process.env.STUDIO_ELECTRON_RUNTIME;
   app = await electron.launch({
-    ...(process.env.STUDIO_ELECTRON_RUNTIME
-      ? { executablePath: process.env.STUDIO_ELECTRON_RUNTIME }
-      : {}),
-    args: ['.', '--project=' + project],
+    ...(executable ? { executablePath: executable } : {}),
+    args: [...(process.env.STUDIO_EXECUTABLE ? [] : ['.']), '--project=' + project],
     env,
   });
   for (let n = 0; n < 150; n++) {
@@ -37,7 +36,8 @@ async function state() {
   return page.evaluate(async () => {
     const response = await window.studio.invoke('state');
     if (!response.ok) throw Error(response.error);
-    return response.value;
+    const { sequence: _sequence, ...snapshot } = response.value;
+    return snapshot;
   });
 }
 async function saved() {
@@ -73,6 +73,11 @@ async function collapse(side) {
 async function expand(side) {
   await page.getByRole('button', { name: '展开' + SIDE_NAMES[side] + '栏', exact: true }).click();
 }
+async function expandPage(side) {
+  await page.getByRole('tab', { name: '面板', exact: true }).click();
+  await page.getByTestId('page-h-toggle-' + side).click();
+  await page.getByRole('tab', { name: '开始', exact: true }).click();
+}
 async function resetLayout() {
   await page.getByRole('button', { name: '工作区', exact: true }).click();
   await page
@@ -82,6 +87,10 @@ async function resetLayout() {
 }
 try {
   await launch();
+  await page.evaluate(async () => {
+    const response = await window.studio.invoke('save');
+    if (!response.ok) throw Error(response.error);
+  });
   const baseline = await state();
   const divider = page.getByRole('separator', { name: '调整右侧栏宽度' });
   await divider.focus();
@@ -94,8 +103,12 @@ try {
   await expand('right');
   await mode('▣ 页面编辑');
   await page.getByRole('tab', { name: '音频', exact: true }).click();
-  await page.getByRole('combobox', { name: '背景音频', exact: true }).waitFor();
-  const left = page.getByRole('separator', { name: '调整左侧栏宽度' });
+  await page
+    .getByRole('tabpanel', { name: '音频', exact: true })
+    .locator('.audio-track')
+    .first()
+    .waitFor();
+  const left = page.getByTestId('page-h-left-bar');
   const box = await left.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + 60);
   await page.mouse.down();
@@ -104,7 +117,7 @@ try {
   assert.equal((await saved()).page.leftWidth, 300);
   await collapse('left');
   assert.equal(await left.count(), 0);
-  await expand('left');
+  await expandPage('left');
   await page
     .getByRole('tablist', { name: '左侧面板' })
     .getByRole('tab', { name: '素材', exact: true })
@@ -133,7 +146,7 @@ try {
       win.webContents.setZoomFactor(zoom);
     }, zoom);
     await page.waitForTimeout(250);
-    const bounds = await page.locator('.workspace-center').boundingBox();
+    const bounds = await page.getByTestId('page-h-region-top').boundingBox();
     assert.ok(bounds.width > 200 && bounds.height > 100, 'canvas remains usable');
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
@@ -162,8 +175,8 @@ try {
     'true',
   );
   await mode('▣ 页面编辑');
-  await expand('left');
-  await expand('right');
+  await expandPage('left');
+  await expandPage('right');
   assert.equal(
     await page.getByRole('tab', { name: '音频', exact: true }).getAttribute('aria-selected'),
     'true',

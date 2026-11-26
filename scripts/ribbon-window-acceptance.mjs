@@ -94,6 +94,7 @@ try {
     'onLeaveRequest',
     'onLeaveResult',
     'platform',
+    'registerEditors',
     'respondLeave',
     'setTitleBarTheme',
     'subscribe',

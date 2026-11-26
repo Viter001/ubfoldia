@@ -9,10 +9,9 @@ await mkdir(profile, { recursive: true });
 await cp('examples/林间来信', dir, { recursive: true });
 const env = { ...process.env, STUDIO_USER_DATA: profile, TEMP: run, TMP: run };
 delete env.ELECTRON_RUN_AS_NODE;
+const executable = process.env.STUDIO_EXECUTABLE || process.env.STUDIO_ELECTRON_RUNTIME;
 const app = await electron.launch({
-  ...(process.env.STUDIO_EXECUTABLE
-    ? { executablePath: resolve(process.env.STUDIO_EXECUTABLE) }
-    : {}),
+  ...(executable ? { executablePath: resolve(executable) } : {}),
   args: [
     ...(process.env.STUDIO_TEST_NO_SANDBOX === '1'
       ? ['--no-sandbox', '--disable-gpu', '--disable-breakpad', '--disable-crash-reporter']
@@ -49,8 +48,17 @@ try {
     });
   const command = (payload) => invoke('command', payload);
   const original = (await invoke('state')).value.project;
-  const [p1, p2, p3] = original.pages;
-  await command({ type: 'page.patch', pageId: p2.id, patch: { music: p1.music, voice: p1.voice } });
+  const [p1, p2] = original.pages;
+  const musicClip = p1.audioClips.find((c) => c.legacyCue === 'music') ?? p1.audioClips[0];
+  const voiceClip = p1.audioClips.find((c) => c.legacyCue === 'voice') ?? p1.audioClips[1];
+  await command({
+    type: 'page.patch',
+    pageId: p2.id,
+    patch: {
+      music: { assetId: musicClip.assetId, startAt: musicClip.startAt, volume: musicClip.volume },
+      voice: { assetId: voiceClip.assetId, startAt: voiceClip.startAt, volume: voiceClip.volume },
+    },
+  });
   await page.getByRole('button', { name: '从头预览', exact: true }).click();
   await page.waitForFunction(
     () => window.__audios.filter((a) => !a.paused && a.currentTime > 0).length === 2,

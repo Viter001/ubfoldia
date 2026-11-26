@@ -2,6 +2,7 @@ import { _electron as electron } from 'playwright';
 import { resolve, join } from 'node:path';
 import { mkdir, cp, readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { waitForPredicate } from './lib/electron-harness.mjs';
 const run = resolve('.agent/runs/mvp/flush-' + Date.now()),
   dir = join(run, 'project'),
   profile = join(run, 'profile');
@@ -41,7 +42,7 @@ try {
   await page.getByRole('button', { name: '退出预览 Esc' }).click();
   await page.getByLabel('文字内容').fill('输入状态按快捷键保存');
   await page.getByLabel('文字内容').press('Control+s');
-  await page.waitForFunction(() => window.studio.invoke('state').then((r) => !r.value.dirty));
+  await waitForPredicate(page, () => window.studio.invoke('state').then((r) => !r.value.dirty));
   let disk = JSON.parse(await readFile(join(dir, 'project.json'), 'utf8'));
   assert.equal(disk.pages[0].layers.find((l) => l.type === 'text').text, '输入状态按快捷键保存');
   await app.evaluate(({ dialog }, path) => {

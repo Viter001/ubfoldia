@@ -2,6 +2,7 @@ import { _electron as electron } from 'playwright';
 import { resolve, join } from 'node:path';
 import { mkdir, readFile, cp } from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { waitForPredicate } from './lib/electron-harness.mjs';
 const run = resolve('.agent/runs/mvp/ui-' + Date.now()),
   projectDir = join(run, 'project'),
   profile = join(run, 'profile');
@@ -9,10 +10,9 @@ await mkdir(profile, { recursive: true });
 await mkdir(projectDir);
 const env = { ...process.env, STUDIO_USER_DATA: profile, TEMP: run, TMP: run };
 delete env.ELECTRON_RUN_AS_NODE;
+const executable = process.env.STUDIO_EXECUTABLE || process.env.STUDIO_ELECTRON_RUNTIME;
 const app = await electron.launch({
-  ...(process.env.STUDIO_EXECUTABLE
-    ? { executablePath: resolve(process.env.STUDIO_EXECUTABLE) }
-    : {}),
+  ...(executable ? { executablePath: resolve(executable) } : {}),
   args: [
     ...(process.env.STUDIO_TEST_NO_SANDBOX === '1'
       ? ['--no-sandbox', '--disable-gpu', '--disable-breakpad', '--disable-crash-reporter']
@@ -105,7 +105,8 @@ try {
   await page.mouse.down();
   await page.mouse.move(box.x + 60, box.y + 45, { steps: 5 });
   await page.mouse.up();
-  await page.waitForFunction(
+  await waitForPredicate(
+    page,
     (rev) => window.studio.invoke('state').then((r) => r.value.project.revision > rev),
     before.revision,
   );
@@ -133,7 +134,7 @@ try {
   );
   await page.getByRole('tab', { name: '文件', exact: true }).click();
   await page.getByRole('button', { name: '保存', exact: true }).click();
-  await page.waitForFunction(() => window.studio.invoke('state').then((r) => !r.value.dirty));
+  await waitForPredicate(page, () => window.studio.invoke('state').then((r) => !r.value.dirty));
   const disk = JSON.parse(await readFile(join(projectDir, 'project.json'), 'utf8'));
   assert.equal(disk.pages.length, 5);
   const moved = join(run, 'moved');

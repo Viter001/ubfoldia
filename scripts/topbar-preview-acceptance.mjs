@@ -2,6 +2,7 @@ import { _electron as electron } from 'playwright';
 import { resolve, join } from 'node:path';
 import { mkdir, cp, readFile, writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { waitForPredicate } from './lib/electron-harness.mjs';
 
 // Topbar removal + fixed preview entry acceptance.
 //   node scripts/topbar-preview-acceptance.mjs
@@ -29,10 +30,9 @@ const shots = [];
 function launchOptions(userData, project) {
   const env = { ...process.env, STUDIO_USER_DATA: userData, TEMP: run, TMP: run };
   delete env.ELECTRON_RUN_AS_NODE;
+  const executable = process.env.STUDIO_EXECUTABLE || process.env.STUDIO_ELECTRON_RUNTIME;
   return {
-    ...(process.env.STUDIO_EXECUTABLE
-      ? { executablePath: resolve(process.env.STUDIO_EXECUTABLE) }
-      : {}),
+    ...(executable ? { executablePath: resolve(executable) } : {}),
     args: [
       ...(process.env.STUDIO_TEST_NO_SANDBOX === '1'
         ? ['--no-sandbox', '--disable-gpu', '--disable-breakpad', '--disable-crash-reporter']
@@ -266,7 +266,8 @@ try {
 
   await page.locator('.react-flow__node[data-id="' + otherPage.id + '"]').click();
   await invoke(page, 'command', { type: 'start.set', pageId: null });
-  await page.waitForFunction(
+  await waitForPredicate(
+    page,
     async () => (await window.studio.invoke('state')).value.project.startPageId === null,
   );
   assert.equal(await primary.isDisabled(), true, 'primary disabled without a start page');
@@ -280,7 +281,8 @@ try {
   console.log('Disabled-state and outside-click checks passed');
 
   await invoke(page, 'command', { type: 'start.set', pageId: startPage.id });
-  await page.waitForFunction(
+  await waitForPredicate(
+    page,
     (id) => window.studio.invoke('state').then((reply) => reply.value.project.startPageId === id),
     startPage.id,
   );
@@ -289,7 +291,7 @@ try {
     pageId: startPage.id,
     patch: { background: '#0e1511' },
   });
-  await page.waitForFunction(() =>
+  await waitForPredicate(page, () =>
     window.studio.invoke('state').then((reply) => reply.value.dirty),
   );
   await assertWindowChrome(page, { title: dirtyTitle, dirty: true });
@@ -389,7 +391,7 @@ try {
   await page.getByRole('button', { name: '退出预览 Esc' }).click();
   await page.locator('.app.player-shell').waitFor({ state: 'detached' });
   await page.keyboard.press('Control+s');
-  await page.waitForFunction(() =>
+  await waitForPredicate(page, () =>
     window.studio.invoke('state').then((reply) => !reply.value.dirty),
   );
   await expectDocumentTitle(page, baseTitle);

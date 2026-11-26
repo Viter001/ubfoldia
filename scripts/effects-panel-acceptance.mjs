@@ -2,6 +2,7 @@ import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
+import { waitForPredicate } from './lib/electron-harness.mjs';
 
 const dir = resolve('.agent/runs/20261115-effects', 'effects-panel-' + Date.now());
 const projectDir = join(dir, 'project');
@@ -56,7 +57,7 @@ try {
   }
 
   await effects.getByRole('checkbox', { name: /运动/ }).click();
-  await page.waitForFunction(() =>
+  await waitForPredicate(page, () =>
     window.studio
       .invoke('state')
       .then((reply) => Boolean(reply.value.project.pages[0].layers[0].motion)),
@@ -111,7 +112,7 @@ try {
   snapshot = await state();
   assert.equal(readLayer(snapshot).opacity?.value, 1, 'opacity effect can be added');
   await page.getByRole('checkbox', { name: /进场淡入/ }).click();
-  await page.waitForFunction(() =>
+  await waitForPredicate(page, () =>
     window.studio
       .invoke('state')
       .then((reply) => reply.value.project.pages[0].layers[0].effect.type === 'fade'),
