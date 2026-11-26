@@ -18,7 +18,9 @@ test('registration failure removes only the newly copied asset', async (t) => {
   assert.ok((await f.assets.importMany([file]))[0].ok);
   const directory = join(f.project, 'assets');
   const before = await readdir(directory);
-  t.mock.method(f.session.active(), 'execute', () => { throw Error('registration failed'); });
+  t.mock.method(f.session.active(), 'execute', () => {
+    throw Error('registration failed');
+  });
   assert.equal((await f.assets.importMany([file]))[0].ok, false);
   assert.deepEqual(await readdir(directory), before);
   assert.equal(f.session.active().project.assets.length, 1);

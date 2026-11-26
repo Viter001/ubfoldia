@@ -1,7 +1,36 @@
-
-.timeline-module-slot, .timeline-module-host { display:flex; flex:1; min-width:0; min-height:0; flex-direction:column; }
-.timeline-module-host > .page-timeline { flex:1; height:100%; min-height:0; }
-.detached-timeline-window { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg); color:var(--text); }
-.compact-timeline { display:flex; align-items:center; gap:8px; padding:2px 6px; flex:none; background:var(--surface); }
-.compact-timeline input { flex:1; min-width:40px; }
-.compact-timeline output { font-variant-numeric:tabular-nums; }
+.timeline-module-slot,
+.timeline-module-host {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+.timeline-module-host > .page-timeline {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+}
+.detached-timeline-window {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+}
+.compact-timeline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px;
+  flex: none;
+  background: var(--surface);
+}
+.compact-timeline input {
+  flex: 1;
+  min-width: 40px;
+}
+.compact-timeline output {
+  font-variant-numeric: tabular-nums;
+}

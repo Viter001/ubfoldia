@@ -127,30 +127,36 @@ export function App() {
   const activeField = useRef<HTMLElement | null>(null);
   const blurringField = useRef<HTMLElement | null>(null);
   const edits = useRef(new Map<HTMLElement, Promise<string | null>>());
-  useEffect(() => window.studio.registerEditors(
-    () => {
-      const field = activeField.current;
-      if (field?.ownerDocument.activeElement === field) field?.blur();
-    },
-    async () => {
-      for (const [field, response] of edits.current) {
-        const error = await response;
-        if (error && field.isConnected) {
-          field.focus();
-          return error;
-        }
-        if (edits.current.get(field) === response) edits.current.delete(field);
-      }
-      return null;
-    },
-  ), []);
+  useEffect(
+    () =>
+      window.studio.registerEditors(
+        () => {
+          const field = activeField.current;
+          if (field?.ownerDocument.activeElement === field) field?.blur();
+        },
+        async () => {
+          for (const [field, response] of edits.current) {
+            const error = await response;
+            if (error && field.isConnected) {
+              field.focus();
+              return error;
+            }
+            if (edits.current.get(field) === response) edits.current.delete(field);
+          }
+          return null;
+        },
+      ),
+    [],
+  );
   const command = useCallback(
     (next: Command) => {
       const result = invoke('command', next);
       const field = blurringField.current;
       if (field) {
         const label = field.closest('label')?.querySelector('span')?.textContent || '当前字段';
-        const response = result.then((state) => state ? null : label + '提交失败，请修正后再保存');
+        const response = result.then((state) =>
+          state ? null : label + '提交失败，请修正后再保存',
+        );
         edits.current.set(field, response);
         void response.then((error) => {
           if (!error && edits.current.get(field) === response) edits.current.delete(field);
@@ -293,7 +299,8 @@ export function App() {
       setPreview({ snapshot: structuredClone(latest.project), startId: id });
   }
 
-  const key = useCallback((e: KeyboardEvent) => {
+  const key = useCallback(
+    (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const intent = globalKeyIntent(
         {
@@ -318,7 +325,9 @@ export function App() {
         e.preventDefault();
         void invoke(intent);
       }
-  }, [preview, leave, invoke]);
+    },
+    [preview, leave, invoke],
+  );
   useEffect(() => {
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
@@ -403,15 +412,20 @@ export function App() {
     );
 
   return (
-    <div className="app"
-      onFocusCapture={(event) => { activeField.current = event.target; }}
+    <div
+      className="app"
+      onFocusCapture={(event) => {
+        activeField.current = event.target;
+      }}
       onBlurCapture={(event) => {
         const field = event.target;
         if (!field.matches('input, textarea, select, [contenteditable="true"]')) return;
         blurringField.current = field;
         edits.current.delete(field);
       }}
-      onBlur={() => { blurringField.current = null; }}
+      onBlur={() => {
+        blurringField.current = null;
+      }}
       onKeyDown={(event) => {
         if ((event.target as HTMLElement).ownerDocument !== document) key(event.nativeEvent);
       }}

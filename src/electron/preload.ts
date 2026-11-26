@@ -16,8 +16,10 @@ ipcRenderer.on('flush-editor', async (_, requestId: string) => {
   try {
     editorHooks?.blur();
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const error = await flushFocusedEditor(active, () => ipcRenderer.invoke('flush-editor-barrier', requestId));
-    ipcRenderer.send('flush-editor-done', requestId, error ?? await editorHooks?.error());
+    const error = await flushFocusedEditor(active, () =>
+      ipcRenderer.invoke('flush-editor-barrier', requestId),
+    );
+    ipcRenderer.send('flush-editor-done', requestId, error ?? (await editorHooks?.error()));
   } catch (error) {
     ipcRenderer.send('flush-editor-done', requestId, String(error));
   }
@@ -26,7 +28,9 @@ ipcRenderer.on('flush-editor', async (_, requestId: string) => {
 contextBridge.exposeInMainWorld('studio', {
   registerEditors: (blur: () => void, error: () => Promise<string | null>) => {
     editorHooks = { blur, error };
-    return () => { editorHooks = undefined; };
+    return () => {
+      editorHooks = undefined;
+    };
   },
   // Read-only platform hint used for renderer-side window chrome decisions.
   platform: process.platform,

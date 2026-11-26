@@ -166,9 +166,17 @@ test('the compact toolbar keeps play, fit, snap, marker and display settings wit
   assert.match(html, /data-testid="timeline-settings"/);
   assert.match(html, /value="00:00:01.375"/);
   assert.doesNotMatch(html, /timeline-zoom|＋ 对象轨|＋ 音频轨/);
-  // Five equal divisions: four short lines between whole-second labels.
-  assert.equal(count(/timeline-subtick/g), 24);
-  assert.equal(count(/class="timeline-tick"/g), 7);
+  // The initial overview covers five minutes with four minor ticks per minute.
+  const labels = Array.from(html.matchAll(/class="timeline-tick"[^>]*>([^<]+)</g), (m) => m[1]);
+  assert.deepEqual(labels, [
+    '00:00:00',
+    '00:01:00',
+    '00:02:00',
+    '00:03:00',
+    '00:04:00',
+    '00:05:00',
+  ]);
+  assert.equal(count(/timeline-subtick/g), (labels.length - 1) * 4);
 });
 
 test('page markers and disabled clips stay visible on the timeline', () => {

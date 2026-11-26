@@ -7,7 +7,8 @@ import { _electron as electron } from 'playwright';
 const runs = resolve('.agent/runs');
 await mkdir(runs, { recursive: true });
 const run = await mkdtemp(join(runs, 'editor-audit-'));
-const dir = join(run, 'original'), other = join(run, 'other');
+const dir = join(run, 'original'),
+  other = join(run, 'other');
 await cp('examples/林间来信', dir, { recursive: true });
 await cp(dir, other, { recursive: true });
 const disk = async (root = dir) => JSON.parse(await readFile(join(root, 'project.json'), 'utf8'));
@@ -23,21 +24,25 @@ try {
   let page;
   for (let attempt = 0; attempt < 150 && !page; attempt++) {
     page = app.windows().find((win) => win.url().includes('index.html'));
-    if (!page) await new Promise(done => setTimeout(done, 100));
+    if (!page) await new Promise((done) => setTimeout(done, 100));
   }
   assert.ok(page);
   page.setDefaultTimeout(8000);
-  const invoke = (action, payload) => page.evaluate(([key, data]) => window.studio.invoke(key, data), [action, payload]);
+  const invoke = (action, payload) =>
+    page.evaluate(([key, data]) => window.studio.invoke(key, data), [action, payload]);
   const state = async () => (await invoke('state')).value;
   const card = page.locator('.react-flow__node').first();
   await card.click();
   const id = await card.getAttribute('data-id');
-  const position = (project) => project.pages.find(item => item.id === id).position;
+  const position = (project) => project.pages.find((item) => item.id === id).position;
   const before = position((await state()).project);
   await card.press('ArrowDown');
-  await page.waitForFunction(async ([id, y]) =>
-    (await window.studio.invoke('state')).value.project.pages.find(pg => pg.id === id).position.y === y,
-    [id, before.y + 5]);
+  await page.waitForFunction(
+    async ([id, y]) =>
+      (await window.studio.invoke('state')).value.project.pages.find((pg) => pg.id === id).position
+        .y === y,
+    [id, before.y + 5],
+  );
   const moved = position((await state()).project);
   assert.equal(moved.y, before.y + 5);
   await invoke('save');
@@ -56,14 +61,21 @@ try {
   assert.equal((await invoke('save')).ok, false, 'repeated save still fails');
   await width.fill(String(previousWidth + 1));
   assert.ok((await invoke('save')).ok);
-  assert.ok((await disk()).pages.some(pg => pg.layers.some(layer => layer.width === previousWidth + 1)));
+  assert.ok(
+    (await disk()).pages.some((pg) => pg.layers.some((layer) => layer.width === previousWidth + 1)),
+  );
   const childPromise = app.waitForEvent('window');
-  await page.getByTestId('page-h-region-bottom').locator('[data-page-leaf]').first().getByRole('button', { name: '面板操作' }).click();
+  await page
+    .getByTestId('page-h-region-bottom')
+    .locator('[data-page-leaf]')
+    .first()
+    .getByRole('button', { name: '面板操作' })
+    .click();
   await page.getByRole('button', { name: '拆出时间线', exact: true }).click();
   const child = await childPromise;
   const ruler = child.getByTestId('timeline-ruler');
   await ruler.press('m');
-  const marks = project => project.pages.find(pg => pg.id === id).markers.length;
+  const marks = (project) => project.pages.find((pg) => pg.id === id).markers.length;
   const count = marks((await state()).project);
   await ruler.press('Control+s');
   await page.waitForFunction(async () => !(await window.studio.invoke('state')).value.dirty);
@@ -73,20 +85,37 @@ try {
   await ruler.press('Control+Shift+z');
   assert.equal(marks((await state()).project), count);
   await child.getByRole('button', { name: '回停时间线' }).click();
-  assert.ok((await invoke('command', { type: 'page.patch', pageId: id, patch: { name: '未保存' } })).ok);
+  assert.ok(
+    (await invoke('command', { type: 'page.patch', pageId: id, patch: { name: '未保存' } })).ok,
+  );
   async function secondLaunch() {
     const binary = executablePath ?? (await import('electron')).default;
-    const second = spawn(binary, [...prefix, '--project=' + other], { env, windowsHide: true, stdio: 'ignore' });
-    await new Promise((done, fail) => { second.once('error', fail); second.once('exit', done); });
+    const second = spawn(binary, [...prefix, '--project=' + other], {
+      env,
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    await new Promise((done, fail) => {
+      second.once('error', fail);
+      second.once('exit', done);
+    });
   }
   await secondLaunch();
   await page.getByRole('button', { name: '取消', exact: true }).click();
   assert.equal((await state()).root, dir);
   await secondLaunch();
   await page.getByRole('button', { name: /不保存|放弃/ }).click();
-  await page.waitForFunction(async () => (await window.studio.invoke('state')).value.project.id === 'second-project');
-  console.log('PASS invalid save, detached save/undo/redo, persistent arrow movement, second instance cancel/open');
+  await page.waitForFunction(
+    async () => (await window.studio.invoke('state')).value.project.id === 'second-project',
+  );
+  console.log(
+    'PASS invalid save, detached save/undo/redo, persistent arrow movement, second instance cancel/open',
+  );
 } finally {
-  await app.evaluate(({ app: desktop }) => { setImmediate(() => desktop.exit(0)); }).catch(() => {});
+  await app
+    .evaluate(({ app: desktop }) => {
+      setImmediate(() => desktop.exit(0));
+    })
+    .catch(() => {});
   await app.close().catch(() => {});
 }

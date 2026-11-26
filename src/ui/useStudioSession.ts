@@ -57,7 +57,9 @@ export function useStudioSession() {
   useEffect(() => {
     void invoke('state');
     const off = window.studio.subscribe(setState);
-    const refresh = () => { void invoke('state'); };
+    const refresh = () => {
+      void invoke('state');
+    };
     window.addEventListener('focus', refresh);
     return () => {
       window.removeEventListener('focus', refresh);

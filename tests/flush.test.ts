@@ -33,7 +33,10 @@ import { SerialQueue } from '../src/electron/queue.ts';
 
 test('a responsive renderer can wait behind a slow import and then save', async () => {
   const coordinator = new FlushCoordinator({
-    send: () => {}, isAvailable: () => true, id: () => 'save', timeoutMs: 10,
+    send: () => {},
+    isAvailable: () => true,
+    id: () => 'save',
+    timeoutMs: 10,
   });
   const queue = new SerialQueue();
   const events: string[] = [];
@@ -43,7 +46,8 @@ test('a responsive renderer can wait behind a slow import and then save', async 
   });
   const save = coordinator.flush().then(() => queue.run(() => events.push('save')));
   const edit = queue.run(() => events.push('edit'));
-  const ack = coordinator.waitForQueue('save', () => queue.run(() => undefined))
+  const ack = coordinator
+    .waitForQueue('save', () => queue.run(() => undefined))
     .then(() => coordinator.settle('save'));
   await Promise.all([save, importing, edit, ack]);
   assert.deepEqual(events, ['import', 'edit', 'save']);

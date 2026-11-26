@@ -111,10 +111,13 @@ test('assets_import requires an authorized root and copies approved files into t
     paths: [join(allowed, 'moved.png'), join(allowed, 'cover.png')],
   })) as { results: { path: string; assetId?: string; ok: boolean }[]; revision: number };
   assert.equal(result.revision, 1);
-  assert.deepEqual(result.results.map(({ path, ok }) => [path, ok]), [
-    [join(allowed, 'moved.png'), false],
-    [join(allowed, 'cover.png'), true],
-  ]);
+  assert.deepEqual(
+    result.results.map(({ path, ok }) => [path, ok]),
+    [
+      [join(allowed, 'moved.png'), false],
+      [join(allowed, 'cover.png'), true],
+    ],
+  );
   const asset = f.session.active().project.assets[0];
   assert.equal(asset.kind, 'image');
   assert.equal(asset.width, 4);

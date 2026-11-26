@@ -96,7 +96,7 @@ try {
   assert.equal(await side.locator('.workspace-panel-heading').count(), 1);
   for (const region of [side, top]) {
     const header = await region.locator('.workspace-panel-heading').first().boundingBox();
-    assert.ok(Math.abs(header.height - 24) < 0.1, "24 CSS pixel header");
+    assert.ok(Math.abs(header.height - 24) < 0.1, '24 CSS pixel header');
   }
   await side.getByRole('button', { name: '向左侧栏添加面板' }).click();
   const sideMenu = page.getByRole('dialog', { name: '向左侧栏添加面板' });
@@ -121,10 +121,16 @@ try {
     await page.getByRole('button', { name: /页面编辑/ }).click();
   }
   await panelTab.click();
-  assert.equal(await ribbon.getByTestId('page-h-toggle-right').getAttribute('aria-pressed'), 'false');
+  assert.equal(
+    await ribbon.getByTestId('page-h-toggle-right').getAttribute('aria-pressed'),
+    'false',
+  );
   await toggle('right');
   await page.getByTestId('page-h-region-right').waitFor();
-  assert.equal(await ribbon.getByTestId('page-h-toggle-right').getAttribute('aria-pressed'), 'true');
+  assert.equal(
+    await ribbon.getByTestId('page-h-toggle-right').getAttribute('aria-pressed'),
+    'true',
+  );
   await page.getByRole('button', { name: /返回流程/ }).click();
   await page.locator('.react-flow__node').first().waitFor();
   assert.deepEqual(errors, []);

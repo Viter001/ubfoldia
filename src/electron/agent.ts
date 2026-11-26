@@ -94,9 +94,9 @@ export class AgentService {
       }
       const imported = approved.length ? await this.deps.assets.importMany(approved) : [];
       result = {
-        results: entries.map((entry, index) => typeof entry === 'number'
-          ? { ...imported[entry], path: args.paths[index] }
-          : entry),
+        results: entries.map((entry, index) =>
+          typeof entry === 'number' ? { ...imported[entry], path: args.paths[index] } : entry,
+        ),
         revision: service.version.revision,
       };
     } else if (name === 'project_save') {

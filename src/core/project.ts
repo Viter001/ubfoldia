@@ -1094,7 +1094,9 @@ function freezeVersion<T>(value: T): T {
 
 export class CommandService {
   private current: Project;
-  get version(): Project { return this.current; }
+  get version(): Project {
+    return this.current;
+  }
   get project(): Project {
     if (Object.isFrozen(this.current)) this.current = this.snapshot();
     return this.current;
@@ -1141,16 +1143,21 @@ export class CommandService {
     }
     const externallyMutable = !Object.isFrozen(this.version);
     const previous = externallyMutable ? freezeVersion(this.snapshot()) : this.version;
-    const metadataOnly = !externallyMutable && command.type === 'page.patch' &&
-      Object.entries(command.patch).every(([key, value]) =>
-        value !== undefined && ['name', 'position', 'background', 'transition'].includes(key));
+    const metadataOnly =
+      !externallyMutable &&
+      command.type === 'page.patch' &&
+      Object.entries(command.patch).every(
+        ([key, value]) =>
+          value !== undefined && ['name', 'position', 'background', 'transition'].includes(key),
+      );
     const p = { ...previous, pages: [...previous.pages], assets: previous.assets };
     let resultId: string | undefined;
     const getPage = (i: string) => {
       const index = p.pages.findIndex((page) => page.id === i);
       if (index < 0) throw Error('页面不存在');
       const page = p.pages[index];
-      if (Object.isFrozen(page)) p.pages[index] = metadataOnly ? { ...page } : structuredClone(page);
+      if (Object.isFrozen(page))
+        p.pages[index] = metadataOnly ? { ...page } : structuredClone(page);
       return p.pages[index];
     };
     switch (command.type) {
@@ -1186,9 +1193,11 @@ export class CommandService {
       case 'page.delete':
         getPage(command.pageId);
         p.pages = p.pages.filter((x) => x.id !== command.pageId);
-        p.pages = p.pages.map((pg) => pg.exits.some((exit) => exit.target === command.pageId)
-          ? { ...pg, exits: pg.exits.filter((exit) => exit.target !== command.pageId) }
-          : pg);
+        p.pages = p.pages.map((pg) =>
+          pg.exits.some((exit) => exit.target === command.pageId)
+            ? { ...pg, exits: pg.exits.filter((exit) => exit.target !== command.pageId) }
+            : pg,
+        );
         if (p.startPageId === command.pageId) p.startPageId = null;
         break;
       case 'page.patch': {
@@ -1636,7 +1645,8 @@ export class CommandService {
     const validated = metadataOnly ? p : validateProject(p);
     if (!metadataOnly && !externallyMutable) {
       validated.pages = validated.pages.map((page, index) =>
-        Object.isFrozen(p.pages[index]) ? p.pages[index] : page);
+        Object.isFrozen(p.pages[index]) ? p.pages[index] : page,
+      );
       if (p.assets === previous.assets) validated.assets = previous.assets;
     }
     this.past.push(previous);

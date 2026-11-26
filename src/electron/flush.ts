@@ -46,10 +46,11 @@ export class FlushCoordinator {
     }
     return new Promise<void>((resolve, reject) => {
       const id = (this.options.id ?? (() => crypto.randomUUID()))();
-      const armTimeout = () => setTimeout(() => {
-        if (!this.waiters.delete(id)) return;
-        reject(Error('编辑器未响应，未执行保存或关闭'));
-      }, this.timeoutMs);
+      const armTimeout = () =>
+        setTimeout(() => {
+          if (!this.waiters.delete(id)) return;
+          reject(Error('编辑器未响应，未执行保存或关闭'));
+        }, this.timeoutMs);
       const timer = armTimeout();
       this.waiters.set(id, { resolve, reject, timer, armTimeout });
       try {

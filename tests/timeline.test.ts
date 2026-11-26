@@ -528,7 +528,13 @@ test('muting and unmuting a track changes preview completion without trimming th
   service.execute({ type: 'track.patch', pageId, group: 'audio', trackId, patch: { muted: true } });
   assert.equal(duration(), 2);
   assert.equal(pageExtent(service.project.pages[0]), 20);
-  service.execute({ type: 'track.patch', pageId, group: 'audio', trackId, patch: { muted: false } });
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'audio',
+    trackId,
+    patch: { muted: false },
+  });
   assert.equal(duration(), 20);
 });
 

@@ -17,10 +17,16 @@ for (const asset of project.assets)
 project.startPageId = first.id;
 Object.assign(first, { voice: null, exits: [] });
 first.layers = ['A', 'B', 'C'].map((name, index) => ({
-  ...text, id: 'clip-' + name, name, text: name, appearAt: index * 2, duration: 1,
+  ...text,
+  id: 'clip-' + name,
+  name,
+  text: name,
+  appearAt: index * 2,
+  duration: 1,
 }));
 Object.assign(first.layers[0], {
-  opacity: { value: 0.25 }, effect: { type: 'fade', duration: 0.1 },
+  opacity: { value: 0.25 },
+  effect: { type: 'fade', duration: 0.1 },
   motion: { delay: 0, duration: 1, translate: [{ at: 0, x: 0, y: 0 }], scale: [], rotation: [] },
 });
 await writeFile(join(fixture, 'project.json'), JSON.stringify(project));
@@ -53,11 +59,13 @@ try {
   await page.locator('.react-flow__node').first().click();
   await page.getByRole('button', { name: /页面编辑/ }).click();
   const clip = (name) => page.locator('[data-layer-id="clip-' + name + '"]');
-  const request = (action, payload) => page.evaluate(([key, data]) => window.studio.invoke(key, data), [action, payload]);
+  const request = (action, payload) =>
+    page.evaluate(([key, data]) => window.studio.invoke(key, data), [action, payload]);
   const state = async () => (await request('state')).value;
   const layers = async () => (await state()).project.pages[0].layers;
   async function drag(box, dx, dy) {
-    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    const x = box.x + box.width / 2,
+      y = box.y + box.height / 2;
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + dx, y + dy, { steps: 8 });
@@ -74,7 +82,9 @@ try {
   await clip('B').click({ modifiers: ['Shift'] });
   assert.equal(await page.locator('.timeline-clip.selected').count(), 2);
   await drag(await clip('C').boundingBox(), 24, 0);
-  const positions = Object.fromEntries((await layers()).map((layer) => [layer.name, layer.appearAt]));
+  const positions = Object.fromEntries(
+    (await layers()).map((layer) => [layer.name, layer.appearAt]),
+  );
   assert.equal(positions.A, 0);
   assert.equal(positions.B, 2);
   assert.ok(positions.C > 4);
@@ -92,7 +102,14 @@ try {
   await clip('A').press('Enter');
   await clip('A').press('Control+c');
   const trackId = (await layers()).find((layer) => layer.name === 'B').trackId;
-  const lock = (locked) => request('command', { type: 'track.patch', pageId: first.id, group: 'object', trackId, patch: { locked } });
+  const lock = (locked) =>
+    request('command', {
+      type: 'track.patch',
+      pageId: first.id,
+      group: 'object',
+      trackId,
+      patch: { locked },
+    });
   assert.ok((await lock(true)).ok);
   await clip('B').press('Enter');
   await clip('B').press('Control+x');
@@ -100,7 +117,9 @@ try {
   const ruler = page.getByTestId('timeline-ruler');
   await ruler.press('End');
   await ruler.press('Control+v');
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="timeline-object-clip"]').length === 4);
+  await page.waitForFunction(
+    () => document.querySelectorAll('[data-testid="timeline-object-clip"]').length === 4,
+  );
   const pasted = (await layers()).find((layer) => !first.layers.some((old) => old.id === layer.id));
   assert.equal(pasted.text, 'A');
   const audio = page.getByTestId('timeline-audio-clip');
@@ -122,6 +141,10 @@ try {
   console.log('通过：背景音乐平移、保存及实际裁剪；动画图层缩放；淡入终点', opacity);
   console.log('通过：拖动新片段、失焦后重做、锁定剪切后粘贴', positions);
 } finally {
-  await app.evaluate(({ app: desktop }) => { setImmediate(() => desktop.exit(0)); }).catch(() => {});
+  await app
+    .evaluate(({ app: desktop }) => {
+      setImmediate(() => desktop.exit(0));
+    })
+    .catch(() => {});
   await app.close().catch(() => {});
 }

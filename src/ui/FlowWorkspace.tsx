@@ -408,9 +408,7 @@ export function FlowWorkspace({
   function commitPositions(draggedId: string, current: typeof nodes, keyboard = false) {
     const draggedNode = current.find((node) => node.id === draggedId);
     if (!draggedNode) return;
-    const selected = new Set(
-      selectedPageIds.includes(draggedId) ? selectedPageIds : [draggedId],
-    );
+    const selected = new Set(selectedPageIds.includes(draggedId) ? selectedPageIds : [draggedId]);
     selected.add(draggedId);
     const targetX = snapXToColumn(draggedNode.position.x);
     const otherNodes = current.filter((node) => !selected.has(node.id));
@@ -424,15 +422,11 @@ export function FlowWorkspace({
       height:
         node.measured?.height ??
         PAGE_CARD_BASE_HEIGHT +
-          (project.pages.find((page) => page.id === node.id)?.exits.length ?? 0) *
-            PAGE_EXIT_HEIGHT,
+          (project.pages.find((page) => page.id === node.id)?.exits.length ?? 0) * PAGE_EXIT_HEIGHT,
     }));
-    const targetY = keyboard ? draggedNode.position.y : snapYToAdjacentCard(
-      draggedNode.position.y,
-      targetX,
-      draggedHeight,
-      otherPages,
-    );
+    const targetY = keyboard
+      ? draggedNode.position.y
+      : snapYToAdjacentCard(draggedNode.position.y, targetX, draggedHeight, otherPages);
     const delta = {
       x: targetX - draggedNode.position.x,
       y: targetY - draggedNode.position.y,
@@ -487,20 +481,31 @@ export function FlowWorkspace({
   function moveByKey(event: React.KeyboardEvent<HTMLElement>) {
     const target = event.target as HTMLElement;
     const id = target.dataset.id;
-    if (!id || !target.classList.contains('react-flow__node') || event.altKey || event.metaKey || event.ctrlKey) return;
+    if (
+      !id ||
+      !target.classList.contains('react-flow__node') ||
+      event.altKey ||
+      event.metaKey ||
+      event.ctrlKey
+    )
+      return;
     const step = event.shiftKey ? 20 : 5;
     const directions: Record<string, [number, number]> = {
-      ArrowLeft: [-FLOW_COLUMN_STEP_X, 0], ArrowRight: [FLOW_COLUMN_STEP_X, 0],
-      ArrowUp: [0, -step], ArrowDown: [0, step],
+      ArrowLeft: [-FLOW_COLUMN_STEP_X, 0],
+      ArrowRight: [FLOW_COLUMN_STEP_X, 0],
+      ArrowUp: [0, -step],
+      ArrowDown: [0, step],
     };
     const delta = directions[event.key];
     if (!delta) return;
     event.preventDefault();
     event.stopPropagation();
     const selected = new Set(selectedPageIds.includes(id) ? selectedPageIds : [id]);
-    const current = (flowRef.current?.getNodes() ?? nodes).map((node) => selected.has(node.id)
-      ? { ...node, position: { x: node.position.x + delta[0], y: node.position.y + delta[1] } }
-      : node);
+    const current = (flowRef.current?.getNodes() ?? nodes).map((node) =>
+      selected.has(node.id)
+        ? { ...node, position: { x: node.position.x + delta[0], y: node.position.y + delta[1] } }
+        : node,
+    );
     commitPositions(id, current, true);
   }
 
@@ -576,7 +581,9 @@ export function FlowWorkspace({
           const guideY = targetY < dragged.position.y ? targetY + draggedHeight + 4 : targetY - 4;
           setSnapGuide(targetY === dragged.position.y ? null : { x: targetX, y: guideY });
         }}
-        onNodeDragStop={(_, dragged) => commitPositions(dragged.id, flowRef.current?.getNodes() ?? nodes)}
+        onNodeDragStop={(_, dragged) =>
+          commitPositions(dragged.id, flowRef.current?.getNodes() ?? nodes)
+        }
         onEdgeClick={(_, e) => {
           const p = project.pages.find((candidate) => candidate.exits.some((x) => x.id === e.id));
           if (p) onSelectEdge(e.id, p.id);

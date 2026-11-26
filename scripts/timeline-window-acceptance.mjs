@@ -59,18 +59,32 @@ try {
     const grip = await range.locator('.timeline-range-handle.end').boundingBox();
     const x = grip.x + grip.width / 2;
     const y = grip.y + grip.height / 2;
-    await page.mouse.move(x,y);
+    await page.mouse.move(x, y);
     await page.mouse.down();
-    await page.mouse.move(x - rail.width / 3,y,{steps:4});
-    await page.mouse.move(rail.x + rail.width + 50,y,{steps:4});
+    await page.mouse.move(x - rail.width / 3, y, { steps: 4 });
+    await page.mouse.move(rail.x + rail.width + 50, y, { steps: 4 });
     await page.mouse.up();
-    assert.equal(Number(await range.getAttribute('aria-valuemax')),300,'zoom must not grow the overview');
+    assert.equal(
+      Number(await range.getAttribute('aria-valuemax')),
+      300,
+      'zoom must not grow the overview',
+    );
   }
-  await range.hover({position:{x:20,y:10}});
-  await page.mouse.wheel(0,-100);
-  await page.waitForFunction(() => document.querySelector('[data-testid="timeline-range-horizontal"]').getAttribute('aria-valuetext') === '0s 至 240s');
-  await page.mouse.wheel(0,100);
-  await page.waitForFunction(() => document.querySelector('[data-testid="timeline-range-horizontal"]').getAttribute('aria-valuetext') === '0s 至 300s');
+  await range.hover({ position: { x: 20, y: 10 } });
+  await page.mouse.wheel(0, -100);
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-testid="timeline-range-horizontal"]')
+        .getAttribute('aria-valuetext') === '0s 至 240s',
+  );
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-testid="timeline-range-horizontal"]')
+        .getAttribute('aria-valuetext') === '0s 至 300s',
+  );
   const initialRuler = await ruler.boundingBox();
   const initialEdge = initialRuler.x + initialRuler.width - 2;
   await page.mouse.move(initialEdge - 15, initialRuler.y + 8);
@@ -87,7 +101,13 @@ try {
   await page.mouse.move(initialEdge, trimBox.y + trimBox.height / 2, { steps: 12 });
   await page.waitForTimeout(500);
   await page.mouse.up();
-  const extended = await page.evaluate(async () => Math.max(...(await window.studio.invoke('state')).value.project.pages[0].layers.map(layer => layer.appearAt + (layer.duration ?? 0))));
+  const extended = await page.evaluate(async () =>
+    Math.max(
+      ...(await window.studio.invoke('state')).value.project.pages[0].layers.map(
+        (layer) => layer.appearAt + (layer.duration ?? 0),
+      ),
+    ),
+  );
   assert.ok(extended > 300, 'trimming at the edge extends content beyond five minutes');
   await page.mouse.move(initialEdge - 18, initialRuler.y + 8);
   await page.mouse.down();
@@ -95,10 +115,13 @@ try {
   await page.waitForTimeout(1000);
   await page.mouse.up();
   const edgeTime = Number(await ruler.getAttribute('aria-valuenow'));
-  assert.ok(Math.abs(edgeTime - extended - 60) < 3, 'playhead scroll stops one minute past extended content: ' + [edgeTime, extended]);
+  assert.ok(
+    Math.abs(edgeTime - extended - 60) < 3,
+    'playhead scroll stops one minute past extended content: ' + [edgeTime, extended],
+  );
   await page.getByRole('button', { name: /撤销/ }).first().click();
   await ruler.press('Home');
-  await page.getByRole('button', {name:'适应整页'}).click();
+  await page.getByRole('button', { name: '适应整页' }).click();
   // A page containing only "until page exit" objects must be extensible at time zero.
   const endHandle = page.locator('.timeline-range-handle.end');
   const handle = await endHandle.boundingBox();
@@ -112,8 +135,8 @@ try {
   );
   assert.equal(Number(await ruler.getAttribute('aria-valuenow')), 0);
   await page.getByTestId('timeline-settings').click();
-  await page.getByRole('group', {name:'时间线显示设置'}).waitFor();
-  assert.equal(await page.getByRole('textbox', {name:'页面时长'}).count(), 0);
+  await page.getByRole('group', { name: '时间线显示设置' }).waitFor();
+  assert.equal(await page.getByRole('textbox', { name: '页面时长' }).count(), 0);
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '适应整页' }).click();
   const rulerBox = await ruler.boundingBox();

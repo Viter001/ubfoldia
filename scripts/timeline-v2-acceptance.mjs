@@ -42,7 +42,7 @@ try {
   const dockBar = await page.getByTestId('page-h-middle-bar').boundingBox();
   await page.mouse.move(dockBar.x + dockBar.width / 2, dockBar.y + dockBar.height / 2);
   await page.mouse.down();
-  await page.mouse.move(dockBar.x + dockBar.width / 2, dockBar.y - 240, {steps:8});
+  await page.mouse.move(dockBar.x + dockBar.width / 2, dockBar.y - 240, { steps: 8 });
   await page.mouse.up();
   const state = () => page.evaluate(async () => (await window.studio.invoke('state')).value);
   const projectState = async () => (await state()).project;

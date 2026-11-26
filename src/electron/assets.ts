@@ -122,7 +122,8 @@ export class AssetService {
       try {
         const service = this.deps.session.active();
         const root = this.deps.session.projectRoot;
-        if (service.version.assets.length >= MAX_PROJECT_ASSETS) throw Error('工程素材数量已达上限');
+        if (service.version.assets.length >= MAX_PROJECT_ASSETS)
+          throw Error('工程素材数量已达上限');
         const asset = await this.importFile(file.path, file.relativePath);
         try {
           service.execute({ type: 'asset.add', asset });

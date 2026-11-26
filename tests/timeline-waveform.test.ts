@@ -14,7 +14,10 @@ test('waveform retries failed reads and shares pending and successful decodes', 
     }
     async close() {}
   }
-  Object.defineProperty(globalThis, 'AudioContext', { value: TestAudioContext, configurable: true });
+  Object.defineProperty(globalThis, 'AudioContext', {
+    value: TestAudioContext,
+    configurable: true,
+  });
   try {
     await assert.rejects(waveform(project, 'sound'), /音频素材不可读取/);
     const retry = waveform(project, 'sound');
