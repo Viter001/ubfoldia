@@ -1,32 +1,14 @@
-import { _electron as electron } from 'playwright';
+import { launchProject } from './lib/electron-harness.mjs';
 import { resolve, join } from 'node:path';
 import { mkdir, cp, writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 
 const run = resolve('.agent/runs/ui-edge-directions/check-' + Date.now());
 const project = join(run, 'project');
-const profile = join(run, 'profile');
-await mkdir(profile, { recursive: true });
+await mkdir(run, { recursive: true });
 await cp('examples/林间来信', project, { recursive: true });
-const env = { ...process.env, STUDIO_USER_DATA: profile, TEMP: run, TMP: run };
-delete env.ELECTRON_RUN_AS_NODE;
-const app = await electron.launch({
-  ...(process.env.STUDIO_EXECUTABLE
-    ? { executablePath: resolve(process.env.STUDIO_EXECUTABLE) }
-    : {}),
-  args: [...(process.env.STUDIO_EXECUTABLE ? [] : ['.']), `--project=${project}`],
-  env,
-});
-let closed = false;
+const { page, close } = await launchProject(run, project, 12000);
 try {
-  let page;
-  for (let i = 0; i < 100; i++) {
-    page = app.windows().find((w) => w.url().includes('index.html'));
-    if (page) break;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  assert.ok(page, 'main window');
-  page.setDefaultTimeout(12000);
   await page.getByText('流程工作区', { exact: true }).waitFor();
   await page.getByLabel('连线方向图例').waitFor();
   await page.locator('.flow-column').first().waitFor();
@@ -94,5 +76,5 @@ try {
   );
   console.log('PASS edge direction colors', run);
 } finally {
-  if (!closed) await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
+  await close();
 }

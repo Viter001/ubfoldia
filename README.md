@@ -80,6 +80,8 @@ npm run package
 ```
 
 - `npm run build`：类型检查、React 生产构建、Electron 和 MCP bridge 构建。
+- 本地质量检查运行 `npm run typecheck`、`npm run lint`、`npm test` 和 `npm run format:check`。每次推送及拉取请求使用同一组检查。
+- `npm run test:acceptance -- --list` 列出桌面专项。构建后可用专项名称运行单项（如 `npm run test:acceptance -- theme`），或用 `all` 顺序运行全部。
 - `npm run test:electron`：真实 Electron 编辑与分支循环预览。工作区受低完整性标签影响时，可用 `STUDIO_EXECUTABLE=<普通目录中的 EXE>` 指向已解压副本。
 - `npm run test:edge-colors`：真实 Electron 检查前进／循环／后退／循环后退四类连线颜色和图例。
 - `npm run test:flow-columns`：真实 Electron 检查层级列投影、列吸附拖动、连接不变、保存重开及工具区收起。

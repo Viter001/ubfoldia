@@ -31,7 +31,8 @@
     "test:paused-drag": "node scripts/paused-drag-acceptance.mjs",
     "test:effects": "node scripts/effects-panel-acceptance.mjs",
     "test:page-panels": "node scripts/page-panel-acceptance.mjs",
-    "lint": "eslint src"
+    "lint": "eslint src",
+    "test:acceptance": "node scripts/acceptance.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",
