@@ -32,7 +32,8 @@
     "test:effects": "node scripts/effects-panel-acceptance.mjs",
     "test:page-panels": "node scripts/page-panel-acceptance.mjs",
     "lint": "eslint src",
-    "test:acceptance": "node scripts/acceptance.mjs"
+    "test:acceptance": "node scripts/acceptance.mjs",
+    "clean:runs": "node scripts/clean-runs.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",
