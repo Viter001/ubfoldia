@@ -63,7 +63,7 @@ Electron + React + 自有作品模型的本地创作工具。当前开发版本�
 
 本版不包含视频、隐藏数值/条件系统、云同步、作品独立网页或游戏发布。受控工作区 P1—P3 核心已实现并集成到主项目，D-072 入口返修已交付、待用户验收；页面编辑已接入 H 型面板框架，页内时间线的规则见[模块设计](docs/design/panels/page/timeline.md)。页面编辑提供页内音画时间线；0.2.0 效果组件只是待体验实验包，Q-026 方向不是最终定案。时间线支持独立窗口；其他面板的自由停靠与浮动仍在当前范围之外，见[产品规划工作区章节](docs/product-roadmap.md#workspace)。自动检查、桌面验证与人工验收各有独立范围，不能据部分流程通过推定整个产品已验收；完整证据和剩余项保存在[验收记录](docs/acceptance.md)。
 
-源码仓库为 [Viter001/ubfoldia](https://github.com/Viter001/ubfoldia)（原名 picture-book-studio）；本地开发成果与远程进度可能不同，未上传安装包或创建 Release。仓库当前无 LICENSE 文件，版权仍归作者保留。
+源码仓库为 [Viter001/ubfoldia](https://github.com/Viter001/ubfoldia)（原名 picture-book-studio）；本地开发成果与远程进度可能不同，未上传安装包或创建 Release。软件源码采用 **AGPL-3.0 + 商业授权**双轨许可：遵循 [AGPL-3.0](LICENSE) 可免费使用、修改并按协议公开衍生源码；如需闭源商业使用、集成或不受 AGPL-3.0 源码公开义务约束的商业服务，须联系 `Viter001@126.com` 获取商业授权。`examples/` 示例工程、素材与“未视之视 / Ubfoldia”品牌标识保留全部权利，不随源码进入 AGPL-3.0；详见 [商业授权与范围说明](LICENSE-COMMERCIAL.md)。
 
 ## 开发与验证
 
