@@ -1,1134 +1,74 @@
-import { scrubTimeline } from './scrubTimeline';
 import { TimelineWindowContext, TimelineWindowControls } from './TimelineWindowControls';
-import { createPortal } from 'react-dom';
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
+  CSSProperties,
   DragEvent as ReactDragEvent,
   KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
 } from 'react';
-import type { AudioClip, Command, Layer, Motion, Page, Project } from '../core/project';
+import type { AudioClip, Command, Layer, Page, Project } from '../core/project';
 import { PAGE_TIME_LIMIT } from '../core/project';
-import {
-  audioTrackGap,
-  canDeleteTimelineTrack,
-  layerClipEnd,
-  layersOnTrack,
-  MIN_CLIP_SECONDS,
-  pageExtent,
-  trackGap,
-} from '../core/timeline-model';
-import { DEFAULT_PIVOT, motionLocalTimeAt, sampleMotion } from '../core/timeline';
-import { Field } from './RibbonControls';
-import { playTimelineSound } from './timeline-sound';
-import { TimelineWaveform } from './TimelineWaveform';
-import { snapEdges } from './timeline-snap';
-import { uniformShift } from './timeline-move';
-import { assetURL } from './api';
 import type { ClipRef } from '../core/timeline-model';
 import {
+  canDeleteTimelineTrack,
   clipGroupId,
   clipLocked,
   clipRefKey,
   findClip,
   groupMembers,
+  layerClipEnd,
+  layersOnTrack,
+  MIN_CLIP_SECONDS,
   roundMilliseconds,
 } from '../core/timeline-model';
 import {
   captureClipboard,
-  planClipboardPaste,
   pasteRefusalMessage,
+  planClipboardPaste,
 } from '../core/timeline-clipboard';
 import type { TimelineClipboard } from '../core/timeline-clipboard';
-
-type LayerPatch = Partial<Omit<Layer, 'id' | 'type'>>;
-type TrackFamily = 'object' | 'audio';
-type NoticePoint = { x: number; y: number };
-type TimelineMessage = NoticePoint & { doc: Document; text: string };
-
-function FloatingNotice({ message }: { message: TimelineMessage }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current!;
-    const viewport = message.doc.documentElement;
-    const left = clamp(message.x + 12, 4, viewport.clientWidth - el.offsetWidth - 4);
-    const below = message.y + 16;
-    const top =
-      below + el.offsetHeight + 4 <= viewport.clientHeight
-        ? below
-        : Math.max(4, message.y - el.offsetHeight - 8);
-    el.style.left = left + 'px';
-    el.style.top = top + 'px';
-  }, [message]);
-  return createPortal(
-    <div className="timeline-notice" ref={ref} role="status">
-      {message.text}
-    </div>,
-    message.doc.body,
-  );
-}
-
-function TrackArrows({
-  label,
-  index,
-  count,
-  locked,
-  move,
-}: {
-  label: string;
-  index: number;
-  count: number;
-  locked: boolean;
-  move: (index: number) => void;
-}) {
-  return (
-    <span className="timeline-track-arrows">
-      {([-1, 1] as const).map((step) => {
-        const action = step === -1 ? '上移一层' : '下移一层';
-        return (
-          <button
-            type="button"
-            key={step}
-            title={action}
-            aria-label={label + ' ' + action}
-            disabled={locked || index + step < 0 || index + step >= count}
-            onClick={() => move(index + step)}
-          >
-            <svg width="10" height="8" viewBox="0 0 10 8" aria-hidden="true">
-              <path
-                d={step === -1 ? 'M1.5 6 5 2.5 8.5 6' : 'M1.5 2 5 5.5 8.5 2'}
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-              />
-            </svg>
-          </button>
-        );
-      })}
-    </span>
-  );
-}
-
-function clamp(value: number, min: number, max: number) {
-  return Math.min(max, Math.max(min, value));
-}
-
-function finite(value: number, fallback = 0) {
-  return Number.isFinite(value) ? value : fallback;
-}
-
-function roundTime(value: number, step = 0.001) {
-  return Math.round(value / step) * step;
-}
-
-/** Millisecond-precise seconds for labels; whole seconds stay short ("5s"). */
-function formatSeconds(value: number) {
-  const rounded = Math.round(finite(value) * 1000) / 1000;
-  return rounded + 's';
-}
-
-function formatTimecode(value: number) {
-  const totalMs = Math.max(0, Math.round(finite(value) * 1000));
-  const hours = Math.floor(totalMs / 3_600_000);
-  const minutes = Math.floor((totalMs % 3_600_000) / 60_000);
-  const seconds = Math.floor((totalMs % 60_000) / 1000);
-  const ms = totalMs % 1000;
-  return (
-    [hours, minutes, seconds].map((value) => String(value).padStart(2, '0')).join(':') +
-    '.' +
-    String(ms).padStart(3, '0')
-  );
-}
-function parseTimecode(value: string) {
-  const input = value.trim();
-  if (/^\d+(\.\d{1,3})?$/.test(input)) return Number(input);
-  const match = input.match(/^(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?$/);
-  if (!match) return null;
-  return (
-    Number(match[1]) * 3600 +
-    Number(match[2]) * 60 +
-    Number(match[3]) +
-    Number((match[4] ?? '').padEnd(3, '0')) / 1000
-  );
-}
-
-function percent(value: number) {
-  return Math.round(finite(value) * 1000) / 10;
-}
-
-/**
- * Major label step. 88 px keeps "4s"-style labels apart and, at the default
- * fit-to-page zoom, lands on one label per second with four 200 ms short lines
- * between them (the design sample is five equal divisions).
- */
-function chooseTickStep(pxPerSecond: number) {
-  for (const step of [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300])
-    if (step * pxPerSecond >= 88) return step;
-  return 600;
-}
-
-const MIN_EXTENT_SECONDS = 6;
-const RANGE_BAR_HEIGHT = 26;
-const RULER_HEIGHT = 28;
-const DIVIDER_HEIGHT = 7;
-
-function timelineExtent(project: Project, page: Page) {
-  let end = pageExtent(page, page.minimumDuration ?? MIN_EXTENT_SECONDS);
-  for (const track of [page.music, page.voice]) {
-    if (!track) continue;
-    const duration = project.assets.find((asset) => asset.id === track.assetId)?.duration;
-    end = Math.max(end, track.startAt + (typeof duration === 'number' ? duration : 3));
-  }
-  return Math.min(PAGE_TIME_LIMIT, page.minimumDuration ? end : Math.ceil(end * 2) / 2);
-}
-
-function isTyping(target: EventTarget | null) {
-  const element = target as HTMLElement | null;
-  return Boolean(
-    element &&
-    (element.tagName === 'INPUT' ||
-      element.tagName === 'TEXTAREA' ||
-      element.tagName === 'SELECT' ||
-      element.isContentEditable),
-  );
-}
-
-/**
- * Space plays or pauses the page timeline. It is a document-level shortcut, so
- * it must keep native space semantics on form controls, buttons, menus and
- * dialogs — including dialogs that only share the backdrop class.
- */
-function isPlaybackSpace(event: KeyboardEvent, doc: Document) {
-  if (event.key !== ' ' && event.key !== 'Spacebar') return false;
-  if (event.defaultPrevented || event.isComposing) return false;
-  if (event.ctrlKey || event.metaKey || event.altKey) return false;
-  const target = event.target as Element | null;
-  const element = target && typeof target.closest === 'function' ? (target as HTMLElement) : null;
-  if (element) {
-    if (isTyping(element)) return false;
-    if (
-      element.closest(
-        'button, [role="button"]:not(.timeline-clip), a[href], summary, [role="menu"], [role="menubar"], [role="listbox"], [role="dialog"], [role="alertdialog"], [aria-modal="true"]',
-      )
-    )
-      return false;
-  }
-  return !doc.querySelector('.modal-backdrop');
-}
-
-function blankMotion(): Motion {
-  return { delay: 0, duration: 2, rotation: [], translate: [], scale: [] };
-}
-
-function enabledMotion(): Motion {
-  return { delay: 0, duration: 2, rotation: [{ at: 0, angle: 0 }], translate: [], scale: [] };
-}
-
-function normalizeRotation(keys: Motion['rotation'], duration: number): Motion['rotation'] {
-  const sorted = keys
-    .filter((key) => Number.isFinite(key.at) && Number.isFinite(key.angle))
-    .sort((left, right) => left.at - right.at);
-  const result: Motion['rotation'] = [];
-  for (const key of sorted) {
-    const at = clamp(roundMilliseconds(key.at), 0, duration);
-    const previous = result[result.length - 1];
-    // Same millisecond means the same keyframe; finer differences stay distinct.
-    if (previous && Math.abs(previous.at - at) < 0.0005) result[result.length - 1] = { ...key, at };
-    else result.push({ ...key, at });
-    if (result.length >= 64) break;
-  }
-  return result;
-}
-
-function normalizeTranslate(keys: Motion['translate'], duration: number): Motion['translate'] {
-  const sorted = keys
-    .filter((key) => Number.isFinite(key.at) && Number.isFinite(key.x) && Number.isFinite(key.y))
-    .sort((left, right) => left.at - right.at);
-  const result: Motion['translate'] = [];
-  for (const key of sorted) {
-    const at = clamp(roundMilliseconds(key.at), 0, duration);
-    const previous = result[result.length - 1];
-    if (previous && Math.abs(previous.at - at) < 0.0005) result[result.length - 1] = { ...key, at };
-    else result.push({ ...key, at });
-    if (result.length >= 64) break;
-  }
-  return result;
-}
-
-function normalizeScale(keys: Motion['scale'], duration: number): Motion['scale'] {
-  const sorted = keys
-    .filter((key) => Number.isFinite(key.at) && Number.isFinite(key.value))
-    .sort((left, right) => left.at - right.at);
-  const result: Motion['scale'] = [];
-  for (const key of sorted) {
-    const at = clamp(roundMilliseconds(key.at), 0, duration);
-    const value = clamp(key.value, 0.01, 100);
-    const previous = result[result.length - 1];
-    if (previous && Math.abs(previous.at - at) < 0.0005)
-      result[result.length - 1] = { ...key, at, value };
-    else result.push({ ...key, at, value });
-    if (result.length >= 64) break;
-  }
-  return result;
-}
-
-function normalizeMotion(next: Motion): Motion | null {
-  const duration = clamp(finite(next.duration, 2), 0.1, PAGE_TIME_LIMIT);
-  const delay = clamp(finite(next.delay, 0), 0, PAGE_TIME_LIMIT);
-  const rotation = normalizeRotation(next.rotation, duration);
-  const translate = normalizeTranslate(next.translate, duration);
-  const scale = normalizeScale(next.scale, duration);
-  if (!rotation.length && !translate.length && !scale.length) return null;
-  return { delay, duration, rotation, translate, scale };
-}
-
-function CommitNumber({
-  value,
-  label,
-  min,
-  max,
-  step = 0.001,
-  onCommit,
-}: {
-  value: number;
-  label: string;
-  min?: number;
-  max?: number;
-  step?: number;
-  onCommit: (value: number) => void;
-}) {
-  return (
-    <input
-      key={value}
-      className="timeline-number"
-      type="number"
-      defaultValue={Number(finite(value).toFixed(3))}
-      aria-label={label}
-      title={label}
-      min={min}
-      max={max}
-      step={step}
-      onBlur={(event) => {
-        const next = Number(event.target.value);
-        if (Number.isFinite(next)) onCommit(next);
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') event.currentTarget.blur();
-      }}
-    />
-  );
-}
-
-export function EffectStack({
-  layer,
-  onPatch,
-}: {
-  layer: Layer;
-  onPatch: (patch: LayerPatch) => void;
-}) {
-  const motion = layer.motion;
-  const crop = layer.crop;
-  const opacity = layer.opacity;
-  const fade = layer.effect.type === 'fade';
-
-  function toggleMotion(enabled: boolean) {
-    onPatch({ motion: enabled ? enabledMotion() : null });
-  }
-  function toggleCrop(enabled: boolean) {
-    if (layer.type !== 'image') return;
-    onPatch({ crop: enabled ? { x: 0, y: 0, width: 1, height: 1 } : null });
-  }
-  function toggleOpacity(enabled: boolean) {
-    onPatch({ opacity: enabled ? { value: 1 } : null });
-  }
-  function toggleFade(enabled: boolean) {
-    onPatch({ effect: { ...layer.effect, type: enabled ? 'fade' : 'none' } });
-  }
-  function addEffect(kind: string) {
-    if (kind === 'motion' && !motion) toggleMotion(true);
-    else if (kind === 'crop' && !crop) toggleCrop(true);
-    else if (kind === 'opacity' && !opacity) toggleOpacity(true);
-    else if (kind === 'fade' && !fade) toggleFade(true);
-  }
-
-  return (
-    <section className="timeline-effect-stack" aria-label="效果组件">
-      <div className="timeline-effect-head">
-        <strong>效果</strong>
-        <select
-          aria-label="添加效果"
-          value=""
-          onChange={(event) => {
-            addEffect(event.target.value);
-            event.currentTarget.value = '';
-          }}
-        >
-          <option value="">＋ 添加效果</option>
-          {!motion && <option value="motion">运动</option>}
-          {layer.type === 'image' && !crop && <option value="crop">裁剪</option>}
-          {!opacity && <option value="opacity">不透明度</option>}
-          {!fade && <option value="fade">进场淡入</option>}
-          <option value="time-remap" disabled>
-            时间重映射（后续）
-          </option>
-        </select>
-      </div>
-      <div className="timeline-effect-row">
-        <label>
-          <input
-            type="checkbox"
-            checked={Boolean(motion)}
-            onChange={(event) => toggleMotion(event.target.checked)}
-          />
-          <span className="timeline-effect-fx">fx</span>
-          <strong>运动</strong>
-        </label>
-        <small>位置 · 缩放 · 旋转 · 轴点</small>
-      </div>
-      {layer.type === 'image' && (
-        <div className="timeline-effect-row">
-          <label>
-            <input
-              type="checkbox"
-              checked={Boolean(crop)}
-              onChange={(event) => toggleCrop(event.target.checked)}
-            />
-            <span className="timeline-effect-fx">fx</span>
-            <strong>裁剪</strong>
-          </label>
-          <small>非破坏取景</small>
-        </div>
-      )}
-      <div className="timeline-effect-row">
-        <label>
-          <input
-            type="checkbox"
-            checked={Boolean(opacity)}
-            onChange={(event) => toggleOpacity(event.target.checked)}
-          />
-          <span className="timeline-effect-fx">fx</span>
-          <strong>不透明度</strong>
-        </label>
-        <small>{opacity ? Math.round(opacity.value * 100) + '%' : '未启用'}</small>
-      </div>
-      <div className="timeline-effect-row">
-        <label>
-          <input
-            type="checkbox"
-            checked={fade}
-            onChange={(event) => toggleFade(event.target.checked)}
-          />
-          <span className="timeline-effect-fx">fx</span>
-          <strong>进场淡入</strong>
-        </label>
-        <small>{fade ? formatSeconds(layer.effect.duration) : '未启用'}</small>
-      </div>
-      <p className="help">开启位置关键帧后，拖动画布上的对象会在播放头处写入动画。</p>
-    </section>
-  );
-}
-
-export function LayerTimelineControls({
-  layer,
-  time,
-  extent,
-  trackName,
-  locked,
-  onPatch,
-  onSeek,
-  onNotice,
-  onDelete,
-}: {
-  layer: Layer;
-  time: number;
-  extent: number;
-  trackName: string;
-  locked: boolean;
-  onPatch: (patch: LayerPatch) => void;
-  onSeek: (time: number) => void;
-  onNotice: (message: string) => void;
-  onDelete: () => void;
-}) {
-  const motion = layer.motion;
-  const pivot = layer.pivot ?? DEFAULT_PIVOT;
-  const crop = layer.crop;
-  const opacity = layer.opacity;
-  // Page time -> motion-local second (delay included); null means the playhead sits
-  // outside the motion window, so no keyframe can be written here.
-  const localTime = motion ? motionLocalTimeAt(layer, time) : null;
-
-  function commitMotion(next: Motion | null) {
-    onPatch({ motion: next ? normalizeMotion(next) : null });
-  }
-
-  function addKeyframe(kind: 'rotation' | 'translate' | 'scale') {
-    if (motion && motionLocalTimeAt(layer, time) === null) {
-      onNotice('播放头不在运动窗口内，先移到片段运动时段');
-      return;
-    }
-    const base = motion ?? blankMotion();
-    const at = clamp(roundMilliseconds(time - layer.appearAt - base.delay), 0, base.duration);
-    const existing =
-      kind === 'rotation' ? base.rotation : kind === 'translate' ? base.translate : base.scale;
-    if (existing.some((key) => Math.abs(key.at - at) < 0.0005)) {
-      onNotice('播放头处已有关键帧');
-      return;
-    }
-    const sample = sampleMotion(base, time - layer.appearAt);
-    if (kind === 'rotation')
-      commitMotion({ ...base, rotation: [...base.rotation, { at, angle: sample.angle }] });
-    else if (kind === 'translate')
-      commitMotion({ ...base, translate: [...base.translate, { at, x: sample.x, y: sample.y }] });
-    else commitMotion({ ...base, scale: [...base.scale, { at, value: sample.scale }] });
-  }
-
-  function patchRotation(index: number, patch: Partial<Motion['rotation'][number]>) {
-    if (!motion) return;
-    commitMotion({
-      ...motion,
-      rotation: motion.rotation.map((key, position) =>
-        position === index ? { ...key, ...patch } : key,
-      ),
-    });
-  }
-
-  function patchTranslate(index: number, patch: Partial<Motion['translate'][number]>) {
-    if (!motion) return;
-    commitMotion({
-      ...motion,
-      translate: motion.translate.map((key, position) =>
-        position === index ? { ...key, ...patch } : key,
-      ),
-    });
-  }
-
-  function patchScale(index: number, patch: Partial<Motion['scale'][number]>) {
-    if (!motion) return;
-    commitMotion({
-      ...motion,
-      scale: motion.scale.map((key, position) => (position === index ? { ...key, ...patch } : key)),
-    });
-  }
-
-  function setCrop(field: 'x' | 'y' | 'width' | 'height', value: number) {
-    if (!crop) return;
-    const next = { ...crop };
-    const amount = clamp(finite(value, 0) / 100, 0, 1);
-    if (field === 'x') {
-      next.x = clamp(amount, 0, 0.999);
-      next.width = Math.min(next.width, 1 - next.x);
-    } else if (field === 'y') {
-      next.y = clamp(amount, 0, 0.999);
-      next.height = Math.min(next.height, 1 - next.y);
-    } else if (field === 'width') next.width = clamp(amount, 0.001, 1 - next.x);
-    else next.height = clamp(amount, 0.001, 1 - next.y);
-    onPatch({ crop: next });
-  }
-
-  return (
-    <div className="timeline-controls-body" data-testid="timeline-layer-controls">
-      <div className="timeline-controls-title">
-        <strong title={layer.name}>{layer.name}</strong>
-        <span>
-          {layer.type === 'image' ? '图片' : '文字'} · {trackName}
-        </span>
-      </div>
-      <div className="field-grid">
-        <Field
-          label="片段起点（秒）"
-          type="number"
-          min={0}
-          max={PAGE_TIME_LIMIT}
-          step={0.05}
-          value={layer.appearAt}
-          onChange={(value) =>
-            onPatch({
-              appearAt: clamp(roundTime(finite(Number(value)), 0.001), 0, PAGE_TIME_LIMIT),
-            })
-          }
-        />
-        <Field
-          label="片段时长（秒）"
-          type="number"
-          min={0.1}
-          max={PAGE_TIME_LIMIT}
-          step={0.05}
-          value={layer.duration ?? Math.max(0.1, Math.round((extent - layer.appearAt) * 100) / 100)}
-          onChange={(value) =>
-            onPatch({
-              duration: clamp(roundTime(finite(Number(value)), 0.001), 0.1, PAGE_TIME_LIMIT),
-            })
-          }
-        />
-        <button
-          type="button"
-          className="timeline-seek-button"
-          onClick={() => onSeek(layer.appearAt)}
-          title="把播放头移到片段起点"
-        >
-          定位起点
-        </button>
-      </div>
-
-      <section className="timeline-control-section">
-        <div className="timeline-control-heading">轴点</div>
-        <div className="field-grid">
-          <Field
-            label="轴点 X %"
-            type="number"
-            min={0}
-            max={100}
-            step={1}
-            value={percent(pivot.x)}
-            onChange={(value) =>
-              onPatch({ pivot: { x: clamp(finite(Number(value), 50) / 100, 0, 1), y: pivot.y } })
-            }
-          />
-          <Field
-            label="轴点 Y %"
-            type="number"
-            min={0}
-            max={100}
-            step={1}
-            value={percent(pivot.y)}
-            onChange={(value) =>
-              onPatch({ pivot: { x: pivot.x, y: clamp(finite(Number(value), 50) / 100, 0, 1) } })
-            }
-          />
-        </div>
-        <p className="help">旋转和平移围绕轴点发生；默认在图层中心。</p>
-      </section>
-
-      {layer.type === 'image' && crop && (
-        <section className="timeline-control-section">
-          <div className="timeline-control-heading">裁剪参数</div>
-          <div className="field-grid timeline-crop-grid">
-            <Field
-              label="左 %"
-              type="number"
-              min={0}
-              max={100}
-              step={0.1}
-              value={percent(crop.x)}
-              onChange={(value) => setCrop('x', Number(value))}
-            />
-            <Field
-              label="上 %"
-              type="number"
-              min={0}
-              max={100}
-              step={0.1}
-              value={percent(crop.y)}
-              onChange={(value) => setCrop('y', Number(value))}
-            />
-            <Field
-              label="宽 %"
-              type="number"
-              min={0.1}
-              max={100}
-              step={0.1}
-              value={percent(crop.width)}
-              onChange={(value) => setCrop('width', Number(value))}
-            />
-            <Field
-              label="高 %"
-              type="number"
-              min={0.1}
-              max={100}
-              step={0.1}
-              value={percent(crop.height)}
-              onChange={(value) => setCrop('height', Number(value))}
-            />
-          </div>
-          <p className="help">裁剪只改变取景范围，不修改素材文件；图层框就是裁剪后的可见区域。</p>
-        </section>
-      )}
-
-      {opacity && (
-        <section className="timeline-control-section">
-          <div className="timeline-control-heading">不透明度参数</div>
-          <Field
-            label="不透明度 %"
-            type="number"
-            min={0}
-            max={100}
-            step={1}
-            value={percent(opacity.value)}
-            onChange={(value) =>
-              onPatch({
-                opacity: { value: clamp(finite(Number(value), 100) / 100, 0, 1) },
-              })
-            }
-          />
-        </section>
-      )}
-
-      {layer.effect.type === 'fade' && (
-        <section className="timeline-control-section">
-          <div className="timeline-control-heading">进场淡入参数</div>
-          <Field
-            label="时长（秒）"
-            type="number"
-            min={0.1}
-            max={3}
-            step={0.1}
-            value={layer.effect.duration}
-            onChange={(value) =>
-              onPatch({
-                effect: {
-                  ...layer.effect,
-                  duration: clamp(finite(Number(value), 0.5), 0.1, 3),
-                },
-              })
-            }
-          />
-        </section>
-      )}
-
-      <section className="timeline-control-section">
-        <div className="timeline-control-heading">运动属性与关键帧</div>
-        {motion ? (
-          <>
-            <div className="field-grid">
-              <Field
-                label="延迟（秒）"
-                type="number"
-                min={0}
-                max={PAGE_TIME_LIMIT}
-                step={0.1}
-                value={motion.delay}
-                onChange={(value) => commitMotion({ ...motion, delay: Number(value) })}
-              />
-              <Field
-                label="时长（秒）"
-                type="number"
-                min={0.1}
-                max={PAGE_TIME_LIMIT}
-                step={0.1}
-                value={motion.duration}
-                onChange={(value) => commitMotion({ ...motion, duration: Number(value) })}
-              />
-            </div>
-            <p className="help">
-              {localTime === null
-                ? '播放头不在运动窗口内，先移到片段运动时段再添加关键帧。'
-                : '播放头在运动内 ' +
-                  localTime.toFixed(3) +
-                  ' 秒；关键帧之间线性过渡，结束保持末帧。'}
-            </p>
-            <div className="timeline-keyframes">
-              <div className="timeline-keyframes-head">
-                <strong>位置</strong>
-                <button type="button" onClick={() => addKeyframe('translate')}>
-                  ＋ 播放头处
-                </button>
-              </div>
-              {motion.translate.map((key, index) => (
-                <div className="timeline-keyframe-row" key={'translate-' + index}>
-                  <CommitNumber
-                    value={key.at}
-                    label={'位置帧 ' + (index + 1) + ' 时间（秒）'}
-                    min={0}
-                    max={motion.duration}
-                    onCommit={(at) => patchTranslate(index, { at })}
-                  />
-                  <span className="timeline-unit">秒</span>
-                  <CommitNumber
-                    value={key.x}
-                    label={'位置帧 ' + (index + 1) + ' X（像素）'}
-                    min={-20000}
-                    max={20000}
-                    step={1}
-                    onCommit={(x) => patchTranslate(index, { x })}
-                  />
-                  <CommitNumber
-                    value={key.y}
-                    label={'位置帧 ' + (index + 1) + ' Y（像素）'}
-                    min={-20000}
-                    max={20000}
-                    step={1}
-                    onCommit={(y) => patchTranslate(index, { y })}
-                  />
-                  <button
-                    type="button"
-                    aria-label={'移除位置帧 ' + (index + 1)}
-                    onClick={() =>
-                      commitMotion({
-                        ...motion,
-                        translate: motion.translate.filter((_, position) => position !== index),
-                      })
-                    }
-                  >
-                    移除
-                  </button>
-                </div>
-              ))}
-              {!motion.translate.length && <p className="help">还没有位置关键帧。</p>}
-
-              <div className="timeline-keyframes-head">
-                <strong>缩放</strong>
-                <button type="button" onClick={() => addKeyframe('scale')}>
-                  ＋ 播放头处
-                </button>
-              </div>
-              {motion.scale.map((key, index) => (
-                <div className="timeline-keyframe-row" key={'scale-' + index}>
-                  <CommitNumber
-                    value={key.at}
-                    label={'缩放帧 ' + (index + 1) + ' 时间（秒）'}
-                    min={0}
-                    max={motion.duration}
-                    onCommit={(at) => patchScale(index, { at })}
-                  />
-                  <span className="timeline-unit">秒</span>
-                  <CommitNumber
-                    value={key.value * 100}
-                    label={'缩放帧 ' + (index + 1) + ' 比例'}
-                    min={1}
-                    max={10000}
-                    step={1}
-                    onCommit={(value) =>
-                      patchScale(index, { value: clamp(finite(value, 100) / 100, 0.01, 100) })
-                    }
-                  />
-                  <span className="timeline-unit">%</span>
-                  <button
-                    type="button"
-                    aria-label={'移除缩放帧 ' + (index + 1)}
-                    onClick={() =>
-                      commitMotion({
-                        ...motion,
-                        scale: motion.scale.filter((_, position) => position !== index),
-                      })
-                    }
-                  >
-                    移除
-                  </button>
-                </div>
-              ))}
-              {!motion.scale.length && <p className="help">还没有缩放关键帧。</p>}
-
-              <div className="timeline-keyframes-head">
-                <strong>旋转</strong>
-                <button type="button" onClick={() => addKeyframe('rotation')}>
-                  ＋ 播放头处
-                </button>
-              </div>
-              {motion.rotation.map((key, index) => (
-                <div className="timeline-keyframe-row" key={'rotation-' + index}>
-                  <CommitNumber
-                    value={key.at}
-                    label={'旋转帧 ' + (index + 1) + ' 时间（秒）'}
-                    min={0}
-                    max={motion.duration}
-                    onCommit={(at) => patchRotation(index, { at })}
-                  />
-                  <span className="timeline-unit">秒</span>
-                  <CommitNumber
-                    value={key.angle}
-                    label={'旋转帧 ' + (index + 1) + ' 角度'}
-                    min={-3600}
-                    max={3600}
-                    step={1}
-                    onCommit={(angle) => patchRotation(index, { angle })}
-                  />
-                  <span className="timeline-unit">°</span>
-                  <button
-                    type="button"
-                    aria-label={'移除旋转帧 ' + (index + 1)}
-                    onClick={() =>
-                      commitMotion({
-                        ...motion,
-                        rotation: motion.rotation.filter((_, position) => position !== index),
-                      })
-                    }
-                  >
-                    移除
-                  </button>
-                </div>
-              ))}
-              {!motion.rotation.length && <p className="help">还没有旋转关键帧。</p>}
-            </div>
-          </>
-        ) : (
-          <p className="help">在“效果”组件中启用运动后，才能编辑位置、缩放与旋转关键帧。</p>
-        )}
-      </section>
-      <button type="button" className="danger full" disabled={locked} onClick={onDelete}>
-        删除片段
-      </button>
-      {locked && <p className="help">所在对象轨已锁定，先解锁才能移动、裁剪或删除片段。</p>}
-    </div>
-  );
-}
-
-type TimelineSelection = { kind: 'layer'; id: string } | { kind: 'audio'; id: string } | null;
-type GestureMode = 'move' | 'trim-start' | 'trim-end';
-type Draft = {
-  kind: 'layer' | 'audio';
-  id: string;
-  trackId: string;
-  start: number;
-  end: number;
-  offset?: number;
-};
-type Gesture = {
-  refs: ClipRef[];
-  kind: 'layer' | 'audio';
-  id: string;
-  mode: GestureMode;
-  startX: number;
-  startY: number;
-  pps: number;
-  originalStart: number;
-  originalEnd: number;
-  originalTrackId: string;
-  offset: number;
-  loop: boolean;
-  assetDuration: number;
-  openEnded: boolean;
-  moved: boolean;
-  preview: Draft;
-};
-
-function trackLabel(count: number, index: number) {
-  return '对象 ' + (count - index);
-}
-
-function audioTrackLabel(index: number) {
-  return '音频 ' + (index + 1);
-}
-
-export function AudioClipControls({
-  clip,
-  trackName,
-  assetName,
-  muted,
-  locked,
-  onPatch,
-  onRemove,
-  onPlay,
-  onStop,
-}: {
-  clip: AudioClip;
-  trackName: string;
-  assetName: string;
-  muted: boolean;
-  locked: boolean;
-  onPatch: (patch: Partial<AudioClip>) => void;
-  onRemove: () => void;
-  onPlay?: (assetId: string) => void;
-  onStop?: () => void;
-}) {
-  return (
-    <div className="timeline-controls-body" data-testid="timeline-audio-controls">
-      <div className="timeline-controls-title">
-        <strong title={assetName}>{assetName}</strong>
-        <span>
-          {trackName}
-          {muted ? ' · 已静音' : ''}
-        </span>
-      </div>
-      <Field
-        label="起点（秒）"
-        type="number"
-        min={0}
-        max={PAGE_TIME_LIMIT}
-        step={0.05}
-        value={clip.startAt}
-        disabled={locked}
-        onChange={(value) =>
-          onPatch({ startAt: clamp(roundTime(finite(Number(value)), 0.001), 0, PAGE_TIME_LIMIT) })
-        }
-      />
-      <Field
-        label="片段时长（秒）"
-        type="number"
-        min={0.1}
-        max={PAGE_TIME_LIMIT}
-        step={0.05}
-        value={clip.duration}
-        disabled={locked}
-        onChange={(value) =>
-          onPatch({
-            duration: clamp(roundTime(finite(Number(value)), 0.001), 0.1, PAGE_TIME_LIMIT),
-          })
-        }
-      />
-      <Field
-        label="源内偏移（秒）"
-        type="number"
-        min={0}
-        max={PAGE_TIME_LIMIT}
-        step={0.05}
-        value={clip.offset}
-        disabled={locked}
-        onChange={(value) =>
-          onPatch({ offset: clamp(roundTime(finite(Number(value)), 0.001), 0, PAGE_TIME_LIMIT) })
-        }
-      />
-      <Field
-        label="音量 0—1"
-        type="number"
-        min={0}
-        max={1}
-        step={0.05}
-        value={clip.volume}
-        onChange={(value) => onPatch({ volume: clamp(finite(Number(value), 0.8), 0, 1) })}
-      />
-      <label className="checkbox">
-        <input
-          type="checkbox"
-          checked={clip.loop}
-          onChange={(event) => onPatch({ loop: event.target.checked })}
-        />
-        逐片循环
-      </label>
-      <div className="row">
-        <button type="button" disabled={!onPlay} onClick={() => onPlay?.(clip.assetId)}>
-          试听
-        </button>
-        <button type="button" disabled={!onStop} onClick={onStop}>
-          停止
-        </button>
-      </div>
-      <button type="button" className="danger full" disabled={locked} onClick={onRemove}>
-        移除片段
-      </button>
-      {locked && <p className="help">所在音频轨已锁定，先解锁才能移动、裁剪或删除片段。</p>}
-    </div>
-  );
-}
-
-function TrackLock({ locked }: { locked: boolean }) {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.4"
-      strokeLinecap="round"
-      aria-hidden="true"
-    >
-      <rect x="3.5" y="7" width="9" height="7" rx="1.5" />
-      <path d={locked ? 'M5 7V5a3 3 0 0 1 6 0v2' : 'M5 7V5a3 3 0 0 1 5.8-1'} />
-    </svg>
-  );
-}
-
-type MenuAction = { label: string; disabled?: boolean; run: () => void };
-type TimelineMenu = { doc: Document; x: number; y: number; actions: MenuAction[] };
-
-function VerticalRange({
-  label,
-  testId,
-  rows,
-  rowHeight,
-  scroll,
-  onScroll,
-  onRowHeight,
-}: {
-  label: string;
-  testId: string;
-  rows: number;
-  rowHeight: number;
-  scroll: number;
-  onScroll: (value: number) => void;
-  onRowHeight: (value: number) => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [height, setHeight] = useState(120);
-  useEffect(() => {
-    const element = ref.current;
-    if (!element) return;
-    const observer = new ResizeObserver(([entry]) =>
-      setHeight(Math.max(20, entry.contentRect.height)),
-    );
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-  const total = Math.max(1, rows * rowHeight);
-  const maxScroll = Math.max(0, total - height);
-  const thumbHeight = clamp((height * height) / Math.max(total, height), 16, height);
-  const thumbTop = maxScroll > 0 ? (scroll / maxScroll) * (height - thumbHeight) : 0;
-
-  function begin(event: ReactPointerEvent<HTMLElement>, mode: 'pan' | 'top' | 'bottom') {
-    const inputWindow = event.currentTarget.ownerDocument.defaultView ?? window;
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const startY = event.clientY;
-    const startScroll = scroll;
-    const startRow = rowHeight;
-    const move = (moveEvent: PointerEvent) => {
-      const dy = moveEvent.clientY - startY;
-      if (mode === 'pan') {
-        const delta = height - thumbHeight > 0 ? (dy / (height - thumbHeight)) * maxScroll : 0;
-        onScroll(clamp(startScroll + delta, 0, maxScroll));
-      } else {
-        onRowHeight(clamp(startRow + (mode === 'top' ? dy : -dy) * 0.35, 24, 84));
-      }
-    };
-    const end = () => {
-      inputWindow.removeEventListener('pointermove', move);
-      inputWindow.removeEventListener('pointerup', end);
-      inputWindow.removeEventListener('pointercancel', end);
-    };
-    inputWindow.addEventListener('pointermove', move);
-    inputWindow.addEventListener('pointerup', end);
-    inputWindow.addEventListener('pointercancel', end);
-  }
-
-  return (
-    <div
-      ref={ref}
-      className="timeline-vrange"
-      data-testid={testId}
-      role="scrollbar"
-      aria-label={label}
-      aria-orientation="vertical"
-      aria-valuemin={0}
-      aria-valuemax={Math.round(maxScroll)}
-      aria-valuenow={Math.round(scroll)}
-      tabIndex={0}
-      onKeyDown={(event) => {
-        if (event.key === '+' || event.key === '=' || event.key === '-') {
-          event.preventDefault();
-          onRowHeight(clamp(rowHeight + (event.key === '-' ? -4 : 4), 24, 84));
-          return;
-        }
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          event.preventDefault();
-          const step = event.shiftKey ? rowHeight : 24;
-          onScroll(clamp(scroll + (event.key === 'ArrowDown' ? step : -step), 0, maxScroll));
-        }
-      }}
-    >
-      <div
-        className="timeline-vthumb"
-        style={{ top: thumbTop, height: thumbHeight }}
-        onPointerDown={(event) => begin(event, 'pan')}
-      >
-        <span
-          className="timeline-vhandle top"
-          role="button"
-          aria-label={label + ' 上端'}
-          tabIndex={-1}
-          onPointerDown={(event) => begin(event, 'top')}
-        />
-        <span
-          className="timeline-vhandle bottom"
-          role="button"
-          aria-label={label + ' 下端'}
-          tabIndex={-1}
-          onPointerDown={(event) => begin(event, 'bottom')}
-        />
-      </div>
-    </div>
-  );
-}
+import { playTimelineSound } from './timeline-sound';
+import { TimelineWaveform } from './TimelineWaveform';
+import { uniformShift } from './timeline-move';
+import { assetURL } from './api';
+import type { LayerPatch } from './TimelineInspectorControls';
+import {
+  audioTrackLabel,
+  buildTimelineTicks,
+  clamp,
+  DIVIDER_HEIGHT,
+  formatSeconds,
+  formatTimecode,
+  keyframeMarks,
+  parseTimecode,
+  RANGE_BAR_HEIGHT,
+  roundTime,
+  RULER_HEIGHT,
+  timelineExtent,
+  trackLabel,
+} from './timeline-scale';
+import {
+  computeClipGesturePreview,
+  isPlaybackSpace,
+  isTyping,
+  type Draft,
+  type Gesture,
+  type GestureMode,
+  type TimelineSelection,
+  type TrackFamily,
+} from './timeline-gestures';
+import {
+  FloatingNotice,
+  TimelineDialogs,
+  TimelineRuler,
+  TimelineTrackHeads,
+  VerticalRange,
+  type MenuAction,
+  type NoticePoint,
+  type TimelineMenu,
+  type TimelineMessage,
+} from './TimelineParts';
 
 export type PageTimelineProps = {
   project: Project;
@@ -1155,9 +95,6 @@ export function PageTimeline({
   onSelectTrack,
   onSelectLayer,
   onCommand,
-  missing,
-  onPlay,
-  onStop,
 }: PageTimelineProps) {
   const duration = useMemo(() => timelineExtent(project, page), [project.assets, page]);
   const audioAssets = useMemo(
@@ -1285,24 +222,7 @@ export function PageTimeline({
 
   const span = Math.max(0.2, view.end - view.start);
   const cssPx = width / span;
-  const tickStep = chooseTickStep(cssPx);
-  const ticks: number[] = [];
-  for (
-    let index = Math.ceil(view.start / tickStep);
-    index * tickStep <= view.end + 1e-9;
-    index += 1
-  )
-    ticks.push(index * tickStep);
-  const minorStep = tickStep / 5;
-  const minorTicks: number[] = [];
-  if (minorStep * cssPx >= 7) {
-    for (
-      let index = Math.ceil(view.start / minorStep);
-      index * minorStep <= view.end + 1e-9;
-      index += 1
-    )
-      if (index % 5 !== 0) minorTicks.push(index * minorStep);
-  }
+  const { tickStep, ticks, minorTicks } = buildTimelineTicks(view.start, view.end, cssPx);
   const currentX = (time - view.start) * cssPx;
   const withinView = currentX >= -1 && currentX <= width + 1;
 
@@ -1345,8 +265,8 @@ export function PageTimeline({
   const previousDuration = useRef(duration);
   useEffect(() => {
     if (duration < previousDuration.current && view.end === previousDuration.current) {
-      const span = Math.min(view.end - view.start, duration);
-      setView({ start: duration - span, end: duration });
+      const nextSpan = Math.min(view.end - view.start, duration);
+      setView({ start: duration - nextSpan, end: duration });
     } else if (Math.abs(view.end - previousDuration.current) < 0.01 && duration > view.end)
       setView((current) => ({ ...current, end: duration }));
     previousDuration.current = duration;
@@ -1418,7 +338,7 @@ export function PageTimeline({
     return () => window.removeEventListener('keydown', onEscape);
   }, [playing]);
 
-  function clampScroll(kind: 'object' | 'audio', value: number) {
+  function clampScroll(kind: TrackFamily, value: number) {
     const rows = kind === 'object' ? page.objectTracks.length : page.audioTracks.length;
     const rowHeight = kind === 'object' ? objectRowHeight : audioRowHeight;
     const element = kind === 'object' ? objectGroupRef.current : audioGroupRef.current;
@@ -1571,14 +491,14 @@ export function PageTimeline({
   }
 
   function patchTrack(
-    group: 'object' | 'audio',
+    group: TrackFamily,
     trackId: string,
     patch: { locked?: boolean; visible?: boolean; muted?: boolean; name?: string },
   ) {
     onCommand({ type: 'track.patch', pageId: page.id, group, trackId, patch });
   }
 
-  function addTrack(group: 'object' | 'audio') {
+  function addTrack(group: TrackFamily) {
     onCommand({ type: 'track.add', pageId: page.id, group });
     setNotice(group === 'object' ? '已在最上方新增对象轨' : '已在最下方新增音频轨');
   }
@@ -1595,85 +515,6 @@ export function PageTimeline({
     )
       return;
     onCommand({ type: 'track.reorder', pageId: page.id, group, trackId, toIndex });
-  }
-
-  function renameField(group: TrackFamily, track: { id: string; name: string }) {
-    return (
-      <input
-        autoFocus
-        aria-label="轨道名称"
-        style={{ flex: 1, minWidth: 0, width: 0 }}
-        defaultValue={track.name}
-        maxLength={300}
-        onFocus={(e) => e.currentTarget.select()}
-        onKeyDown={(e) => {
-          e.stopPropagation();
-          if (e.nativeEvent.isComposing) return;
-          if (e.key === 'Enter') e.currentTarget.blur();
-          if (e.key === 'Escape') {
-            e.currentTarget.value = track.name;
-            e.currentTarget.blur();
-          }
-        }}
-        onBlur={(e) => {
-          const name = e.currentTarget.value.trim();
-          setRenaming(null);
-          if (name && name !== track.name) patchTrack(group, track.id, { name });
-        }}
-      />
-    );
-  }
-
-  function dragHead(group: TrackFamily, id: string, locked: boolean) {
-    return {
-      draggable: false,
-      onClick() {
-        if (!skipHeadClick.current) selectTrack(id);
-      },
-      onPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
-        if (event.button !== 0) return;
-        skipHeadClick.current = false;
-        if (locked) return;
-        const button = event.currentTarget;
-        const doc = button.ownerDocument;
-        const pointer = event.pointerId;
-        const start = event.clientY;
-        const tracks = group === 'object' ? page.objectTracks : page.audioTracks;
-        const from = tracks.findIndex((t) => t.id === id);
-        const groupHeads = button.closest('.timeline-heads');
-        function targetAt(e: PointerEvent) {
-          const row = doc
-            .elementFromPoint(e.clientX, e.clientY)
-            ?.closest<HTMLElement>('.timeline-head-row');
-          if (!row || !groupHeads?.contains(row)) return null;
-          const index = tracks.findIndex((t) => t.id === row.dataset.trackId);
-          if (index < 0 || index === from) return null;
-          const rect = row.getBoundingClientRect();
-          const offset = e.clientY - rect.top - rect.height / 2;
-          const after = Math.abs(offset) <= 3 ? index > from : offset > 0;
-          return { id: tracks[index].id, after, to: index + Number(after) - Number(index > from) };
-        }
-        function move(e: PointerEvent) {
-          if (e.pointerId !== pointer) return;
-          if (!skipHeadClick.current && Math.abs(e.clientY - start) < 4) return;
-          skipHeadClick.current = true;
-          setInsertLine(targetAt(e));
-        }
-        function finish(e: PointerEvent) {
-          if (e.pointerId !== pointer) return;
-          const target = e.type === 'pointerup' && skipHeadClick.current ? targetAt(e) : null;
-          button.removeEventListener('pointermove', move);
-          button.removeEventListener('pointerup', finish);
-          button.removeEventListener('lostpointercapture', finish);
-          setInsertLine(null);
-          if (target) reorderTrack(group, id, target.to);
-        }
-        button.setPointerCapture(pointer);
-        button.addEventListener('pointermove', move);
-        button.addEventListener('pointerup', finish);
-        button.addEventListener('lostpointercapture', finish);
-      },
-    };
   }
 
   function deleteSelection(refs = expandGroups(selectedRefs), cut = false) {
@@ -1858,42 +699,6 @@ export function PageTimeline({
     }
   }
 
-  function beginRangeDrag(event: ReactPointerEvent<HTMLElement>, mode: 'pan' | 'left' | 'right') {
-    const inputWindow = event.currentTarget.ownerDocument.defaultView ?? window;
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const rect = rangeRef.current?.querySelector('.timeline-range-track')?.getBoundingClientRect();
-    if (!rect) return;
-    const startX = event.clientX;
-    const original = { ...view };
-    setRangeExtent(editingEnd);
-    const minimum = Math.min(editingEnd, 0.5);
-    const move = (moveEvent: PointerEvent) => {
-      const delta = ((moveEvent.clientX - startX) / rect.width) * editingEnd;
-      if (mode === 'pan') {
-        const shift = clamp(delta, -original.start, editingEnd - original.end);
-        setView({ start: original.start + shift, end: original.end + shift });
-      } else if (mode === 'left') {
-        setView({
-          start: clamp(original.start + delta, 0, original.end - minimum),
-          end: original.end,
-        });
-      } else {
-        const nextEnd = clamp(original.end + delta, original.start + minimum, editingEnd);
-        setView({ start: original.start, end: nextEnd });
-      }
-    };
-    const end = () => {
-      inputWindow.removeEventListener('pointermove', move);
-      inputWindow.removeEventListener('pointerup', end);
-      inputWindow.removeEventListener('pointercancel', end);
-    };
-    inputWindow.addEventListener('pointermove', move);
-    inputWindow.addEventListener('pointerup', end);
-    inputWindow.addEventListener('pointercancel', end);
-  }
-
   function beginDivider(event: ReactPointerEvent<HTMLDivElement>) {
     const inputWindow = event.currentTarget.ownerDocument.defaultView ?? window;
     if (event.button !== 0) return;
@@ -1917,7 +722,7 @@ export function PageTimeline({
     inputWindow.addEventListener('pointercancel', end);
   }
 
-  function trackAtPointer(kind: 'object' | 'audio', clientY: number): string | null {
+  function trackAtPointer(kind: TrackFamily, clientY: number): string | null {
     const group = kind === 'object' ? objectGroupRef.current : audioGroupRef.current;
     if (!group) return null;
     const rect = group.querySelector('.timeline-rows')?.getBoundingClientRect();
@@ -1932,266 +737,28 @@ export function PageTimeline({
     return tracks[index]?.id ?? null;
   }
 
-  function snapClipEdges(
-    start: number,
-    end: number,
-    excludeId: string,
-    minimum: number,
-    maximum: number,
-    mode: GestureMode,
-  ) {
-    if (!snapEnabled) {
-      setSnapGuide(null);
-      return { start, end };
-    }
-    // Edges snap to clip borders, the playhead and page markers alike.
-    const candidates = [time, ...page.markers.map((marker) => marker.at)];
-    for (const layer of page.layers) {
-      if (layer.id === excludeId) continue;
-      candidates.push(layer.appearAt, layerClipEnd(page, layer, duration));
-    }
-    for (const clip of page.audioClips) {
-      if (clip.id === excludeId) continue;
-      candidates.push(clip.startAt, clip.startAt + clip.duration);
-    }
-    const snapped = snapEdges({
-      start,
-      end,
-      minimum,
-      maximum,
-      mode,
-      candidates,
-      threshold: 8 / cssPx,
-    });
-    setSnapGuide(snapped.guide);
-    return { start: snapped.start, end: snapped.end };
-  }
-
   function updateGesture(event: PointerEvent, gesture: Gesture) {
     const dx = event.clientX - gesture.startX;
     const dy = event.clientY - gesture.startY;
     if (!gesture.moved && Math.hypot(dx, dy) > 3) gesture.moved = true;
-    const delta = dx / gesture.pps;
-    if (gesture.kind === 'layer') {
-      const layer = page.layers.find((item) => item.id === gesture.id);
-      if (!layer) return;
-      if (gesture.mode === 'move') {
-        let trackId = gesture.originalTrackId;
-        const hovered = trackAtPointer('object', event.clientY);
-        if (hovered && !page.objectTracks.find((track) => track.id === hovered)?.locked)
-          trackId = hovered;
-        let gap = trackGap(
-          page,
-          trackId,
-          gesture.id,
-          gesture.originalStart,
-          gesture.originalEnd,
-          duration,
-        );
-        if (!gap) {
-          trackId = gesture.originalTrackId;
-          gap = trackGap(
-            page,
-            trackId,
-            gesture.id,
-            gesture.originalStart,
-            gesture.originalEnd,
-            duration,
-          );
-        }
-        if (!gap) gap = { start: 0, end: Number.POSITIVE_INFINITY };
-        const length = gesture.originalEnd - gesture.originalStart;
-        const maxStart = gesture.openEnded
-          ? Math.min(gap.end, duration) - MIN_CLIP_SECONDS
-          : Math.min(gap.end, PAGE_TIME_LIMIT) - length;
-        let start = clamp(gesture.originalStart + delta, gap.start, Math.max(gap.start, maxStart));
-        let end = gesture.openEnded ? duration : start + length;
-        const snapped = snapClipEdges(start, end, gesture.id, gap.start, maxStart, 'move');
-        const snappedStart = clamp(snapped.start, gap.start, Math.max(gap.start, maxStart));
-        start = snappedStart;
-        end = gesture.openEnded ? duration : start + length;
-        gesture.preview = { kind: 'layer', id: gesture.id, trackId, start, end };
-        setDraft(gesture.preview);
-      } else if (gesture.mode === 'trim-start') {
-        const gap = trackGap(
-          page,
-          gesture.originalTrackId,
-          gesture.id,
-          gesture.originalStart,
-          gesture.originalEnd,
-          duration,
-        ) ?? { start: 0, end: Number.POSITIVE_INFINITY };
-        let start = clamp(
-          gesture.originalStart + delta,
-          gap.start,
-          gesture.originalEnd - MIN_CLIP_SECONDS,
-        );
-        const snapped = snapClipEdges(
-          start,
-          gesture.originalEnd,
-          gesture.id,
-          gap.start,
-          gesture.originalEnd - MIN_CLIP_SECONDS,
-          'trim-start',
-        );
-        start = snapped.start;
-        gesture.preview = {
-          kind: 'layer',
-          id: gesture.id,
-          trackId: gesture.originalTrackId,
-          start,
-          end: gesture.originalEnd,
-        };
-        setDraft(gesture.preview);
-      } else {
-        const gap = trackGap(
-          page,
-          gesture.originalTrackId,
-          gesture.id,
-          gesture.originalStart,
-          gesture.originalEnd,
-          duration,
-        ) ?? { start: 0, end: Number.POSITIVE_INFINITY };
-        let end = clamp(
-          gesture.originalEnd + delta,
-          gesture.originalStart + MIN_CLIP_SECONDS,
-          Math.min(gap.end, PAGE_TIME_LIMIT),
-        );
-        const snapped = snapClipEdges(
-          gesture.originalStart,
-          end,
-          gesture.id,
-          gesture.originalStart + MIN_CLIP_SECONDS,
-          Math.min(gap.end, PAGE_TIME_LIMIT),
-          'trim-end',
-        );
-        end = snapped.end;
-        gesture.preview = {
-          kind: 'layer',
-          id: gesture.id,
-          trackId: gesture.originalTrackId,
-          start: gesture.originalStart,
-          end,
-        };
-        setDraft(gesture.preview);
-      }
-      return;
-    }
-    const clip = page.audioClips.find((item) => item.id === gesture.id);
-    if (!clip) return;
-    if (gesture.mode === 'move') {
-      let trackId = gesture.originalTrackId;
-      const hovered = trackAtPointer('audio', event.clientY);
-      if (hovered) trackId = hovered;
-      let gap = audioTrackGap(
-        page,
-        trackId,
-        gesture.id,
-        gesture.originalStart,
-        gesture.originalEnd,
-      );
-      if (!gap) {
-        trackId = gesture.originalTrackId;
-        gap = audioTrackGap(page, trackId, gesture.id, gesture.originalStart, gesture.originalEnd);
-      }
-      if (!gap) gap = { start: 0, end: Number.POSITIVE_INFINITY };
-      const length = gesture.originalEnd - gesture.originalStart;
-      let start = clamp(
-        gesture.originalStart + delta,
-        gap.start,
-        Math.max(gap.start, Math.min(gap.end, PAGE_TIME_LIMIT) - length),
-      );
-      const snapped = snapClipEdges(
-        start,
-        start + length,
-        gesture.id,
-        gap.start,
-        Math.min(gap.end, PAGE_TIME_LIMIT) - length,
-        'move',
-      );
-      start = clamp(
-        snapped.start,
-        gap.start,
-        Math.max(gap.start, Math.min(gap.end, PAGE_TIME_LIMIT) - length),
-      );
-      gesture.preview = {
-        kind: 'audio',
-        id: gesture.id,
-        trackId,
-        start,
-        end: start + length,
-        offset: gesture.offset,
-      };
-      setDraft(gesture.preview);
-    } else if (gesture.mode === 'trim-start') {
-      const gap = audioTrackGap(
-        page,
-        gesture.originalTrackId,
-        gesture.id,
-        gesture.originalStart,
-        gesture.originalEnd,
-      ) ?? { start: 0, end: Number.POSITIVE_INFINITY };
-      const sourceFloor = gesture.loop
-        ? gap.start
-        : Math.max(gap.start, gesture.originalStart - gesture.offset);
-      let start = clamp(
-        gesture.originalStart + delta,
-        sourceFloor,
-        gesture.originalEnd - MIN_CLIP_SECONDS,
-      );
-      const snapped = snapClipEdges(
-        start,
-        gesture.originalEnd,
-        gesture.id,
-        sourceFloor,
-        gesture.originalEnd - MIN_CLIP_SECONDS,
-        'trim-start',
-      );
-      const snappedStart = snapped.start;
-      const offset = Math.max(0, gesture.offset + (snappedStart - gesture.originalStart));
-      gesture.preview = {
-        kind: 'audio',
-        id: gesture.id,
-        trackId: gesture.originalTrackId,
-        start: snappedStart,
-        end: gesture.originalEnd,
-        offset,
-      };
-      setDraft(gesture.preview);
-    } else {
-      const gap = audioTrackGap(
-        page,
-        gesture.originalTrackId,
-        gesture.id,
-        gesture.originalStart,
-        gesture.originalEnd,
-      ) ?? { start: 0, end: Number.POSITIVE_INFINITY };
-      let maxEnd = Math.min(gap.end, PAGE_TIME_LIMIT);
-      if (!gesture.loop && gesture.assetDuration > 0)
-        maxEnd = Math.min(maxEnd, gesture.originalStart + gesture.assetDuration - gesture.offset);
-      let end = clamp(
-        gesture.originalEnd + delta,
-        gesture.originalStart + MIN_CLIP_SECONDS,
-        Math.max(gesture.originalStart + MIN_CLIP_SECONDS, maxEnd),
-      );
-      end = snapClipEdges(
-        gesture.originalStart,
-        end,
-        gesture.id,
-        gesture.originalStart + MIN_CLIP_SECONDS,
-        Math.max(gesture.originalStart + MIN_CLIP_SECONDS, maxEnd),
-        'trim-end',
-      ).end;
-      gesture.preview = {
-        kind: 'audio',
-        id: gesture.id,
-        trackId: gesture.originalTrackId,
-        start: gesture.originalStart,
-        end,
-        offset: gesture.offset,
-      };
-      setDraft(gesture.preview);
-    }
+    const hoveredTrackId =
+      gesture.mode === 'move'
+        ? trackAtPointer(gesture.kind === 'layer' ? 'object' : 'audio', event.clientY)
+        : null;
+    const computed = computeClipGesturePreview({
+      page,
+      duration,
+      time,
+      snapEnabled,
+      cssPx,
+      gesture,
+      clientX: event.clientX,
+      hoveredTrackId,
+    });
+    if (!computed) return;
+    setSnapGuide(computed.guide);
+    gesture.preview = computed.preview;
+    setDraft(computed.preview);
   }
 
   function commitGesture(gesture: Gesture) {
@@ -2389,15 +956,15 @@ export function PageTimeline({
     };
     followClip(gesture);
 
-    function followClip(gesture: Gesture) {
-      gestureRef.current = gesture;
-      setDraft(gesture.preview);
+    function followClip(activeGesture: Gesture) {
+      gestureRef.current = activeGesture;
+      setDraft(activeGesture.preview);
       let last: PointerEvent | null = null;
       let frame = 0;
       let previous = 0;
       let start = view.start;
       const rect = rightRef.current!.getBoundingClientRect();
-      const originalX = gesture.startX;
+      const originalX = activeGesture.startX;
       function tick(now: number) {
         if (!last) return;
         const direction =
@@ -2409,17 +976,17 @@ export function PageTimeline({
         );
         previous = now;
         setView({ start, end: start + span });
-        gesture.startX = originalX - (start - view.start) * gesture.pps;
-        updateGesture(last, gesture);
+        activeGesture.startX = originalX - (start - view.start) * activeGesture.pps;
+        updateGesture(last, activeGesture);
         frame = direction ? inputWindow.requestAnimationFrame(tick) : 0;
       }
       function move(e: PointerEvent) {
         if (e.pointerId !== event.pointerId) return;
         last = e;
-        updateGesture(e, gesture);
+        updateGesture(e, activeGesture);
         if (
           !frame &&
-          gesture.moved &&
+          activeGesture.moved &&
           (e.clientX >= rect.right - 16 || e.clientX <= rect.left + 12)
         ) {
           previous = inputWindow.performance.now();
@@ -2436,7 +1003,7 @@ export function PageTimeline({
         gestureRef.current = null;
         setDraft(null);
         setSnapGuide(null);
-        if (gesture.moved && e.type === 'pointerup') commitGesture(gesture);
+        if (activeGesture.moved && e.type === 'pointerup') commitGesture(activeGesture);
       }
       inputWindow.addEventListener('pointermove', move);
       inputWindow.addEventListener('pointerup', end);
@@ -2483,39 +1050,7 @@ export function PageTimeline({
     setNotice('已放入「' + asset.name + '」');
   }
 
-  function keyframeMarks(layer: Layer) {
-    if (!layer.motion) return [];
-    const marks: Array<{
-      kind: 'rotation' | 'translate' | 'scale';
-      at: number;
-      label: string;
-      title: string;
-    }> = [];
-    for (const key of layer.motion.rotation)
-      marks.push({
-        kind: 'rotation',
-        at: layer.appearAt + layer.motion.delay + key.at,
-        label: '旋转关键帧 ' + formatSeconds(layer.appearAt + layer.motion.delay + key.at),
-        title: '旋转 ' + key.angle + '° @ ' + formatSeconds(key.at),
-      });
-    for (const key of layer.motion.translate)
-      marks.push({
-        kind: 'translate',
-        at: layer.appearAt + layer.motion.delay + key.at,
-        label: '位置关键帧 ' + formatSeconds(layer.appearAt + layer.motion.delay + key.at),
-        title: '位置 ' + key.x + ', ' + key.y + ' @ ' + formatSeconds(key.at),
-      });
-    for (const key of layer.motion.scale)
-      marks.push({
-        kind: 'scale',
-        at: layer.appearAt + layer.motion.delay + key.at,
-        label: '缩放关键帧 ' + formatSeconds(layer.appearAt + layer.motion.delay + key.at),
-        title: '缩放 ' + Math.round(key.value * 100) + '% @ ' + formatSeconds(key.at),
-      });
-    return marks;
-  }
-
-  function openMenu(event: React.MouseEvent<HTMLElement>) {
+  function openMenu(event: ReactMouseEvent<HTMLElement>) {
     const target = event.target as HTMLElement;
     const markerId = target.closest<HTMLElement>('[data-marker-id]')?.dataset.markerId;
     if (markerId) {
@@ -2537,7 +1072,7 @@ export function PageTimeline({
     const region = target.closest('.timeline-group, .timeline-heads');
     if (!region) return;
     event.preventDefault();
-    const group = region.classList.contains('object') ? 'object' : 'audio';
+    const group: TrackFamily = region.classList.contains('object') ? 'object' : 'audio';
     const tracks = group === 'object' ? page.objectTracks : page.audioTracks;
     const trackId = target.closest<HTMLElement>('[data-track-id]')?.dataset.trackId;
     const track = tracks.find((item) => item.id === trackId);
@@ -2673,12 +1208,6 @@ export function PageTimeline({
     });
   }
 
-  const objectRange = (layer: Layer) => {
-    const start = layer.appearAt;
-    const end = layerClipEnd(page, layer, duration);
-    return { start, end };
-  };
-
   return (
     <section
       ref={rootRef}
@@ -2698,38 +1227,6 @@ export function PageTimeline({
       onContextMenu={openMenu}
     >
       {notice && <FloatingNotice message={notice} />}
-      {pendingDelete && pendingDelete.pageId === page.id && (
-        <dialog
-          className="timeline-delete-dialog"
-          ref={deleteDialog}
-          aria-label="删除轨道"
-          onCancel={() => setPendingDelete(null)}
-          onKeyDown={(event) => event.stopPropagation()}
-        >
-          <p>
-            删除{pendingDelete.label}及其中的 {pendingDelete.count} 个片段？
-          </p>
-          <div>
-            <button type="button" autoFocus onClick={() => setPendingDelete(null)}>
-              取消
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onCommand({
-                  type: 'track.delete',
-                  pageId: page.id,
-                  group: pendingDelete.group,
-                  trackId: pendingDelete.trackId,
-                });
-                setPendingDelete(null);
-              }}
-            >
-              删除
-            </button>
-          </div>
-        </dialog>
-      )}
 
       <div className="timeline-workarea">
         <div className="timeline-main" ref={mainRef}>
@@ -2827,273 +1324,45 @@ export function PageTimeline({
                 />
               </div>
             </div>
-            <div className="timeline-heads object" style={{ flexGrow: split, flexBasis: 0 }}>
-              <div
-                className="timeline-heads-inner"
-                style={{
-                  top: 'auto',
-                  bottom: -objectBottomOffset,
-                }}
-              >
-                {page.objectTracks.map((track, index) => {
-                  const number = page.objectTracks.length - index;
-                  return (
-                    <div
-                      className={
-                        'timeline-head-row' +
-                        (activeTrackId === track.id ? ' active' : '') +
-                        (track.visible ? '' : ' muted') +
-                        (track.locked ? ' locked' : '')
-                      }
-                      style={{ height: objectRowHeight }}
-                      key={track.id}
-                      data-testid="timeline-object-track-head"
-                      data-track-id={track.id}
-                      data-insert={
-                        insertLine?.id === track.id
-                          ? insertLine.after
-                            ? 'after'
-                            : 'before'
-                          : undefined
-                      }
-                    >
-                      {renaming === track.id ? (
-                        renameField('object', track)
-                      ) : (
-                        <button
-                          type="button"
-                          className="timeline-track-select"
-                          onDoubleClick={() => setRenaming(track.id)}
-                          title={track.name + ' · 对象 ' + number}
-                          {...dragHead('object', track.id, track.locked)}
-                        >
-                          <span className="timeline-track-index">对象 {number}</span>
-                          <strong>{track.name}</strong>
-                        </button>
-                      )}
-                      <TrackArrows
-                        label={trackLabel(page.objectTracks.length, index)}
-                        index={index}
-                        count={page.objectTracks.length}
-                        locked={track.locked}
-                        move={(to) => reorderTrack('object', track.id, to)}
-                      />
-                      <button
-                        type="button"
-                        className="timeline-track-toggle"
-                        aria-label={(track.visible ? '隐藏' : '显示') + '对象轨 ' + number}
-                        title={track.visible ? '隐藏整轨对象' : '显示整轨对象'}
-                        onClick={() => patchTrack('object', track.id, { visible: !track.visible })}
-                      >
-                        {track.visible ? '◉' : '○'}
-                      </button>
-                      <button
-                        type="button"
-                        className="timeline-track-toggle"
-                        aria-label={(track.locked ? '解锁' : '锁定') + '对象轨 ' + number}
-                        title={track.locked ? '解锁轨道' : '锁定轨道'}
-                        onClick={() => patchTrack('object', track.id, { locked: !track.locked })}
-                      >
-                        <TrackLock locked={track.locked} />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-            <div className="timeline-divider-spacer" style={{ height: DIVIDER_HEIGHT }} />
-            <div className="timeline-heads audio" style={{ flexGrow: 1 - split, flexBasis: 0 }}>
-              <div className="timeline-heads-inner" style={{ top: -audioScroll }}>
-                {page.audioTracks.map((track, index) => (
-                  <div
-                    className={
-                      'timeline-head-row audio' +
-                      (activeTrackId === track.id ? ' active' : '') +
-                      (track.muted ? ' muted' : '') +
-                      (track.locked ? ' locked' : '')
-                    }
-                    style={{ height: audioRowHeight }}
-                    key={track.id}
-                    data-testid="timeline-audio-track-head"
-                    data-track-id={track.id}
-                    data-insert={
-                      insertLine?.id === track.id
-                        ? insertLine.after
-                          ? 'after'
-                          : 'before'
-                        : undefined
-                    }
-                  >
-                    {renaming === track.id ? (
-                      renameField('audio', track)
-                    ) : (
-                      <button
-                        type="button"
-                        className="timeline-track-select"
-                        onDoubleClick={() => setRenaming(track.id)}
-                        title={audioTrackLabel(index)}
-                        {...dragHead('audio', track.id, track.locked)}
-                      >
-                        <span className="timeline-track-index">{audioTrackLabel(index)}</span>
-                        <strong>{track.name}</strong>
-                      </button>
-                    )}
-                    <TrackArrows
-                      label={audioTrackLabel(index)}
-                      index={index}
-                      count={page.audioTracks.length}
-                      locked={track.locked}
-                      move={(to) => reorderTrack('audio', track.id, to)}
-                    />
-                    <button
-                      type="button"
-                      className="timeline-track-toggle"
-                      aria-label={(track.muted ? '取消静音' : '静音') + '音频轨 ' + (index + 1)}
-                      title={track.muted ? '取消静音' : '静音整轨'}
-                      onClick={() => patchTrack('audio', track.id, { muted: !track.muted })}
-                    >
-                      {track.muted ? '×' : '♫'}
-                    </button>
-                    <button
-                      type="button"
-                      className="timeline-track-toggle"
-                      aria-label={(track.locked ? '解锁' : '锁定') + '音频轨 ' + (index + 1)}
-                      title={track.locked ? '解锁音频轨' : '锁定音频轨'}
-                      onClick={() => patchTrack('audio', track.id, { locked: !track.locked })}
-                    >
-                      <TrackLock locked={track.locked} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <TimelineTrackHeads
+              page={page}
+              split={split}
+              objectRowHeight={objectRowHeight}
+              audioRowHeight={audioRowHeight}
+              objectBottomOffset={objectBottomOffset}
+              audioScroll={audioScroll}
+              activeTrackId={activeTrackId}
+              renaming={renaming}
+              insertLine={insertLine}
+              skipHeadClick={skipHeadClick}
+              setRenaming={setRenaming}
+              setInsertLine={setInsertLine}
+              selectTrack={selectTrack}
+              patchTrack={patchTrack}
+              reorderTrack={reorderTrack}
+            />
           </div>
 
           <div className="timeline-right" ref={rightRef}>
-            <div className="timeline-range-row">
-              <div
-                className="timeline-range"
-                ref={rangeRef}
-                data-testid="timeline-range-horizontal"
-                role="slider"
-                tabIndex={0}
-                aria-label="时间范围"
-                aria-valuemin={0}
-                aria-valuemax={editingEnd}
-                aria-valuenow={Number(view.start.toFixed(2))}
-                aria-valuetext={formatSeconds(view.start) + ' 至 ' + formatSeconds(view.end)}
-                onWheel={(event) => {
-                  if (!event.deltaY) return;
-                  event.stopPropagation();
-                  setRangeExtent(editingEnd);
-                  setView((current) => {
-                    const width = current.end - current.start;
-                    const next = clamp(width * (event.deltaY > 0 ? 1.25 : 0.8), 0.5, editingEnd);
-                    const anchor = clamp(time, current.start, current.end);
-                    const start = clamp(
-                      anchor - ((anchor - current.start) * next) / width,
-                      0,
-                      editingEnd - next,
-                    );
-                    return { start, end: start + next };
-                  });
-                }}
-                onKeyDown={(event) => {
-                  const step = (view.end - view.start) * (event.shiftKey ? 0.5 : 0.1);
-                  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-                    event.preventDefault();
-                    const direction = event.key === 'ArrowRight' ? 1 : -1;
-                    const start = clamp(view.start + direction * step, 0, editingEnd - span);
-                    setView({ start, end: start + span });
-                  } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-                    event.preventDefault();
-                    const delta = event.key === 'ArrowDown' ? step : -step;
-                    setView({
-                      start: view.start,
-                      end: clamp(view.end + delta, view.start + 0.5, editingEnd),
-                    });
-                  }
-                }}
-              >
-                <div className="timeline-range-track">
-                  <div
-                    className="timeline-range-thumb"
-                    style={{
-                      left: (view.start / editingEnd) * 100 + '%',
-                      width: ((view.end - view.start) / editingEnd) * 100 + '%',
-                    }}
-                    onPointerDown={(event) => beginRangeDrag(event, 'pan')}
-                  >
-                    <span
-                      className="timeline-range-handle start"
-                      role="button"
-                      aria-label="时间范围起点"
-                      onPointerDown={(event) => beginRangeDrag(event, 'left')}
-                    />
-                    <span
-                      className="timeline-range-handle end"
-                      role="button"
-                      aria-label="时间范围终点"
-                      onPointerDown={(event) => beginRangeDrag(event, 'right')}
-                    />
-                  </div>
-                  <span
-                    className="timeline-range-playhead"
-                    style={{ left: (time / editingEnd) * 100 + '%' }}
-                  />
-                </div>
-              </div>
-            </div>
-            <div
-              className="timeline-ruler"
-              data-testid="timeline-ruler"
-              role="slider"
-              tabIndex={0}
-              aria-label="播放头"
-              aria-valuemin={0}
-              aria-valuemax={editingEnd}
-              aria-valuenow={Number(time.toFixed(3))}
-              aria-valuetext={formatTimecode(time)}
-              onPointerDown={(event) =>
-                scrubTimeline(
-                  event,
-                  view,
-                  (value) => {
-                    setPlaying(false);
-                    onTime(roundMilliseconds(value));
-                  },
-                  page.layers.some((layer) => layer.duration === null)
-                    ? duration
-                    : pageExtent({ ...page, minimumDuration: undefined }),
-                  setView,
-                )
-              }
-            >
-              {minorTicks.map((tick) => (
-                <span
-                  key={'minor-' + tick}
-                  className="timeline-subtick"
-                  style={{ left: (tick - view.start) * cssPx }}
-                  aria-hidden="true"
-                />
-              ))}
-              {ticks.map((tick) => (
-                <span
-                  key={tick}
-                  className="timeline-tick"
-                  style={{ left: (tick - view.start) * cssPx }}
-                >
-                  {tickStep < 1 ? formatTimecode(tick) : formatTimecode(tick).slice(0, 8)}
-                </span>
-              ))}
-              {withinView && (
-                <span
-                  className="timeline-playhead-handle"
-                  style={{ left: currentX }}
-                  aria-hidden="true"
-                />
-              )}
-            </div>
+            <TimelineRuler
+              page={page}
+              duration={duration}
+              time={time}
+              view={view}
+              editingEnd={editingEnd}
+              span={span}
+              cssPx={cssPx}
+              tickStep={tickStep}
+              ticks={ticks}
+              minorTicks={minorTicks}
+              withinView={withinView}
+              currentX={currentX}
+              rangeRef={rangeRef}
+              setView={setView}
+              setRangeExtent={setRangeExtent}
+              setPlaying={setPlaying}
+              onTime={onTime}
+            />
 
             <div className="timeline-markers" aria-label="页面标记">
               {showMarkers &&
@@ -3107,7 +1376,7 @@ export function PageTimeline({
                       {
                         left: (marker.at - view.start) * cssPx,
                         '--marker-color': marker.color,
-                      } as React.CSSProperties
+                      } as CSSProperties
                     }
                     aria-label={'页面标记 ' + marker.label + ' ' + formatSeconds(marker.at)}
                     title={marker.label + ' · ' + formatSeconds(marker.at)}
@@ -3148,11 +1417,10 @@ export function PageTimeline({
                     data-track-id={track.id}
                   >
                     {layersOnTrack(page, track.id).map((layer) => {
-                      const range = objectRange(layer);
                       const active =
                         draft?.kind === 'layer' && draft.id === layer.id ? draft : null;
-                      const start = active ? active.start : range.start;
-                      const end = active ? active.end : range.end;
+                      const start = active ? active.start : layer.appearAt;
+                      const end = active ? active.end : layerClipEnd(page, layer, duration);
                       const left = (start - view.start) * cssPx;
                       const clipWidth = Math.max(12, (end - start) * cssPx);
                       const selected = selectedRefs.some(
@@ -3404,155 +1672,29 @@ export function PageTimeline({
           </div>
         </div>
       </div>
-      {editingMarker && (
-        <form
-          className="timeline-marker-editor"
-          role="dialog"
-          aria-modal="true"
-          aria-label="编辑页面标记"
-          onSubmit={(event) => {
-            event.preventDefault();
-            onCommand({
-              type: 'marker.patch',
-              pageId: page.id,
-              markerId: editingMarker.id,
-              patch: {
-                label: editingMarker.label,
-                color: editingMarker.color,
-                note: editingMarker.note,
-              },
-            });
-            setEditingMarker(null);
-          }}
-        >
-          <label>
-            名称
-            <input
-              autoFocus
-              value={editingMarker.label}
-              onChange={(event) =>
-                setEditingMarker({ ...editingMarker, label: event.currentTarget.value })
-              }
-            />
-          </label>
-          <label>
-            颜色
-            <input
-              type="color"
-              value={editingMarker.color}
-              onChange={(event) =>
-                setEditingMarker({ ...editingMarker, color: event.currentTarget.value })
-              }
-            />
-          </label>
-          <label>
-            备注
-            <textarea
-              value={editingMarker.note}
-              onChange={(event) =>
-                setEditingMarker({ ...editingMarker, note: event.currentTarget.value })
-              }
-            />
-          </label>
-          <div>
-            <button type="button" onClick={() => setEditingMarker(null)}>
-              取消
-            </button>
-            <button type="submit">保存标记</button>
-          </div>
-        </form>
-      )}
-      {settingsMenu &&
-        createPortal(
-          <div
-            ref={settingsRef}
-            className="timeline-display-menu"
-            role="group"
-            aria-label="时间线显示设置"
-            style={{ left: settingsMenu.left, top: settingsMenu.top }}
-          >
-            <label>
-              <input
-                type="checkbox"
-                checked={showNames}
-                onChange={(event) => setShowNames(event.target.checked)}
-              />
-              片段名称
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={showThumbnails}
-                onChange={(event) => setShowThumbnails(event.target.checked)}
-              />
-              对象缩略图
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={showWaveforms}
-                onChange={(event) => setShowWaveforms(event.target.checked)}
-              />
-              音频波形
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={showMarkers}
-                onChange={(event) => setShowMarkers(event.target.checked)}
-              />
-              页面标记
-            </label>
-          </div>,
-          settingsMenu.doc.body,
-        )}
-      {menu &&
-        createPortal(
-          <div
-            className="timeline-context-menu"
-            ref={menuRef}
-            tabIndex={-1}
-            role="menu"
-            aria-label="时间线操作"
-            style={{ left: menu.x, top: menu.y }}
-            onBlur={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget)) setMenu(null);
-            }}
-            onKeyDown={(event) => {
-              event.stopPropagation();
-              if (event.key === 'Escape') setMenu(null);
-              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                event.preventDefault();
-                const items = Array.from(
-                  event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'),
-                );
-                if (!items.length) return;
-                items[
-                  (items.indexOf(event.target as HTMLButtonElement) +
-                    (event.key === 'ArrowDown' ? 1 : -1) +
-                    items.length) %
-                    items.length
-                ]?.focus();
-              }
-            }}
-          >
-            {menu.actions.map((action) => (
-              <button
-                type="button"
-                role="menuitem"
-                key={action.label}
-                disabled={action.disabled}
-                onClick={() => {
-                  setMenu(null);
-                  action.run();
-                }}
-              >
-                {action.label}
-              </button>
-            ))}
-          </div>,
-          menu.doc.body,
-        )}
+
+      <TimelineDialogs
+        page={page}
+        pendingDelete={pendingDelete}
+        deleteDialog={deleteDialog}
+        editingMarker={editingMarker}
+        settingsMenu={settingsMenu}
+        settingsRef={settingsRef}
+        showNames={showNames}
+        showThumbnails={showThumbnails}
+        showWaveforms={showWaveforms}
+        showMarkers={showMarkers}
+        menu={menu}
+        menuRef={menuRef}
+        setPendingDelete={setPendingDelete}
+        setEditingMarker={setEditingMarker}
+        setShowNames={setShowNames}
+        setShowThumbnails={setShowThumbnails}
+        setShowWaveforms={setShowWaveforms}
+        setShowMarkers={setShowMarkers}
+        setMenu={setMenu}
+        onCommand={onCommand}
+      />
     </section>
   );
 }

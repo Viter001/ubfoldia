@@ -3,7 +3,7 @@ import { PanelTabs } from './WorkspaceFrame';
 import type { Command, Layer, Page, Project } from '../core/project';
 import { DurationField, TransitionSelect } from './EffectControls';
 import { pageExtent } from '../core/timeline-model';
-import { EffectStack, LayerTimelineControls, AudioClipControls } from './PageTimeline';
+import { EffectStack, LayerTimelineControls, AudioClipControls } from './TimelineInspectorControls';
 import { imageMissing } from './media';
 import { Field } from './RibbonControls';
 
