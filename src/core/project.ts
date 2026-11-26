@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { uid } from './ids';
+import { BoundedReceiptStore } from './receipts';
 import {
   DEFAULT_CLIP_SECONDS,
   MILLISECOND,
@@ -1103,12 +1104,13 @@ export class CommandService {
   }
   private past: Project[] = [];
   private future: Project[] = [];
-  private receipts = new Map<
-    string,
-    { signature: string; result: { id?: string; revision: number } }
-  >();
-  constructor(project: Project) {
+  private receipts: BoundedReceiptStore<{ id?: string; revision: number }>;
+  constructor(project: Project, options?: { maxReceipts?: number }) {
     this.current = freezeVersion(validateProject(project));
+    this.receipts = new BoundedReceiptStore(options?.maxReceipts);
+  }
+  get receiptCount() {
+    return this.receipts.size;
   }
   snapshot() {
     return structuredClone(this.version);
@@ -1654,7 +1656,13 @@ export class CommandService {
     this.future = [];
     this.current = freezeVersion(validated);
     const result = { id: resultId, revision: p.revision };
-    if (envelope) this.receipts.set(envelope.requestId, { signature, result });
+    if (envelope) {
+      this.receipts.set(
+        envelope.requestId,
+        { signature, expectedRevision: envelope.expectedRevision, result },
+        p.revision,
+      );
+    }
     return result;
   }
   undo() {

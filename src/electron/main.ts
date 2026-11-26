@@ -1,4 +1,12 @@
-import { app, BrowserWindow, ipcMain, dialog, protocol, net as electronNet } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  dialog,
+  protocol,
+  net as electronNet,
+  MessageChannelMain,
+} from 'electron';
 import { join, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
@@ -6,7 +14,8 @@ import { mkdirSync } from 'node:fs';
 import type { LeaveResult } from '../shared/leave';
 import { ProjectSession } from './session';
 import { SerialQueue } from './queue';
-import { AssetService, type MediaDecoder } from './assets';
+import { AssetService } from './assets';
+import { BinaryMediaDecoder } from './media-decoder';
 import { FlushCoordinator } from './flush';
 import { LeaveCoordinator, isTrustedSender } from './leave';
 import { RecentProjectsService } from './recent-store';
@@ -57,9 +66,30 @@ else {
       if (migrated.length) console.log('迁移旧用户数据：' + migrated.join('、'));
       decoder = new BrowserWindow({
         show: false,
-        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+        webPreferences: {
+          preload: join(__dirname, 'decoder-preload.cjs'),
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
       });
+      decoder.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      decoder.webContents.on('will-navigate', (event) => event.preventDefault());
       await decoder.loadURL('data:text/html,<title>Media decoder</title>');
+      const decoderChannel = new MessageChannelMain();
+      const mediaDecoder = new BinaryMediaDecoder({
+        send: (request) => decoderChannel.port1.postMessage(request),
+        isAvailable: () =>
+          !!decoder && !decoder.isDestroyed() && !decoder.webContents.isDestroyed(),
+      });
+      decoderChannel.port1.on('message', (event) => mediaDecoder.handleMessage(event.data));
+      decoderChannel.port1.on('close', () => mediaDecoder.failAll('媒体解码通道已关闭'));
+      decoder.webContents.on('render-process-gone', () =>
+        mediaDecoder.failAll('媒体解码进程意外退出'),
+      );
+      decoder.on('closed', () => mediaDecoder.failAll('媒体解码窗口已关闭'));
+      decoderChannel.port1.start();
+      decoder.webContents.postMessage('decoder-port', null, [decoderChannel.port2]);
 
       win = new BrowserWindow({
         width: 1440,
@@ -119,16 +149,6 @@ else {
       const session = new ProjectSession();
       const queue = new SerialQueue();
       const recent = new RecentProjectsService(() => app.getPath('userData'));
-      const mediaDecoder: MediaDecoder = {
-        decodeImage: (bytes, mime) =>
-          decoder.webContents.executeJavaScript(
-            `(async()=>{const image=new Image();image.src="data:${mime};base64,${bytes.toString('base64')}";await image.decode();return {width:image.naturalWidth,height:image.naturalHeight};})()`,
-          ),
-        decodeAudio: (bytes) =>
-          decoder.webContents.executeJavaScript(
-            `(async()=>{const c=new AudioContext();try{const b=Uint8Array.from(atob('${bytes.toString('base64')}'),x=>x.charCodeAt(0));const a=await c.decodeAudioData(b.buffer);return {duration:a.duration};}finally{await c.close();}})()`,
-          ),
-      };
       const assets = new AssetService({ session, decoder: mediaDecoder });
       const flusher = new FlushCoordinator({
         isAvailable: () => !!win && !win.isDestroyed() && !win.webContents.isDestroyed(),
@@ -346,7 +366,11 @@ else {
         );
       });
       server.on('error', (e) => console.error('Agent bridge:', e));
-      app.on('before-quit', () => server.close());
+      app.on('before-quit', () => {
+        server.close();
+        decoderChannel.port1.close();
+        if (decoder && !decoder.isDestroyed()) decoder.destroy();
+      });
     })
     .catch((e) => {
       dialog.showErrorBox('启动失败', String(e));

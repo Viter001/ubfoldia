@@ -1,6 +1,7 @@
 import { isAbsolute, relative } from 'node:path';
 import { realpath } from 'node:fs/promises';
 import type { Command, Envelope } from '../core/project';
+import { BoundedReceiptStore } from '../core/receipts';
 import type { ImportResult, State } from '../shared/studio';
 import type { ProjectSession } from './session';
 
@@ -25,15 +26,22 @@ export type AgentAssets = {
  * cleared whenever the session switches projects.
  */
 export class AgentService {
-  private readonly receipts = new Map<string, { signature: string; result: unknown }>();
+  private readonly receipts: BoundedReceiptStore<unknown>;
 
   constructor(
     private readonly deps: {
       session: ProjectSession;
       assets: AgentAssets;
       publish: () => Promise<State>;
+      maxReceipts?: number;
     },
-  ) {}
+  ) {
+    this.receipts = new BoundedReceiptStore(deps.maxReceipts);
+  }
+
+  get receiptCount() {
+    return this.receipts.size;
+  }
 
   reset() {
     this.receipts.clear();
@@ -60,6 +68,8 @@ export class AgentService {
       envelope.requestId.length > 128
     )
       throw Error('INVALID_REQUEST_ID');
+    if (!Number.isInteger(envelope.expectedRevision) || envelope.expectedRevision < 0)
+      throw Error('INVALID_ENVELOPE');
     const key = service.version.id + ':' + envelope.requestId,
       signature = JSON.stringify({ name, args }),
       receipt = this.receipts.get(key);
@@ -121,9 +131,15 @@ export class AgentService {
           patch: { visible: args.visible },
         };
       else throw Error('UNKNOWN_TOOL');
-      result = service.execute(command, envelope);
+      // AgentService owns the single idempotency cache for MCP tools so
+      // CommandService does not keep a duplicate receipt map for the same call.
+      result = service.execute(command);
     }
-    this.receipts.set(key, { signature, result });
+    this.receipts.set(
+      key,
+      { signature, expectedRevision: envelope.expectedRevision, result },
+      service.version.revision,
+    );
     await this.deps.publish();
     return result;
   }

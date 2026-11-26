@@ -68,9 +68,10 @@ try {
   await cp(join(projectDir, image.path), join(inputDir, 'sample.png'));
   const wav = original.assets.find((a) => a.kind === 'audio');
   await cp(join(projectDir, wav.path), join(inputDir, 'sample.wav'));
+  const ffmpegBin = process.env.STUDIO_FFMPEG || ffmpeg;
   for (const ext of ['mp3', 'm4a']) {
     const r = spawnSync(
-      ffmpeg,
+      ffmpegBin,
       ['-y', '-i', join(inputDir, 'sample.wav'), join(inputDir, 'sample.' + ext)],
       { windowsHide: true, encoding: 'utf8' },
     );

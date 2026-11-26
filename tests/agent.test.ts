@@ -145,3 +145,50 @@ test('unknown agent tools fail without touching the project', async (t) => {
   await assert.rejects(f.agent.call('made_up', envelope(f.session, 'nope')), /UNKNOWN_TOOL/);
   assert.equal(f.session.active().project.revision, 0);
 });
+
+test('agent commands keep one bounded receipt cache and protect current-revision save receipts', async (t) => {
+  const f = await fixture(t);
+  const bounded = new AgentService({
+    session: f.session,
+    assets: f.assets,
+    publish: async () => {
+      const state = await f.session.state();
+      f.published.push(state);
+      return state;
+    },
+    maxReceipts: 2,
+  });
+
+  const first = (await bounded.call('pages_add', {
+    ...envelope(f.session, 'a-1', 0),
+    name: '一',
+  })) as { id: string; revision: number };
+  assert.equal(
+    f.session.active().receiptCount,
+    0,
+    'AgentService does not duplicate receipts inside CommandService',
+  );
+  assert.equal(bounded.receiptCount, 1);
+
+  // Save does not advance revision; its receipt must stay protected while revision stays 1.
+  const saveResult = await bounded.call('project_save', envelope(f.session, 'save-1', 1));
+  assert.equal(bounded.receiptCount, 2);
+
+  // Adding another page advances revision to 2, so the older a-1 (expectedRevision=0) is evicted
+  // before save-1, keeping save-1 idempotent until a newer revision evicts it too.
+  await bounded.call('pages_add', { ...envelope(f.session, 'a-2', 1), name: '二' });
+  assert.equal(bounded.receiptCount, 2);
+  assert.deepEqual(
+    await bounded.call('project_save', envelope(f.session, 'save-1', 1)),
+    saveResult,
+  );
+
+  // Undo and verify evicted a-1 cannot be replayed after capacity eviction.
+  f.session.active().undo();
+  await assert.rejects(
+    bounded.call('pages_add', { ...envelope(f.session, 'a-1', 0), name: '一' }),
+    /REVISION_CONFLICT/,
+  );
+  assert.equal(f.session.active().project.pages.length, 1);
+  assert.equal(first.revision, 1);
+});

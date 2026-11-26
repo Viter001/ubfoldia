@@ -375,3 +375,24 @@ test('batch commands reject duplicate or missing pages without mutating state', 
     [a, b],
   );
 });
+
+test('bounded receipts evict stale revisions first and never replay an undone command', () => {
+  const s = new CommandService(createProject('回执上限', 1280, 720), { maxReceipts: 2 });
+  const r0 = s.execute({ type: 'page.add', name: 'P0' }, envelope(s, 'req-0', 0));
+  s.undo();
+  assert.equal(s.project.pages.length, 0);
+  // While still cached, retrying the undone command returns the original receipt without re-adding.
+  assert.deepEqual(s.execute({ type: 'page.add', name: 'P0' }, envelope(s, 'req-0', 0)), r0);
+  assert.equal(s.project.pages.length, 0);
+
+  s.execute({ type: 'page.add', name: 'P1' }, envelope(s, 'req-1', s.project.revision));
+  s.execute({ type: 'page.add', name: 'P2' }, envelope(s, 'req-2', s.project.revision));
+  assert.equal(s.receiptCount, 2);
+
+  // Even after req-0 is evicted under capacity pressure, revision monotonicity blocks replay.
+  assert.throws(
+    () => s.execute({ type: 'page.add', name: 'P0' }, envelope(s, 'req-0', 0)),
+    /REVISION_CONFLICT/,
+  );
+  assert.equal(s.project.pages.length, 2);
+});
