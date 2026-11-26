@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from 'node:fs/promises';
+import { timingSafeEqual } from 'node:crypto';
 import { createServer, type Server, type Socket } from 'node:net';
 import { join } from 'node:path';
 import type { SerialQueue } from './queue';
@@ -32,6 +33,7 @@ export type AgentTransportOptions = {
  */
 export function handleAgentSocket(socket: Socket, options: AgentTransportOptions) {
   socket.setEncoding('utf8');
+  const expectedToken = Buffer.from(options.token);
   let buffer = '';
   socket.setTimeout(30000, () => socket.destroy());
   socket.on('data', (chunk) => {
@@ -46,9 +48,17 @@ export function handleAgentSocket(socket: Socket, options: AgentTransportOptions
       buffer = buffer.slice(i + 1);
       socket.setTimeout(0);
       void (async () => {
+        let id: string | number | undefined;
         try {
           const request = JSON.parse(line);
-          if (request.token !== options.token) throw Error('UNAUTHORIZED');
+          if (typeof request?.id === 'string' || typeof request?.id === 'number') id = request.id;
+          const token = typeof request?.token === 'string' ? Buffer.from(request.token) : null;
+          if (
+            !token ||
+            token.length !== expectedToken.length ||
+            !timingSafeEqual(token, expectedToken)
+          )
+            throw Error('UNAUTHORIZED');
           if (request.name === 'project_save') await options.flush();
           const result = await options.queue.run(() =>
             options.call(request.name, request.args ?? {}),
@@ -56,7 +66,7 @@ export function handleAgentSocket(socket: Socket, options: AgentTransportOptions
           if (!socket.destroyed) socket.write(JSON.stringify({ id: request.id, result }) + '\n');
           socket.setTimeout(30000);
         } catch (error) {
-          if (!socket.destroyed) socket.write(JSON.stringify({ error: String(error) }) + '\n');
+          if (!socket.destroyed) socket.write(JSON.stringify({ id, error: String(error) }) + '\n');
           socket.setTimeout(30000);
         }
       })();

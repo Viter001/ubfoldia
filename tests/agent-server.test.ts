@@ -66,6 +66,7 @@ test('agent transport validates the token, flushes before save and shares the qu
     JSON.stringify({ id: 'bad-token', token: 'wrong', name: 'pages_add', args: {} }) + '\n',
   );
   const denied = await waitForReply(socket);
+  assert.equal(denied.id, 'bad-token');
   assert.match(String(denied.error), /UNAUTHORIZED/);
   assert.deepEqual(events, ['flush', 'call:project_save:/tmp/story']);
 });
@@ -98,6 +99,10 @@ test('agent transport queues concurrent lines in order and recovers from a faile
     waitForReply(socket),
   ]);
   assert.deepEqual(seen, ['first', 'fail', 'third']);
+  assert.deepEqual(
+    replies.map((reply) => reply.id),
+    ['1', '2', '3'],
+  );
   assert.deepEqual(
     replies.map((reply) => (reply.error ? 'error' : reply.result)),
     ['first', 'error', 'third'],
