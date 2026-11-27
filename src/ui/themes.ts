@@ -2,9 +2,9 @@ export type ThemeId =
   | 'tui-lime'
   | 'tui-amber'
   | 'claude-paper'
-  | 'claude-night'
+  | 'porcelain-cyan'
+  | 'wuling-jade'
   | 'tui-ice'
-  | 'nord'
   | 'tokyo-night'
   | 'rose-pine';
 
@@ -21,10 +21,10 @@ export const THEMES: readonly ThemeOption[] = [
   {
     id: 'tui-lime',
     name: 'TUI 酸黄',
-    description: '中性炭黑、酸黄绿主色，保留旧版最醒目的按钮与选中色',
+    description: '工业冷炭黑、清脆冷白字与酸黄主色，醒目利落',
     mode: 'dark',
-    swatches: ['#0b0d0e', '#e8e2d1', '#dfff00', '#55d6be'],
-    native: { background: '#0b0d0e', overlay: '#0b0d0e', symbol: '#e8e2d1' },
+    swatches: ['#111315', '#eef0ec', '#dfff00', '#47d6a5'],
+    native: { background: '#111315', overlay: '#111315', symbol: '#eef0ec' },
   },
   {
     id: 'tui-amber',
@@ -37,50 +37,50 @@ export const THEMES: readonly ThemeOption[] = [
   {
     id: 'claude-paper',
     name: 'Claude 暖纸',
-    description: '象牙纸底、赤陶主色与浅底高对比连线，日间耐看',
+    description: '象牙纸底、赤陶主色与浅底高对比连线，暖调日间配色',
     mode: 'light',
     swatches: ['#ece7dd', '#27231e', '#b8583c', '#2e7861'],
     native: { background: '#f4f0e8', overlay: '#f4f0e8', symbol: '#27231e' },
   },
   {
-    id: 'claude-night',
-    name: 'Claude 夜墨',
-    description: '暖黑底、珊瑚与鼠尾草，深色但不发绿',
+    id: 'porcelain-cyan',
+    name: '冰瓷青白',
+    description: '冷瓷白底、墨黑字与冰青主色，清爽克制的工业浅色',
+    mode: 'light',
+    swatches: ['#e5ebec', '#121a1c', '#0f9696', '#1a8f63'],
+    native: { background: '#eef2f3', overlay: '#eef2f3', symbol: '#121a1c' },
+  },
+  {
+    id: 'wuling-jade',
+    name: '武陵青岚',
+    description: '深墨山岚底、翡翠青绿与云岚白字，通透高辨识度',
     mode: 'dark',
-    swatches: ['#1b1916', '#f1e9db', '#d98b6a', '#8fc9a9'],
-    native: { background: '#1b1916', overlay: '#1b1916', symbol: '#f1e9db' },
+    swatches: ['#0c1211', '#e6f0ec', '#3be396', '#68d8d6'],
+    native: { background: '#111917', overlay: '#111917', symbol: '#e6f0ec' },
   },
   {
     id: 'tui-ice',
     name: 'TUI 冰蓝',
-    description: '蓝黑底、冰青主色，冷静清晰的终端配色',
+    description: '蓝图冷钢底、工程天蓝与银白字，冷静锐利的工业暗色',
     mode: 'dark',
-    swatches: ['#071014', '#d7edf2', '#63e6ff', '#78e0c4'],
-    native: { background: '#071014', overlay: '#071014', symbol: '#d7edf2' },
-  },
-  {
-    id: 'nord',
-    name: 'Nord 冷夜',
-    description: '蓝灰极夜、低饱和极光色，适合长时间编辑',
-    mode: 'dark',
-    swatches: ['#2e3440', '#eceff4', '#88c0d0', '#a3be8c'],
-    native: { background: '#2e3440', overlay: '#2e3440', symbol: '#eceff4' },
+    swatches: ['#0d1319', '#e7f0f7', '#33bdf7', '#66e0c8'],
+    native: { background: '#121a22', overlay: '#121a22', symbol: '#e7f0f7' },
   },
   {
     id: 'tokyo-night',
     name: 'Tokyo Night 蓝紫',
-    description: '深靛蓝底、蓝紫主色，夜间编辑不发绿',
+    description: '深邃靛夜底、星辉蓝紫主色，高对比通透夜间编辑',
     mode: 'dark',
-    swatches: ['#1a1b26', '#c0caf5', '#7aa2f7', '#bb9af7'],
-    native: { background: '#1a1b26', overlay: '#1a1b26', symbol: '#c0caf5' },
+    swatches: ['#11131d', '#d7dffa', '#7fa8ff', '#c88ef7'],
+    native: { background: '#161926', overlay: '#161926', symbol: '#d7dffa' },
   },
   {
     id: 'rose-pine',
     name: 'Rosé Pine 暮紫',
-    description: '暗紫底、灰粉与雾蓝，柔和低饱和',
+    description: '深渊暮紫底、灰粉与雾蓝，柔和通透低刺激',
     mode: 'dark',
-    swatches: ['#191724', '#e0def4', '#ebbcba', '#9ccfd8'],
-    native: { background: '#191724', overlay: '#191724', symbol: '#e0def4' },
+    swatches: ['#12101c', '#ebe8f7', '#ebbcba', '#9ccfd8'],
+    native: { background: '#171423', overlay: '#171423', symbol: '#ebe8f7' },
   },
 ];
 

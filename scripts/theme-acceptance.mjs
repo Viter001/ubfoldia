@@ -16,9 +16,9 @@ const { app, page, close } = await launchProject(run, projectDir, 15000);
 const themes = [
   { id: 'tui-lime', name: 'TUI 酸黄', file: 'theme-tui-lime.png' },
   { id: 'claude-paper', name: 'Claude 暖纸', file: 'theme-claude-paper.png' },
-  { id: 'claude-night', name: 'Claude 夜墨', file: 'theme-claude-night.png' },
+  { id: 'porcelain-cyan', name: '冰瓷青白', file: 'theme-porcelain-cyan.png' },
+  { id: 'wuling-jade', name: '武陵青岚', file: 'theme-wuling-jade.png' },
   { id: 'tui-ice', name: 'TUI 冰蓝', file: 'theme-tui-ice.png' },
-  { id: 'nord', name: 'Nord 冷夜', file: 'theme-nord.png' },
   { id: 'tokyo-night', name: 'Tokyo Night 蓝紫', file: 'theme-tokyo-night.png' },
   { id: 'rose-pine', name: 'Rosé Pine 暮紫', file: 'theme-rose-pine.png' },
   { id: 'tui-amber', name: 'TUI 琥珀', file: 'theme-tui-amber.png' },

@@ -31,7 +31,10 @@ test('theme catalog has unique ids, five palettes and a valid default', () => {
 
 test('loadTheme falls back safely and applyTheme persists the selection', () => {
   assert.equal(loadTheme(storage()), DEFAULT_THEME);
-  assert.equal(loadTheme(storage({ [THEME_STORAGE_KEY]: 'nord' })), 'nord');
+  assert.equal(loadTheme(storage({ [THEME_STORAGE_KEY]: 'porcelain-cyan' })), 'porcelain-cyan');
+  assert.equal(loadTheme(storage({ [THEME_STORAGE_KEY]: 'wuling-jade' })), 'wuling-jade');
+  assert.equal(loadTheme(storage({ [THEME_STORAGE_KEY]: 'nord' })), DEFAULT_THEME);
+  assert.equal(loadTheme(storage({ [THEME_STORAGE_KEY]: 'claude-night' })), DEFAULT_THEME);
   assert.equal(loadTheme(storage({ [THEME_STORAGE_KEY]: 'tui-lime' })), 'tui-lime');
   assert.equal(
     loadTheme(storage({ [THEME_STORAGE_KEY]: 'tui-amber' })),
