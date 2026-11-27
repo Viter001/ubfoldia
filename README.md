@@ -2,7 +2,7 @@
 
 **Ubfoldia · Interactive Narrative Studio**
 
-Electron + React + 自有作品模型的本地创作工具。当前开发版本为 **0.2.0**（[版本状态与可用功能](docs/product-status.md)）：可以制作、预览、保存互动绘本，外部 Agent 可通过 MCP 协助编辑。绘本是首个验证场景，产品用途不限于绘本。
+Electron + React + 自有作品模型的本地创作工具。当前开发版本为 **0.3.0**（[版本状态与可用功能](docs/product-status.md)）：可以制作、预览、保存互动绘本，外部 Agent 可通过 MCP 协助编辑。绘本是首个验证场景，产品用途不限于绘本。
 
 ## 开始使用
 
