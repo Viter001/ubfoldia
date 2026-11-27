@@ -141,12 +141,10 @@ try {
     .evaluate((el) => getComputedStyle(el).flexWrap);
   visual(toolsWrap === 'nowrap', `command-tools 应横向不换行，实际 flex-wrap: ${toolsWrap}`);
 
-  // 4. Seven command tabs with real grouped DOM. Tabs stay pure; context and
-  //    workspace/preview actions share the outer toolbar.
-  const tabs = await page.locator('.command-tabs [role="tab"]').allInnerTexts();
-  assert.deepEqual(tabs, ['文件', '开始', '插入', '面板', '转场', '动画', '视图']);
-  assert.equal(await page.locator('.workspace-toolbar > nav.command-tabs').count(), 1);
-  assert.equal(await page.locator('.command-tabs .workspace-context').count(), 0);
+  // 4. Scheme 2 single-row studio toolbar: file/panels menus on the left,
+  //    contextual action buttons in the center-left, and mode switch + preview on the right.
+  assert.equal(await page.locator('#command-ribbon').count(), 0, 'legacy Office ribbon removed');
+  assert.equal(await page.locator('.workspace-toolbar > .toolbar-left').count(), 1);
   assert.equal(await page.locator('.workspace-toolbar > .workspace-context').count(), 1);
   assert.equal(
     await page.locator('.workspace-toolbar > .workspace-actions > .workspace-switch').count(),
@@ -159,86 +157,47 @@ try {
   assert.equal(await page.getByRole('button', { name: '从头预览', exact: true }).count(), 1);
   assert.equal(await page.getByRole('button', { name: '预览选项', exact: true }).count(), 1);
 
-  // Active command tab toggles its ribbon; another tab switches and opens.
-  const insertTab = page.locator('.command-tabs').getByRole('tab', { name: '插入', exact: true });
-  await insertTab.click();
-  assert.equal(await page.locator('#command-ribbon').isVisible(), true);
-  assert.equal(await insertTab.getAttribute('aria-expanded'), 'true');
-  await insertTab.click();
-  assert.equal(await page.locator('#command-ribbon').isVisible(), false);
-  assert.equal(await insertTab.getAttribute('aria-expanded'), 'false');
-  await insertTab.click();
-  assert.equal(await page.locator('#command-ribbon').isVisible(), true);
-  assert.equal(await insertTab.getAttribute('aria-expanded'), 'true');
-
-  async function groups() {
-    return page.locator('#command-ribbon').evaluate((ribbon) => {
-      const toolbar = ribbon.querySelector('.command-tools[role="toolbar"]');
-      return {
-        toolbarLabel: toolbar?.getAttribute('aria-label') ?? '',
-        nested: !!ribbon.querySelector('.command-tools .ribbon-group'),
-        groups: [...ribbon.querySelectorAll('.ribbon-group')].map((group) => ({
-          label: group.getAttribute('aria-label'),
-          role: group.getAttribute('role'),
-          title: group.querySelector('.ribbon-group-title')?.textContent ?? '',
-          controls: group.querySelectorAll('.ribbon-group-controls').length,
-          buttons: group.querySelectorAll('button').length,
-          placeholders: [...group.querySelectorAll('.ribbon-placeholder')].map(
-            (node) => node.textContent ?? '',
-          ),
-        })),
-      };
-    });
-  }
-
-  const expected = {
-    文件: ['工程'],
-    开始: ['编辑历史', '页面', '素材'],
-    插入: ['内容', '素材', '页面'],
-    转场: ['页面转场', '计时', '换页方式'],
-    动画: ['对象动画', '计时', '触发与排序'],
-    视图: ['工作区', '画布'],
-  };
-  for (const [tab, labels] of Object.entries(expected)) {
-    await page.locator('.command-tabs').getByRole('tab', { name: tab, exact: true }).click();
-    const info = await groups();
-    assert.equal(info.toolbarLabel, tab + '命令');
-    assert.ok(info.nested, tab + ' groups live inside the scrollable command-tools toolbar');
-    assert.deepEqual(
-      info.groups.map((group) => group.label),
-      labels,
-    );
-    for (const group of info.groups) {
-      assert.equal(group.role, 'group');
-      assert.equal(group.title, group.label, 'ribbon-group-title mirrors aria-label');
-      assert.equal(group.controls, 1, 'each group has one ribbon-group-controls');
-    }
-    assert.equal(
-      await page.locator('#command-ribbon .ribbon-group[aria-label="预览"]').count(),
-      0,
-      tab + ' has no duplicate preview group',
-    );
-    console.log('Ribbon', tab, labels.join(' / '));
-  }
-
-  // 5. Existing buttons keep their names in the grouped 文件/开始/插入/视图 tabs.
-  async function buttonNames(tab) {
-    await page.locator('.command-tabs').getByRole('tab', { name: tab, exact: true }).click();
-    return (await page.locator('#command-ribbon button').allInnerTexts()).map((text) =>
-      text.replace(/\s+/g, ' ').trim(),
-    );
-  }
-  assert.deepEqual(await buttonNames('文件'), ['新建', '打开', '保存']);
-  for (const name of ['撤销', '重做', '＋ 新增页面', '导入素材'])
-    assert.ok((await buttonNames('开始')).includes(name), '开始 keeps ' + name);
-  assert.equal(
-    (await buttonNames('开始')).includes('预览当前页'),
-    false,
-    '开始 preview group removed',
+  const toolbarHeight = await page
+    .locator('.workspace-toolbar')
+    .evaluate((el) => el.getBoundingClientRect().height);
+  visual(
+    Math.abs(toolbarHeight - 38) <= 2,
+    `workspace-toolbar 单行高度应约 38px，实际 ${toolbarHeight}px`,
   );
-  for (const name of ['＋ 添加文字', '＋ 添加图片', '导入素材', '＋ 新增页面'])
-    assert.ok((await buttonNames('插入')).includes(name), '插入 keeps ' + name);
-  assert.ok((await buttonNames('视图')).includes('适应画布'), '视图 keeps 适应画布');
+
+  // File menu exposes 新建 / 打开 / 保存 and closes with Escape.
+  const fileTrigger = page.getByRole('button', { name: '文件', exact: true });
+  await fileTrigger.click();
+  const fileMenu = page.getByRole('menu', { name: '文件菜单', exact: true });
+  await fileMenu.waitFor();
+  assert.deepEqual(
+    (await fileMenu.getByRole('menuitem').allInnerTexts()).map((t) =>
+      t
+        .replace(/Ctrl\+\w+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    ),
+    ['新建', '打开', '保存'],
+  );
+  await page.keyboard.press('Escape');
+  assert.equal(await fileMenu.count(), 0);
+
+  // 5. Flow mode directly exposes contextual actions in the single-row toolbar.
+  for (const name of [
+    '撤销',
+    '重做',
+    '新增页面',
+    '整理排序',
+    '适应画布',
+    '导入素材',
+    '导入文件夹',
+  ]) {
+    assert.equal(
+      await page.locator('.command-tools').getByRole('button', { name, exact: true }).count(),
+      1,
+      'flow toolbar keeps ' + name,
+    );
+  }
   assert.equal(
     await page.getByRole('button', { name: '工作区', exact: true }).count(),
     1,
@@ -250,7 +209,7 @@ try {
     .getByRole('button', { name: '流程', exact: true })
     .click();
 
-  // 6. Enter page edit mode so transition/animation controls target a page.
+  // 6. Enter page edit mode so page controls and inspector transition/effect controls apply.
   await page.getByRole('button', { name: '编辑页面 ↗', exact: true }).first().click();
   await page.locator('.editor-layout').waitFor();
   const pageName = (await page.locator('.workspace-context strong').innerText()).trim();
@@ -269,28 +228,25 @@ try {
     throw new Error('timed out waiting for ' + label);
   }
 
-  // 7. 转场: reuse patchPage with the real transition model.
-  await buttonNames('开始'); // page mode keeps 添加文字/添加图片
-  assert.deepEqual(
-    (await groups()).groups.map((group) => group.label),
-    expected['开始'],
-  );
-  for (const name of ['撤销', '重做', '＋ 添加文字', '＋ 添加图片', '导入素材'])
-    assert.ok((await buttonNames('开始')).includes(name), '页面开始 keeps ' + name);
-  assert.equal(
-    (await buttonNames('开始')).includes('预览当前页'),
-    false,
-    '页面开始 has no duplicate preview',
-  );
+  // 7. Page mode contextual toolbar keeps 添加文字/添加图片/导入素材/导入文件夹.
+  for (const name of ['撤销', '重做', '添加文字', '添加图片', '导入素材', '导入文件夹']) {
+    assert.equal(
+      await page.locator('.command-tools').getByRole('button', { name, exact: true }).count(),
+      1,
+      'page toolbar keeps ' + name,
+    );
+  }
 
-  await page.locator('.command-tabs').getByRole('tab', { name: '转场', exact: true }).click();
-  const transitionSelect = page.locator('.ribbon-group[aria-label="页面转场"] select');
+  // Transition editing now lives cleanly in the right inspector 转场 panel.
+  await page.getByRole('tab', { name: '转场', exact: true }).click();
+  const transitionPanel = page.getByRole('tabpanel', { name: '转场', exact: true });
+  const transitionSelect = transitionPanel.locator('select').first();
   assert.equal(await transitionSelect.inputValue(), 'fade', 'sample page starts with fade');
   await transitionSelect.selectOption('none');
   await waitForPage((current) => current.transition.type === 'none', 'transition none');
   await transitionSelect.selectOption('fade');
   await waitForPage((current) => current.transition.type === 'fade', 'transition fade');
-  const transitionDuration = page.locator('.ribbon-group[aria-label="计时"] input[type="number"]');
+  const transitionDuration = transitionPanel.locator('input[type="number"]').first();
   await transitionDuration.fill('1.7');
   await transitionDuration.press('Enter');
   const tuned = await waitForPage(
@@ -298,64 +254,33 @@ try {
     'transition duration 1.7',
   );
   console.log('Transition patched', JSON.stringify(tuned.transition));
-  assert.match(
-    await page.locator('.ribbon-group[aria-label="页面转场"] .ribbon-placeholder').innerText(),
-    /后续填充/,
-  );
-  assert.equal(await page.locator('.ribbon-group[aria-label="换页方式"] button').count(), 0);
-  assert.match(
-    await page.locator('.ribbon-group[aria-label="换页方式"] .ribbon-placeholder').innerText(),
-    /后续填充/,
-  );
 
-  // 8. 动画: layer selection hint, then patchLayer on the real effect model.
-  await page.locator('.command-tabs').getByRole('tab', { name: '动画', exact: true }).click();
-  assert.ok(
-    (await page.getByText('请先选择图层', { exact: true }).count()) >= 1,
-    'animation asks for a layer before enabling controls',
-  );
+  // 8. Layer entry fade lives in the right inspector 效果 panel.
   const layerRow = page
     .locator('.library .layer-row .layer-name')
     .filter({ hasText: '森林插画 1' });
   await layerRow.click();
-  await page.locator('.ribbon-group[aria-label="对象动画"] select').waitFor();
-  assert.equal(await page.getByText('请先选择图层', { exact: true }).count(), 0);
-  const layerSelect = page.locator('.ribbon-group[aria-label="对象动画"] select');
-  assert.equal(await layerSelect.inputValue(), 'none');
-  await layerSelect.selectOption('fade');
+  await page.getByRole('tab', { name: '效果', exact: true }).click();
+  const fadeToggle = page.getByRole('checkbox', { name: /进场淡入/ });
+  await fadeToggle.check();
   const layerName = '森林插画 1';
-  const effect = await waitForPage(
+  await waitForPage(
     (current) =>
       current.layers.some(
         (layerItem) => layerItem.name === layerName && layerItem.effect.type === 'fade',
       ),
     'layer effect fade',
   );
-  const layerDuration = page.locator('.ribbon-group[aria-label="计时"] input[type="number"]');
-  await layerDuration.fill('1.3');
-  await layerDuration.press('Enter');
   const animated = await waitForPage(
     (current) =>
       current.layers.some(
-        (layerItem) =>
-          layerItem.name === layerName &&
-          layerItem.effect.type === 'fade' &&
-          Math.abs(layerItem.effect.duration - 1.3) < 0.01,
+        (layerItem) => layerItem.name === layerName && layerItem.effect.type === 'fade',
       ),
-    'layer effect duration 1.3',
+    'layer effect fade confirmed',
   );
   console.log(
     'Layer animation patched',
     JSON.stringify(animated.layers.find((l) => l.name === layerName).effect),
-  );
-  assert.match(
-    await page.locator('.ribbon-group[aria-label="对象动画"] .ribbon-placeholder').innerText(),
-    /后续填充/,
-  );
-  assert.equal(await page.locator('.ribbon-group[aria-label="触发与排序"] button').count(), 0);
-  assert.match(
-    await page.locator('.ribbon-group[aria-label="触发与排序"] .ribbon-placeholder').innerText(),
-    /后续填充/,
   );
   await page.screenshot({ path: resolve(evidence, 'editor-ribbon.png') });
 

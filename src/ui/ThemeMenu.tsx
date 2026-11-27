@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { version as appVersion } from '../../package.json';
+import { Icon } from './Icons';
 import { THEMES, type ThemeId } from './themes';
 
 const SETTINGS_SECTIONS = [
@@ -65,11 +66,14 @@ export function ThemeMenu({
         ref={toggleRef}
         type="button"
         className="settings-toggle"
+        aria-label="设置"
         aria-expanded={open}
         aria-haspopup="dialog"
+        title="工作台设置与主题"
         onClick={() => setOpen(true)}
       >
-        设置
+        <Icon name="settings" size={14} />
+        <span>设置</span>
       </button>
       {open && (
         <div ref={backdropRef} className="settings-backdrop">
@@ -91,7 +95,7 @@ export function ThemeMenu({
                 aria-label="关闭设置"
                 onClick={() => close(true)}
               >
-                ×
+                <Icon name="x" size={14} />
               </button>
             </div>
 
@@ -136,10 +140,30 @@ export function ThemeMenu({
                           className={`theme-option ${theme === option.id ? 'active' : ''}`}
                           onClick={() => choose(option.id)}
                         >
-                          <span className="theme-swatches" aria-hidden="true">
-                            {option.swatches.map((color) => (
-                              <i key={color} style={{ background: color }} />
-                            ))}
+                          <span
+                            className="theme-preview-mini"
+                            aria-hidden="true"
+                            style={{ background: option.swatches[0] }}
+                          >
+                            <span
+                              className="theme-mini-bar"
+                              style={{ background: option.native.background }}
+                            >
+                              <i style={{ background: option.swatches[1], opacity: 0.45 }} />
+                              <i style={{ background: option.swatches[2] }} />
+                            </span>
+                            <span className="theme-mini-body">
+                              <span
+                                className="theme-mini-rail"
+                                style={{ background: option.native.background }}
+                              />
+                              <span
+                                className="theme-mini-stage"
+                                style={{ borderColor: option.swatches[2] }}
+                              >
+                                <i style={{ background: option.swatches[3] }} />
+                              </span>
+                            </span>
                           </span>
                           <span className="theme-copy">
                             <strong>{option.name}</strong>

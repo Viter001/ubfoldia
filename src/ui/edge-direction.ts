@@ -10,6 +10,14 @@ export const EDGE_DIRECTION_COLORS: Record<EdgeDirection, string> = {
   'loop-back': '#d99aff',
 };
 
+/** Theme-aware CSS variable strokes so light themes stay high-contrast while dark themes keep the canonical RGB values. */
+export const EDGE_DIRECTION_CSS: Record<EdgeDirection, string> = {
+  forward: 'var(--edge-forward, #4ec97a)',
+  back: 'var(--edge-back, #7896ff)',
+  loop: 'var(--edge-loop, #dfff00)',
+  'loop-back': 'var(--edge-loop-back, #d99aff)',
+};
+
 /**
  * Four visual classes. "循环" is a forward step inside a directed cycle, so a
  * reader never mistakes a loop for a jump back to an earlier level.

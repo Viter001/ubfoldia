@@ -103,7 +103,7 @@ try {
   );
   await page.getByRole('button', { name: '编辑页面 ↗', exact: true }).first().click();
   await page.getByText('图层属性', { exact: true }).count();
-  await page.getByRole('button', { name: '＋ 添加文字', exact: true }).click();
+  await page.getByRole('button', { name: '添加文字', exact: true }).click();
   await page.locator('.inspector .panel-title').filter({ hasText: '图层属性' }).waitFor();
   await page.screenshot({ path: '.agent/runs/mvp/evidence/editor.png' });
   await page.getByRole('button', { name: '撤销', exact: true }).click();

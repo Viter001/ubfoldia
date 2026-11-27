@@ -59,8 +59,9 @@
 .page-h-bar::after {
   content: '';
   position: absolute;
-  background: color-mix(in srgb, var(--accent) 30%, var(--border-strong));
-  opacity: 0.55;
+  background: var(--hairline, var(--border));
+  opacity: 1;
+  transition: background 140ms ease;
 }
 
 .page-h-bar:hover::after,

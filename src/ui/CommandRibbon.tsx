@@ -1,24 +1,23 @@
-import { useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Command, Layer, Page, Project } from '../core/project';
-import { COMMAND_GROUPS, type CommandGroup, type WorkspaceMode } from './interaction';
+import type { CommandGroup, WorkspaceMode } from './interaction';
+import { Icon } from './Icons';
 import { PreviewMenu } from './PreviewMenu';
 import { ThemeMenu } from './ThemeMenu';
 import type { ThemeId } from './themes';
-import { RibbonGroup } from './RibbonControls';
-import { DurationField, LayerEffectSelect, TransitionSelect } from './EffectControls';
 import { PageFrameControls } from './PageFrameControls';
 import type { WorkspaceController } from './useWorkspaceLayout';
 
 export type CommandRibbonProps = {
-  group: CommandGroup;
-  onGroup: (group: CommandGroup) => void;
+  group?: CommandGroup;
+  onGroup?: (group: CommandGroup) => void;
   mode: WorkspaceMode;
   page: Page | null;
-  layer: Layer | null;
+  layer?: Layer | null;
   project: Project;
   canUndo: boolean;
   canRedo: boolean;
-  onCommand: (command: Command) => void;
+  onCommand?: (command: Command) => void;
   onNew: () => void;
   onOpen: () => void;
   onSave: () => void;
@@ -36,29 +35,27 @@ export type CommandRibbonProps = {
   onShowPage: () => void;
   onFit: () => void;
   onArrange: () => void;
-  /** Initial visual state; production keeps the local state and starts expanded. */
   defaultCollapsed?: boolean;
   workspaceControls?: ReactNode;
-  /** Page H-frame controller; the 「面板」 tab uses it for region hide/restore. */
+  /** Page H-frame controller; the 「面板」 menu uses it for region hide/restore. */
   workspace?: WorkspaceController;
   theme?: ThemeId;
   onTheme?: (theme: ThemeId) => void;
 };
 
+type ToolbarMenu = 'file' | 'panels' | null;
+
 /**
- * Command tabs and their ribbon. All editing controls dispatch core commands;
- * the same transition and animation fields are reused in the inspector.
+ * Scheme 2 single-row studio toolbar: compact file/panel popovers on the left,
+ * mode-contextual action icons in the center-left, context breadcrumb, and
+ * segmented mode switch + preview + settings + workspace on the right.
  */
 export function CommandRibbon({
-  group,
-  onGroup,
   mode,
   page,
-  layer,
   project,
   canUndo,
   canRedo,
-  onCommand,
   onNew,
   onOpen,
   onSave,
@@ -77,353 +74,289 @@ export function CommandRibbon({
   onArrange,
   workspaceControls,
   workspace,
-  defaultCollapsed = false,
   theme,
   onTheme,
 }: CommandRibbonProps) {
-  const [collapsed, setCollapsed] = useState(defaultCollapsed);
+  const [openMenu, setOpenMenu] = useState<ToolbarMenu>(null);
+  const menusRef = useRef<HTMLDivElement>(null);
+  const fileTriggerRef = useRef<HTMLButtonElement>(null);
+  const panelsTriggerRef = useRef<HTMLButtonElement>(null);
 
-  // Field components commit on blur. Blurring an open ribbon editor before the
-  // collapse click prevents a pending edit from being dropped with the panel.
-  function blurOpenEditor() {
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active.closest('#command-ribbon')) {
-      active.blur();
-    }
-  }
+  const closeMenu = useCallback(
+    (restoreFocus = false) => {
+      const previous = openMenu;
+      setOpenMenu(null);
+      if (!restoreFocus) return;
+      if (previous === 'file') fileTriggerRef.current?.focus();
+      if (previous === 'panels') panelsTriggerRef.current?.focus();
+    },
+    [openMenu],
+  );
 
-  function chooseGroup(next: CommandGroup) {
-    blurOpenEditor();
-    // Clicking the active tab toggles its ribbon; another tab opens its group.
-    if (next === group) {
-      setCollapsed((value) => !value);
-      return;
-    }
-    if (collapsed) setCollapsed(false);
-    onGroup(next);
+  useEffect(() => {
+    if (!openMenu) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!menusRef.current?.contains(event.target as Node)) setOpenMenu(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      closeMenu(true);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenu, closeMenu]);
+
+  function runFileAction(action: () => void) {
+    setOpenMenu(null);
+    action();
   }
 
   return (
-    <>
-      <div className="workspace-toolbar">
-        <nav className="command-tabs" role="tablist" aria-label="命令分组">
-          {COMMAND_GROUPS.map((item) => (
+    <div className="workspace-toolbar">
+      <div className="toolbar-left">
+        <div ref={menusRef} className="toolbar-menus" role="menubar" aria-label="主菜单">
+          <div className="toolbar-menu-anchor">
             <button
-              key={item}
+              ref={fileTriggerRef}
               type="button"
-              role="tab"
-              id={`command-tab-${item}`}
-              aria-controls="command-ribbon"
-              aria-selected={group === item}
-              aria-expanded={group === item ? !collapsed : undefined}
-              title={
-                group === item
-                  ? collapsed
-                    ? '再次点击展开工具区'
-                    : '再次点击收起工具区'
-                  : `切换到${item}命令`
-              }
-              tabIndex={group === item ? 0 : -1}
-              className={`command-tab${group === item ? ' active' : ''}`}
-              onClick={() => chooseGroup(item)}
-              onKeyDown={(event) => {
-                const index = COMMAND_GROUPS.indexOf(item);
-                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-                event.preventDefault();
-                const next =
-                  COMMAND_GROUPS[
-                    (index + (event.key === 'ArrowRight' ? 1 : -1) + COMMAND_GROUPS.length) %
-                      COMMAND_GROUPS.length
-                  ];
-                chooseGroup(next);
-                document.getElementById(`command-tab-${next}`)?.focus();
-              }}
+              className={`toolbar-menu-trigger${openMenu === 'file' ? ' active' : ''}`}
+              aria-haspopup="menu"
+              aria-expanded={openMenu === 'file'}
+              onClick={() => setOpenMenu((prev) => (prev === 'file' ? null : 'file'))}
             >
-              {item}
+              <span>文件</span>
+              <Icon name="chevron-down" size={11} />
             </button>
-          ))}
-        </nav>
-        <div className="workspace-context">
-          {mode === 'page' && page ? (
+            {openMenu === 'file' && (
+              <div className="toolbar-dropdown" role="menu" aria-label="文件菜单">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="toolbar-dropdown-item"
+                  onClick={() => runFileAction(onNew)}
+                >
+                  <span className="toolbar-dropdown-label">
+                    <Icon name="plus" size={13} />
+                    <span>新建</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="toolbar-dropdown-item"
+                  onClick={() => runFileAction(onOpen)}
+                >
+                  <span className="toolbar-dropdown-label">
+                    <Icon name="folder" size={13} />
+                    <span>打开</span>
+                  </span>
+                </button>
+                <div className="toolbar-dropdown-sep" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="toolbar-dropdown-item"
+                  title="Ctrl+S"
+                  aria-keyshortcuts="Control+S"
+                  onClick={() => runFileAction(onSave)}
+                >
+                  <span className="toolbar-dropdown-label">
+                    <Icon name="save" size={13} />
+                    <span>保存</span>
+                  </span>
+                  <kbd aria-hidden="true">Ctrl+S</kbd>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="toolbar-menu-anchor">
+            <button
+              ref={panelsTriggerRef}
+              type="button"
+              className={`toolbar-menu-trigger${openMenu === 'panels' ? ' active' : ''}`}
+              aria-haspopup="dialog"
+              aria-expanded={openMenu === 'panels'}
+              onClick={() => setOpenMenu((prev) => (prev === 'panels' ? null : 'panels'))}
+            >
+              <span>面板</span>
+              <Icon name="chevron-down" size={11} />
+            </button>
+            {openMenu === 'panels' && (
+              <div
+                className="toolbar-dropdown toolbar-panels-popover"
+                role="dialog"
+                aria-label="面板分区"
+              >
+                {workspace ? (
+                  <PageFrameControls workspace={workspace} mode={mode} />
+                ) : (
+                  <small className="muted">页面分区控制不可用</small>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <span className="toolbar-sep" aria-hidden="true" />
+
+        <div className="command-tools" role="toolbar" aria-label="常用工具">
+          <button
+            type="button"
+            className="toolbar-btn icon-only"
+            disabled={!canUndo}
+            aria-label="撤销"
+            title="撤销 (Ctrl+Z)"
+            onClick={onUndo}
+          >
+            <Icon name="undo" size={14} />
+          </button>
+          <button
+            type="button"
+            className="toolbar-btn icon-only"
+            disabled={!canRedo}
+            aria-label="重做"
+            title="重做 (Ctrl+Shift+Z)"
+            onClick={onRedo}
+          >
+            <Icon name="redo" size={14} />
+          </button>
+
+          <span className="toolbar-sep" aria-hidden="true" />
+
+          {mode === 'flow' ? (
             <>
-              <button type="button" onClick={onShowFlow}>
-                ← 返回流程
+              <button
+                type="button"
+                className="toolbar-btn accent-soft"
+                onClick={onAddPage}
+                title="新增故事页面"
+              >
+                <Icon name="plus" size={13} />
+                <span>新增页面</span>
               </button>
-              <span className="divider" />
-              <strong>{page.name}</strong>
+              <button
+                type="button"
+                className="toolbar-btn"
+                onClick={onArrange}
+                title="按层级整理卡片排序"
+              >
+                <Icon name="layout" size={13} />
+                <span>整理排序</span>
+              </button>
+              <button
+                type="button"
+                className="toolbar-btn"
+                onClick={onFit}
+                title="缩放视口以适应全部卡片"
+              >
+                <Icon name="maximize-2" size={13} />
+                <span>适应画布</span>
+              </button>
             </>
           ) : (
             <>
-              <span className="eyebrow">故事结构</span>
-              <strong>流程工作区</strong>
-              <span className="pill">{project.pages.length} 个页面</span>
+              <button
+                type="button"
+                className="toolbar-btn subtle"
+                disabled={!page}
+                onClick={onAddText}
+                title="在播放头位置添加文字图层"
+              >
+                <Icon name="type" size={13} />
+                <span>添加文字</span>
+              </button>
+              <button
+                type="button"
+                className="toolbar-btn subtle"
+                disabled={!page}
+                onClick={onAddImage}
+                title="从素材库添加图片图层"
+              >
+                <Icon name="image" size={13} />
+                <span>添加图片</span>
+              </button>
             </>
           )}
-        </div>
-        <div className="workspace-actions">
-          <div className="workspace-switch" role="group" aria-label="工作区切换">
-            <button
-              type="button"
-              className={mode === 'flow' ? 'active' : ''}
-              aria-pressed={mode === 'flow'}
-              onClick={onShowFlow}
-            >
-              ◇ 流程编排
-            </button>
-            <button
-              type="button"
-              className={mode === 'page' ? 'active' : ''}
-              aria-pressed={mode === 'page'}
-              disabled={!page}
-              onClick={onShowPage}
-            >
-              ▣ 页面编辑
-            </button>
-          </div>
-          <PreviewMenu
-            startPageId={project.startPageId}
-            currentPageId={page?.id ?? null}
-            onPreview={onPreview}
-          />
-          {theme && onTheme && <ThemeMenu theme={theme} onTheme={onTheme} />}
-          {workspaceControls}
-        </div>
-      </div>
-      <div
-        id="command-ribbon"
-        className="command-ribbon"
-        role="tabpanel"
-        aria-labelledby={`command-tab-${group}`}
-        hidden={collapsed}
-      >
-        <div className="command-tools" role="toolbar" aria-label={`${group}命令`}>
-          {group === '文件' && (
-            <>
-              <RibbonGroup title="工程">
-                <button type="button" onClick={onNew}>
-                  新建
-                </button>
-                <button type="button" onClick={onOpen}>
-                  打开
-                </button>
-                <button type="button" onClick={onSave} title="Ctrl+S">
-                  保存
-                </button>
-              </RibbonGroup>
-              <small className="muted">新建、打开或保存当前工程</small>
-            </>
-          )}
-          {group === '开始' && (
-            <>
-              <RibbonGroup title="编辑历史">
-                <button type="button" disabled={!canUndo} onClick={onUndo} title="Ctrl+Z">
-                  撤销
-                </button>
-                <button type="button" disabled={!canRedo} onClick={onRedo} title="Ctrl+Shift+Z">
-                  重做
-                </button>
-              </RibbonGroup>
-              <RibbonGroup title="页面">
-                {mode === 'flow' ? (
-                  <button type="button" className="primary" onClick={onAddPage}>
-                    ＋ 新增页面
-                  </button>
-                ) : (
-                  <>
-                    <button type="button" disabled={!page} onClick={onAddText}>
-                      ＋ 添加文字
-                    </button>
-                    <button type="button" disabled={!page} onClick={onAddImage}>
-                      ＋ 添加图片
-                    </button>
-                  </>
-                )}
-              </RibbonGroup>
-              <RibbonGroup title="素材">
-                <button
-                  type="button"
-                  disabled={importBusy}
-                  title={importBusy ? '导入进行中，请等待本次导入完成' : undefined}
-                  onClick={onImport}
-                >
-                  导入素材
-                </button>
-                <button
-                  type="button"
-                  disabled={importBusy}
-                  title={importBusy ? '导入进行中，请等待本次导入完成' : undefined}
-                  onClick={onImportFolder}
-                >
-                  导入文件夹
-                </button>
-              </RibbonGroup>
-              <small className="muted">
-                {mode === 'flow' ? '编排故事的路径与节奏' : '编辑页面中的内容与图层'}
-              </small>
-            </>
-          )}
-          {group === '插入' && (
-            <>
-              <RibbonGroup title="内容">
-                <button type="button" disabled={!page} onClick={onAddText}>
-                  ＋ 添加文字
-                </button>
-                <button type="button" disabled={!page} onClick={onAddImage}>
-                  ＋ 添加图片
-                </button>
-              </RibbonGroup>
-              <RibbonGroup title="素材">
-                <button
-                  type="button"
-                  disabled={importBusy}
-                  title={importBusy ? '导入进行中，请等待本次导入完成' : undefined}
-                  onClick={onImport}
-                >
-                  导入素材
-                </button>
-                <button
-                  type="button"
-                  disabled={importBusy}
-                  title={importBusy ? '导入进行中，请等待本次导入完成' : undefined}
-                  onClick={onImportFolder}
-                >
-                  导入文件夹
-                </button>
-              </RibbonGroup>
-              <RibbonGroup title="页面">
-                <button type="button" onClick={onAddPage}>
-                  ＋ 新增页面
-                </button>
-              </RibbonGroup>
-              <small className="muted">
-                {page ? '把文字、图片与素材放进故事' : '先选择一张页面，再添加内容'}
-              </small>
-            </>
-          )}
-          {group === '面板' && (
-            <>
-              {workspace ? (
-                <PageFrameControls workspace={workspace} mode={mode} />
-              ) : (
-                <small className="muted">页面分区控制不可用</small>
-              )}
-            </>
-          )}
-          {group === '转场' && (
-            <>
-              <RibbonGroup title="页面转场">
-                {page ? (
-                  <>
-                    <TransitionSelect
-                      className="field ribbon-field"
-                      ariaLabel="页面转场效果"
-                      value={page.transition.type}
-                      onChange={(type) =>
-                        onCommand({
-                          type: 'page.patch',
-                          pageId: page.id,
-                          patch: { transition: { ...page.transition, type } },
-                        })
-                      }
-                    />
-                    <span className="ribbon-placeholder">更多转场效果 · 后续填充</span>
-                  </>
-                ) : (
-                  <small className="muted">先选择一张页面</small>
-                )}
-              </RibbonGroup>
-              <RibbonGroup title="计时">
-                {page ? (
-                  <DurationField
-                    disabled={page.transition.type !== 'fade'}
-                    value={page.transition.duration}
-                    onChange={(duration) =>
-                      onCommand({
-                        type: 'page.patch',
-                        pageId: page.id,
-                        patch: { transition: { ...page.transition, duration } },
-                      })
-                    }
-                  />
-                ) : (
-                  <small className="muted">先选择一张页面</small>
-                )}
-              </RibbonGroup>
-              <RibbonGroup title="换页方式">
-                <span className="ribbon-placeholder">自动换页 · 后续填充</span>
-              </RibbonGroup>
-            </>
-          )}
-          {group === '动画' && (
-            <>
-              <RibbonGroup title="对象动画">
-                {layer && page ? (
-                  <>
-                    <LayerEffectSelect
-                      className="field ribbon-field"
-                      ariaLabel="图层动画动作"
-                      value={layer.effect.type}
-                      onChange={(type) =>
-                        onCommand({
-                          type: 'layer.patch',
-                          pageId: page.id,
-                          layerId: layer.id,
-                          patch: { effect: { ...layer.effect, type } },
-                        })
-                      }
-                    />
-                    <span className="ribbon-placeholder">更多动画效果 · 后续填充</span>
-                  </>
-                ) : (
-                  <small className="muted">请先选择图层</small>
-                )}
-              </RibbonGroup>
-              <RibbonGroup title="计时">
-                {layer && page ? (
-                  <DurationField
-                    disabled={layer.effect.type !== 'fade'}
-                    value={layer.effect.duration}
-                    onChange={(duration) =>
-                      onCommand({
-                        type: 'layer.patch',
-                        pageId: page.id,
-                        layerId: layer.id,
-                        patch: { effect: { ...layer.effect, duration } },
-                      })
-                    }
-                  />
-                ) : (
-                  <small className="muted">请先选择图层</small>
-                )}
-              </RibbonGroup>
-              <RibbonGroup title="触发与排序">
-                <span className="ribbon-placeholder">触发条件与图层排序 · 后续填充</span>
-              </RibbonGroup>
-            </>
-          )}
-          {group === '视图' && (
-            <>
-              <RibbonGroup title="工作区">
-                <button type="button" disabled={mode === 'flow'} onClick={onShowFlow}>
-                  ◇ 流程编排
-                </button>
-                <button type="button" disabled={mode === 'page' || !page} onClick={onShowPage}>
-                  ▣ 页面编辑
-                </button>
-              </RibbonGroup>
-              <RibbonGroup title="画布">
-                <button type="button" disabled={mode !== 'flow'} onClick={onArrange}>
-                  整理排序
-                </button>
-                <button type="button" disabled={mode !== 'flow'} onClick={onFit}>
-                  适应画布
-                </button>
-              </RibbonGroup>
-              <small className="muted">切换工作区与画布视图</small>
-            </>
-          )}
+
+          <span className="toolbar-sep" aria-hidden="true" />
+
+          <button
+            type="button"
+            className="toolbar-btn"
+            disabled={importBusy}
+            title={importBusy ? '导入进行中，请等待本次导入完成' : '导入图片或音频素材'}
+            onClick={onImport}
+          >
+            <Icon name="upload" size={13} />
+            <span>导入素材</span>
+          </button>
+          <button
+            type="button"
+            className="toolbar-btn"
+            disabled={importBusy}
+            title={importBusy ? '导入进行中，请等待本次导入完成' : '递归导入素材文件夹'}
+            onClick={onImportFolder}
+          >
+            <Icon name="folder-plus" size={13} />
+            <span>导入文件夹</span>
+          </button>
         </div>
       </div>
-    </>
+
+      <div className="workspace-context">
+        {mode === 'page' && page ? (
+          <>
+            <button type="button" className="toolbar-btn" onClick={onShowFlow}>
+              <Icon name="arrow-left" size={13} />
+              <span>返回流程</span>
+            </button>
+            <span className="toolbar-sep" aria-hidden="true" />
+            <strong title={page.name}>{page.name}</strong>
+          </>
+        ) : (
+          <>
+            <strong>流程工作区</strong>
+            <span className="pill">{project.pages.length} 个页面</span>
+          </>
+        )}
+      </div>
+
+      <div className="workspace-actions">
+        <div className="workspace-switch" role="group" aria-label="工作区切换">
+          <button
+            type="button"
+            className={mode === 'flow' ? 'active' : ''}
+            aria-pressed={mode === 'flow'}
+            onClick={onShowFlow}
+          >
+            <Icon name="git-branch" size={13} />
+            <span>流程编排</span>
+          </button>
+          <button
+            type="button"
+            className={mode === 'page' ? 'active' : ''}
+            aria-pressed={mode === 'page'}
+            disabled={!page}
+            onClick={onShowPage}
+          >
+            <Icon name="file-edit" size={13} />
+            <span>页面编辑</span>
+          </button>
+        </div>
+        <PreviewMenu
+          startPageId={project.startPageId}
+          currentPageId={page?.id ?? null}
+          onPreview={onPreview}
+        />
+        {theme && onTheme && <ThemeMenu theme={theme} onTheme={onTheme} />}
+        {workspaceControls}
+      </div>
+    </div>
   );
 }

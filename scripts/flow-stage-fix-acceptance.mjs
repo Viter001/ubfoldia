@@ -59,13 +59,7 @@ try {
     throw Error('timed out waiting for ' + label + ': ' + JSON.stringify(latest));
   };
   const fit = async () => {
-    const viewTab = page.getByRole('tab', { name: '视图', exact: true });
-    if ((await viewTab.getAttribute('aria-selected')) !== 'true') await viewTab.click();
     const fitButton = page.getByRole('button', { name: '适应画布', exact: true });
-    if (!(await fitButton.isVisible())) {
-      const ribbon = page.getByRole('button', { name: '展开工具区', exact: true });
-      if (await ribbon.isVisible()) await ribbon.click();
-    }
     await fitButton.click();
     await page.waitForTimeout(450);
   };

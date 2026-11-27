@@ -267,14 +267,12 @@ try {
   await shot('11-reload-after-drags');
 
   // 13. Region close/restore keeps the split leaves and their modules.
-  await page
-    .getByRole('tablist', { name: '命令分组' })
-    .getByRole('tab', { name: '面板', exact: true })
-    .click();
+  await page.getByRole('button', { name: '面板', exact: true }).click();
   const toggleLeft = page.getByTestId('page-h-toggle-left');
   await toggleLeft.click();
   assert.equal(await left.count(), 0);
   await toggleLeft.click();
+  await page.keyboard.press('Escape');
   await left.locator('[data-page-module="animation"]').waitFor();
   assert.equal(await effectLeaf().getByRole('tab').count(), 1);
   assert.equal(await canvas.isVisible(), true);

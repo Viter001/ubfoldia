@@ -58,32 +58,34 @@ try {
   await menu.getByRole('button', { name: '音频 打开' }).click();
   menu = await popup('左侧面板操作');
   await menu.getByRole('button', { name: '收起左侧栏', exact: true }).click();
-  await page.getByRole('tab', { name: '面板', exact: true }).click();
+  await page.getByRole('button', { name: '面板', exact: true }).click();
   await page.getByTestId('page-h-toggle-left').click();
-  await page.getByRole('tab', { name: '开始', exact: true }).click();
+  await page.keyboard.press('Escape');
   await page.getByRole('tabpanel', { name: '音频', exact: true }).waitFor();
   const trigger = page.getByRole('button', { name: '工作区', exact: true });
   await trigger.focus();
   await trigger.press('Enter');
   await page.getByRole('dialog', { name: '工作区', exact: true }).press('Escape');
   assert.equal(await trigger.evaluate((e) => e === document.activeElement), true);
-  // Close every left panel; H-frame hides the empty region and restores it via the 面板 tab.
+  // Close every left panel; H-frame hides the empty region and restores it via the 面板 menu.
   while (await page.locator('[data-side="left"] [role="tab"]').count()) {
     menu = await popup('左侧面板操作');
     await menu.getByRole('button', { name: '关闭面板', exact: true }).click();
   }
-  await page.getByRole('tab', { name: '面板', exact: true }).click();
+  await page.getByRole('button', { name: '面板', exact: true }).click();
   const restoreLeft = page.getByTestId('page-h-toggle-left');
   await restoreLeft.focus();
   await restoreLeft.press('Enter');
-  await page.getByRole('tab', { name: '开始', exact: true }).click();
+  await page.keyboard.press('Escape');
   await page.getByRole('tabpanel', { name: '图层', exact: true }).waitFor();
-  // The active ribbon tab remains the single collapse control.
-  const tab = page.getByRole('tab', { name: '开始', exact: true });
-  await tab.click();
-  assert.equal(await page.locator('#command-ribbon').isVisible(), false);
-  await tab.press('Enter');
-  assert.equal(await page.locator('#command-ribbon').isVisible(), true);
+  // Scheme 2 single-row toolbar eliminates #command-ribbon; 文件 menu opens & closes with Escape.
+  assert.equal(await page.locator('#command-ribbon').count(), 0);
+  const fileTrigger = page.getByRole('button', { name: '文件', exact: true });
+  await fileTrigger.click();
+  await page.getByRole('menu', { name: '文件菜单', exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getByRole('menu', { name: '文件菜单', exact: true }).count(), 0);
+  assert.equal(await fileTrigger.evaluate((e) => e === document.activeElement), true);
   for (const zoom of [1, 1.25, 1.5]) {
     await app.evaluate(({ BrowserWindow }, zoom) => {
       const w = BrowserWindow.getAllWindows().find((w) => w.isVisible());

@@ -25,7 +25,7 @@ const noop = () => {};
 function ribbon(
   group: Parameters<typeof CommandRibbon>[0]['group'],
   project = sample().project,
-  page = null,
+  page: Parameters<typeof CommandRibbon>[0]['page'] = null,
   mode: 'flow' | 'page' = 'flow',
   defaultCollapsed = false,
   overrides: Partial<Parameters<typeof CommandRibbon>[0]> = {},
@@ -62,39 +62,41 @@ function ribbon(
   );
 }
 
-test('the workspace toolbar keeps the tablist pure and preview beside the workspace menu', () => {
+test('the workspace toolbar renders the single-row studio layout with file/panels menus and fixed preview', () => {
   const html = ribbon('开始');
   assert.doesNotMatch(html, /class="topbar"/);
+  assert.doesNotMatch(html, /id="command-ribbon"/);
   assert.match(html, /<div class="workspace-toolbar">/);
 
-  const nav =
-    html.match(
-      /<nav class="command-tabs" role="tablist" aria-label="命令分组">([\s\S]*?)<\/nav>/,
-    )?.[1] ?? '';
-  assert.equal(
-    (nav.match(/<button/g) ?? []).length,
-    7,
-    'only the seven tab buttons live in the tablist',
-  );
-  assert.doesNotMatch(nav, /workspace-context|workspace-switch|preview-control/);
-
-  assert.match(html, /<\/nav><div class="workspace-context">/);
+  assert.match(html, /class="toolbar-menus" role="menubar" aria-label="主菜单"/);
+  assert.match(html, /aria-haspopup="menu"[^>]*><span>文件<\/span>/);
+  assert.match(html, /aria-haspopup="dialog"[^>]*><span>面板<\/span>/);
+  assert.match(html, /class="command-tools" role="toolbar" aria-label="常用工具"/);
+  assert.match(html, /<div class="workspace-context">/);
   assert.match(html, /<div class="workspace-actions">/);
   assert.match(html, /workspace-switch" role="group" aria-label="工作区切换"/);
   assert.match(html, /<div class="preview-control" role="group" aria-label="预览">/);
-  assert.match(html, /class="preview-primary" aria-label="从头预览">▶ 预览<\/button>/);
+  assert.match(
+    html,
+    /class="preview-primary" aria-label="从头预览"[^>]*>[\s\S]*?<span>预览<\/span><\/button>/,
+  );
   assert.match(html, /class="preview-toggle" aria-label="预览选项"/);
   assert.match(html, /aria-label="预览选项" aria-haspopup="menu" aria-expanded="false"/);
   assert.equal((html.match(/class="preview-primary"/g) ?? []).length, 1);
 });
 
-test('the active command tab owns ribbon collapse without a separate toolbar button', () => {
-  const html = ribbon('开始');
-  assert.doesNotMatch(html, /ribbon-toggle|>收起工具区<|>展开工具区</);
-  assert.match(html, /id="command-tab-开始"[^>]*aria-expanded="true"/);
-  assert.match(html, /id="command-ribbon"[^>]*class="command-ribbon"/);
-  assert.doesNotMatch(html, /id="command-ribbon"[^>]*hidden/);
-  assert.match(html, /aria-label="预览"/);
+test('the single-row toolbar eliminates the redundant ribbon drawer and keeps contextual tools directly reachable', () => {
+  const flowHtml = ribbon('开始', sample().project, null, 'flow');
+  assert.doesNotMatch(flowHtml, /ribbon-toggle|id="command-ribbon"|class="command-tabs"/);
+  for (const name of ['新增页面', '整理排序', '适应画布', '导入素材', '导入文件夹'])
+    assert.ok(flowHtml.includes(`<span>${name}</span>`), name);
+  assert.match(flowHtml, /aria-label="撤销"/);
+  assert.match(flowHtml, /aria-label="重做"/);
+
+  const s = sample();
+  const pageHtml = ribbon('开始', s.project, s.project.pages[0], 'page');
+  for (const name of ['添加文字', '添加图片', '导入素材', '导入文件夹', '返回流程'])
+    assert.ok(pageHtml.includes(`<span>${name}</span>`), name);
 });
 
 test('the workspace control opens a named dialog and panel groups expose add and collapse menus', () => {
@@ -287,55 +289,24 @@ test('panel groups mark themselves as module drop targets when dragging is enabl
   assert.doesNotMatch(quiet, /data-module-drop/);
 });
 
-test('the ribbon keeps tab ids, group labels and the original file controls', () => {
-  const start = ribbon('开始');
-  assert.match(start, /id="command-tab-开始"/);
-  assert.match(start, /id="command-ribbon"/);
-  assert.match(start, /aria-label="开始命令"/);
-  assert.match(start, /role="group" aria-label="编辑历史"/);
-  for (const name of ['撤销', '重做', '＋ 新增页面', '导入素材', '导入文件夹'])
-    assert.ok(start.includes(name), name);
-  assert.equal(start.includes('预览当前页'), false, '开始 has no duplicate preview group');
-  assert.match(start, /流程工作区/);
-
-  const file = ribbon('文件');
-  for (const name of ['新建', '打开', '保存']) assert.ok(file.includes(name), name);
+test('the single-row toolbar keeps file menu triggers, mode actions and flow canvas controls', () => {
+  const flow = ribbon('开始', sample().project, null, 'flow');
+  assert.match(flow, /aria-label="主菜单"/);
+  assert.match(flow, /aria-label="常用工具"/);
+  assert.match(flow, /<span>文件<\/span>/);
+  assert.match(flow, /<span>面板<\/span>/);
+  for (const name of ['新增页面', '整理排序', '适应画布', '导入素材', '导入文件夹'])
+    assert.ok(flow.includes(`<span>${name}</span>`), name);
+  assert.equal(flow.includes('预览当前页'), false, 'toolbar has no duplicate preview group');
+  assert.match(flow, /流程工作区/);
 });
 
-test('view ribbon exposes one-click arrange and fit without adding a duplicate tab', () => {
-  const html = ribbon('视图');
-  assert.match(html, /<button type="button">整理排序<\/button>/);
-  assert.match(html, /<button type="button">适应画布<\/button>/);
-  assert.equal((html.match(/role="tab"/g) ?? []).length, 7);
-});
-
-test('preview groups are gone from 开始/转场/动画 while their edit controls remain', () => {
-  const expected = {
-    文件: ['工程'],
-    开始: ['编辑历史', '页面', '素材'],
-    插入: ['内容', '素材', '页面'],
-    转场: ['页面转场', '计时', '换页方式'],
-    动画: ['对象动画', '计时', '触发与排序'],
-    视图: ['工作区', '画布'],
-  } as const;
-  for (const [group, labels] of Object.entries(expected)) {
-    const html = ribbon(group as keyof typeof expected);
-    for (const label of labels) {
-      assert.match(
-        html,
-        new RegExp('class="ribbon-group" role="group" aria-label="' + label + '"'),
-      );
-    }
-    if (group !== '开始' && group !== '插入') {
-      assert.equal(
-        html.includes('<div class="ribbon-group-title">预览</div>'),
-        false,
-        group + ' has no preview group',
-      );
-    }
-  }
-  assert.equal(ribbon('转场').includes('预览当前页'), false);
-  assert.equal(ribbon('动画').includes('预览当前页'), false);
+test('the single-row toolbar exposes page actions in page mode without redundant tabs', () => {
+  const s = sample();
+  const pageHtml = ribbon('开始', s.project, s.project.pages[0], 'page');
+  for (const name of ['添加文字', '添加图片', '导入素材', '导入文件夹', '返回流程'])
+    assert.ok(pageHtml.includes(`<span>${name}</span>`), name);
+  assert.equal((pageHtml.match(/id="command-ribbon"/g) ?? []).length, 0);
 });
 
 test('the primary preview button disables without a start page while the toggle stays available', () => {
@@ -449,14 +420,22 @@ test('both import entries share one disabled state while an import is running', 
   const disabled = 'title="导入进行中，请等待本次导入完成"';
   assert.match(
     busy,
-    new RegExp('<button type="button" disabled="" ' + disabled + '>导入素材</button>'),
+    new RegExp(
+      '<button type="button" class="toolbar-btn" disabled="" ' +
+        disabled +
+        '>[\\s\\S]*?<span>导入素材</span></button>',
+    ),
   );
   assert.match(
     busy,
-    new RegExp('<button type="button" disabled="" ' + disabled + '>导入文件夹</button>'),
+    new RegExp(
+      '<button type="button" class="toolbar-btn" disabled="" ' +
+        disabled +
+        '>[\\s\\S]*?<span>导入文件夹</span></button>',
+    ),
   );
   const idle = ribbon('开始');
-  assert.doesNotMatch(idle, /title="导入进行中，请等待本次导入完成">导入素材/);
+  assert.doesNotMatch(idle, /title="导入进行中，请等待本次导入完成"[\s\S]*?<span>导入素材<\/span>/);
 });
 
 test('import progress stays visible for picking, scanning and per-file progress', () => {

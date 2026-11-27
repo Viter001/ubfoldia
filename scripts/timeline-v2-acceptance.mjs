@@ -273,8 +273,6 @@ try {
   await page.getByRole('menuitem', { name: '添加对象轨' }).click();
   await page.getByTestId('timeline-object-track-head').nth(4).waitFor();
   const afterAdd = await page.locator('[data-testid="timeline-object-track-head"]').count();
-  if (!(await page.getByRole('button', { name: /撤销/ }).first().isVisible()))
-    await page.getByRole('tab', { name: '开始', exact: true }).click();
   await page.getByRole('button', { name: /撤销/ }).first().click();
   await page
     .getByTestId('timeline-object-track-head')
@@ -452,8 +450,6 @@ try {
   );
   assert.ok(pastedLayers[0].groupId, 'the pasted group gets its own id');
   assert.notEqual(pastedLayers[0].groupId, sourceLayer.groupId);
-  await page.getByRole('tab', { name: '开始', exact: true }).click();
-  await page.getByRole('tab', { name: '开始', exact: true }).click();
   await page.getByRole('button', { name: /撤销/ }).first().click();
   await waitForPredicate(
     page,

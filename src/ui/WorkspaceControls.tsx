@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Icon } from './Icons';
 import type { WorkspaceController } from './useWorkspaceLayout';
 import type { WorkspaceMode } from './workspaceLayout';
 import { WorkspacePopover } from './WorkspacePopover';
@@ -23,7 +24,9 @@ export function WorkspaceControls({
         label="工作区"
         trigger={
           <>
-            <span aria-hidden="true">▥</span> 工作区 <span aria-hidden="true">⌄</span>
+            <Icon name="layout-grid" size={13} />
+            <span>工作区</span>
+            <Icon name="chevron-down" size={12} />
           </>
         }
       >

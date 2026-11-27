@@ -103,7 +103,7 @@ try {
     });
   });
 
-  const ribbon = () => page.locator('#command-ribbon');
+  const ribbon = () => page.locator('.command-tools');
   const importFiles = () => ribbon().getByRole('button', { name: '导入素材', exact: true });
   const importFolder = () => ribbon().getByRole('button', { name: '导入文件夹', exact: true });
 
@@ -139,7 +139,7 @@ try {
   }
   async function clickBothEntries() {
     const clicked = await page.evaluate(() => {
-      const buttons = [...document.querySelectorAll('#command-ribbon button')];
+      const buttons = [...document.querySelectorAll('.command-tools button')];
       let count = 0;
       for (const label of ['导入素材', '导入文件夹']) {
         const button = buttons.find((item) => item.textContent.trim() === label);
@@ -190,7 +190,7 @@ try {
     const progress = document.querySelector('.import-progress');
     const bar = document.querySelector('.import-progress [role="progressbar"]');
     if (!progress || !bar) return null;
-    const controls = [...document.querySelectorAll('#command-ribbon button')].filter((button) =>
+    const controls = [...document.querySelectorAll('.command-tools button')].filter((button) =>
       button.textContent.includes('导入'),
     );
     const busy = controls.length >= 2 && controls.every((button) => button.disabled);

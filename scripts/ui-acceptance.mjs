@@ -39,7 +39,7 @@ try {
   await page.getByRole('button', { name: '选择位置并创建', exact: true }).click();
   await page.getByText('流程工作区', { exact: true }).waitFor();
   for (let i = 0; i < 5; i++) {
-    await page.getByRole('button', { name: '＋ 新增页面', exact: true }).first().click();
+    await page.getByRole('button', { name: '新增页面', exact: true }).first().click();
     await page.getByLabel('页面名称', { exact: true }).fill('手动页' + (i + 1));
     await page.getByLabel('页面名称', { exact: true }).press('Tab');
   }
@@ -59,7 +59,7 @@ try {
   const card = (id) => page.locator(`.react-flow__node[data-id="${id}"]`);
   for (let i = 0; i < 5; i++) {
     await card(ids[i]).getByRole('button', { name: '编辑页面 ↗', exact: true }).click();
-    await page.getByRole('button', { name: '＋ 添加文字', exact: true }).click();
+    await page.getByRole('button', { name: '添加文字', exact: true }).click();
     await page.getByLabel('文字内容').fill('这是第' + (i + 1) + '页');
     await page.getByLabel('文字内容').press('Tab');
     await page
@@ -68,7 +68,7 @@ try {
       .click();
     await page.getByRole('button', { name: '添加到页面', exact: true }).click();
     await page.getByRole('button', { name: '下移一层', exact: true }).click();
-    await page.getByRole('button', { name: '← 返回流程', exact: true }).click();
+    await page.getByRole('button', { name: '返回流程', exact: true }).click();
   }
   for (const [from, to] of [
     [0, 1],
@@ -121,7 +121,7 @@ try {
     (await state()).project.pages[0].layers.find((l) => l.type === 'text').x,
     before.pages[0].layers.find((l) => l.type === 'text').x,
   );
-  await page.getByRole('button', { name: '← 返回流程', exact: true }).click();
+  await page.getByRole('button', { name: '返回流程', exact: true }).click();
   assert.equal(await page.locator('.react-flow__viewport').getAttribute('style'), viewport);
   await card(ids[1]).click();
   await page.getByRole('button', { name: '删除页面', exact: true }).click();
@@ -132,8 +132,8 @@ try {
     (await state()).project.pages.map((p) => p.exits.length),
     [1, 2, 1, 1, 0],
   );
-  await page.getByRole('tab', { name: '文件', exact: true }).click();
-  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await page.getByRole('button', { name: '文件', exact: true }).click();
+  await page.getByRole('menuitem', { name: '保存', exact: true }).click();
   await waitForPredicate(page, () => window.studio.invoke('state').then((r) => !r.value.dirty));
   const disk = JSON.parse(await readFile(join(projectDir, 'project.json'), 'utf8'));
   assert.equal(disk.pages.length, 5);
@@ -145,7 +145,8 @@ try {
     },
     join(moved, 'project.json'),
   );
-  await page.getByRole('button', { name: '打开', exact: true }).click();
+  await page.getByRole('button', { name: '文件', exact: true }).click();
+  await page.getByRole('menuitem', { name: '打开', exact: true }).click();
   assert.equal((await state()).missing.length, 0);
   assert.equal((await state()).canUndo, false);
   await page.screenshot({ path: join(run, 'created.png') });

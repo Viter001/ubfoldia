@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Icon } from './Icons';
 
 export type PreviewChoice = {
   key: 'start' | 'current';
@@ -128,7 +129,8 @@ export function PreviewMenu({ startPageId, currentPageId, onPreview }: PreviewMe
           if (startPageId) onPreview(startPageId);
         }}
       >
-        ▶ 预览
+        <Icon name="play" size={11} />
+        <span>预览</span>
       </button>
       <button
         ref={toggleRef}
@@ -147,7 +149,7 @@ export function PreviewMenu({ startPageId, currentPageId, onPreview }: PreviewMe
           openAt(event.key === 'ArrowUp' ? 'last' : 'first');
         }}
       >
-        <span aria-hidden="true">▾</span>
+        <Icon name="chevron-down" size={11} />
       </button>
       {open && (
         <div

@@ -48,8 +48,8 @@ try {
   await app.evaluate(({ dialog }, path) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
   }, dir);
-  await page.getByRole('tab', { name: '文件', exact: true }).click();
-  await page.getByRole('button', { name: '新建', exact: true }).click();
+  await page.getByRole('button', { name: '文件', exact: true }).click();
+  await page.getByRole('menuitem', { name: '新建', exact: true }).click();
   await page.getByRole('button', { name: '选择位置并创建', exact: true }).click();
   await page.locator('.modal .form-error').filter({ hasText: '已有工程' }).waitFor();
   await page.getByRole('button', { name: '取消', exact: true }).click();

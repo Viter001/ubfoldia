@@ -46,7 +46,10 @@ test('the split preview control exposes visible and accessible labels', () => {
     }),
   );
   assert.match(html, /<div class="preview-control" role="group" aria-label="预览">/);
-  assert.match(html, /class="preview-primary" aria-label="从头预览">▶ 预览<\/button>/);
+  assert.match(
+    html,
+    /class="preview-primary" aria-label="从头预览"><svg[^>]*class="ui-icon"[^>]*>[\s\S]*?<\/svg><span>预览<\/span><\/button>/,
+  );
   assert.match(html, /class="preview-toggle" aria-label="预览选项"/);
   assert.match(html, /aria-haspopup="menu"/);
   assert.match(html, /aria-expanded="false"/);

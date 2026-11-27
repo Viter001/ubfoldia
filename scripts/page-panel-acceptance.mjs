@@ -26,24 +26,33 @@ try {
   page.on('pageerror', (error) => errors.push(error.message));
   await page.locator('.react-flow__node').first().click();
   await page.getByRole('button', { name: /页面编辑/ }).click();
-  const panelTab = page
-    .getByRole('tablist', { name: '命令分组' })
-    .getByRole('tab', { name: '面板', exact: true });
-  await panelTab.click();
-  const ribbon = page.getByRole('tabpanel', { name: '面板', exact: true });
+  const panelTrigger = page.getByRole('button', { name: '面板', exact: true });
+  const panelPopover = page.getByRole('dialog', { name: '面板分区', exact: true });
+  const openPanels = async () => {
+    if (!(await panelPopover.isVisible())) await panelTrigger.click();
+    await panelPopover.waitFor();
+  };
+  const closePanels = async () => {
+    if (await panelPopover.isVisible()) await page.keyboard.press('Escape');
+  };
+  await openPanels();
   const canvas = page.locator('.page-stage');
   const ruler = page.getByTestId('timeline-ruler');
   await canvas.waitFor();
   await ruler.waitFor();
-  const buttons = await ribbon.getByRole('button').allTextContents();
-  console.log('Panel ribbon commands', buttons);
+  const buttons = await panelPopover.getByRole('button').allTextContents();
+  console.log('Panel menu commands', buttons);
   const frame = page.getByTestId('page-h-frame');
-  const toggle = (key) => ribbon.getByTestId('page-h-toggle-' + key).click();
+  const toggle = async (key) => {
+    await openPanels();
+    await panelPopover.getByTestId('page-h-toggle-' + key).click();
+  };
   const revision = () =>
     page.evaluate(async () => (await window.studio.invoke('state')).value.project.revision);
   const before = await revision();
   await toggle('left');
   await toggle('right');
+  await closePanels();
   assert.equal(await frame.locator('.page-h-bar').count(), 1);
   const top = page.getByTestId('page-h-region-top');
   const initial = await top.boundingBox();
@@ -59,7 +68,9 @@ try {
   await toggle('top');
   await toggle('bottom');
   await page.getByTestId('page-h-empty').waitFor();
-  await ribbon.getByTestId('page-h-toggle-all').click();
+  await openPanels();
+  await panelPopover.getByTestId('page-h-toggle-all').click();
+  await closePanels();
   await canvas.waitFor();
   await ruler.waitFor();
   assert.equal(await frame.locator('.page-h-region').count(), 4);
@@ -84,6 +95,7 @@ try {
   assert.ok((await leaf.boundingBox()).height > firstHeight);
   await toggle('top');
   await toggle('top');
+  await closePanels();
   assert.equal(await top.locator('.page-region-leaf').count(), 3);
   const blank = top.locator('.page-region-leaf').last();
   await blank.getByRole('button', { name: '面板操作', exact: true }).click();
@@ -103,7 +115,9 @@ try {
   await sideMenu.getByRole('button', { name: '上下拆分' }).click();
   assert.equal(await side.locator('.page-region-leaf').count(), 2);
   assert.equal(await page.getByRole('button', { name: /布局实验/ }).count(), 0);
-  await ribbon.getByTestId('page-h-reset').click();
+  await openPanels();
+  await panelPopover.getByTestId('page-h-reset').click();
+  await closePanels();
   assert.equal(await top.locator('.page-region-leaf').count(), 1);
   assert.equal(await revision(), before);
   await page.screenshot({ path: join(dir, 'main-page-panels.png') });
@@ -120,17 +134,18 @@ try {
     if (await card.isVisible()) await card.click();
     await page.getByRole('button', { name: /页面编辑/ }).click();
   }
-  await panelTab.click();
+  await openPanels();
   assert.equal(
-    await ribbon.getByTestId('page-h-toggle-right').getAttribute('aria-pressed'),
+    await panelPopover.getByTestId('page-h-toggle-right').getAttribute('aria-pressed'),
     'false',
   );
   await toggle('right');
   await page.getByTestId('page-h-region-right').waitFor();
   assert.equal(
-    await ribbon.getByTestId('page-h-toggle-right').getAttribute('aria-pressed'),
+    await panelPopover.getByTestId('page-h-toggle-right').getAttribute('aria-pressed'),
     'true',
   );
+  await closePanels();
   await page.getByRole('button', { name: /返回流程/ }).click();
   await page.locator('.react-flow__node').first().waitFor();
   assert.deepEqual(errors, []);

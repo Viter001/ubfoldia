@@ -98,7 +98,8 @@ async function assertWindowChrome(page, { title, dirty }) {
 async function toolbarLayout(page) {
   return page.evaluate(() => {
     const toolbar = document.querySelector('.workspace-toolbar');
-    const nav = toolbar?.querySelector(':scope > nav.command-tabs');
+    const left = toolbar?.querySelector(':scope > .toolbar-left');
+    const menus = left?.querySelector('.toolbar-menus');
     const context = toolbar?.querySelector(':scope > .workspace-context');
     const actions = toolbar?.querySelector(':scope > .workspace-actions');
     const workspaceSwitch = actions?.querySelector(':scope > .workspace-switch');
@@ -119,13 +120,10 @@ async function toolbarLayout(page) {
     };
     return {
       topbars: document.querySelectorAll('.topbar').length,
+      ribbons: document.querySelectorAll('#command-ribbon').length,
       toolbars: document.querySelectorAll('.workspace-toolbar').length,
       titlebars: document.querySelectorAll('.window-titlebar').length,
-      navTabs: nav ? nav.querySelectorAll('[role="tab"]').length : 0,
-      navButtons: nav ? nav.querySelectorAll('button').length : 0,
-      navStrayChildren: nav
-        ? [...nav.children].filter((node) => node.tagName !== 'BUTTON').length
-        : -1,
+      menuButtons: menus ? menus.querySelectorAll('.toolbar-menu-trigger').length : 0,
       context: !!context,
       actions: !!actions,
       switches: actions?.querySelectorAll(':scope > .workspace-switch').length ?? -1,
@@ -144,10 +142,9 @@ async function toolbarLayout(page) {
 async function assertFixedPreview(page) {
   const layout = await toolbarLayout(page);
   assert.equal(layout.topbars, 0, 'no duplicate topbar');
-  assert.equal(layout.toolbars, 1, 'one workspace toolbar');
-  assert.equal(layout.navTabs, 7, 'seven tab buttons');
-  assert.equal(layout.navButtons, 7, 'tablist contains only tab buttons');
-  assert.equal(layout.navStrayChildren, 0, 'no context or actions inside the tablist');
+  assert.equal(layout.ribbons, 0, 'no legacy Office ribbon');
+  assert.equal(layout.toolbars, 1, 'one single-row workspace toolbar');
+  assert.equal(layout.menuButtons, 2, 'file and panels menu triggers live in toolbar-menus');
   assert.equal(layout.context, true, 'workspace-context remains in the outer toolbar');
   assert.equal(layout.actions, true, 'workspace-actions remains in the outer toolbar');
   assert.equal(layout.switches, 1, 'one workspace switch');
@@ -216,7 +213,7 @@ try {
   await quit(application);
   application = null;
 
-  // 2. Project title and the single fixed preview entry on every command tab.
+  // 2. Project title, single-row studio toolbar, 文件 menu, and fixed preview entry.
   ({ application, page } = await launch(profile, projectDir));
   await page.getByText('流程工作区', { exact: true }).waitFor();
   let current = await state(page);
@@ -225,28 +222,15 @@ try {
   await assertWindowChrome(page, { title: baseTitle, dirty: false });
   await assertFixedPreview(page);
 
-  for (const tab of ['文件', '开始', '插入', '面板', '转场', '动画', '视图']) {
-    await page.locator('.command-tabs').getByRole('tab', { name: tab, exact: true }).click();
-    await page.locator('#command-ribbon').waitFor();
-    await assertFixedPreview(page);
-    assert.equal(
-      await page.locator('#command-ribbon .ribbon-group[aria-label="预览"]').count(),
-      0,
-      tab + ' has no duplicate preview group',
-    );
-    if (tab === '文件') {
-      for (const name of ['新建', '打开', '保存'])
-        assert.equal(await page.getByRole('button', { name, exact: true }).count(), 1, name);
-    } else {
-      for (const name of ['新建', '打开', '保存'])
-        assert.equal(
-          await page.getByRole('button', { name, exact: true }).count(),
-          0,
-          name + ' only lives in the 文件 ribbon',
-        );
-    }
+  await page.getByRole('button', { name: '文件', exact: true }).click();
+  const fileMenu = page.getByRole('menu', { name: '文件菜单', exact: true });
+  await fileMenu.waitFor();
+  for (const name of ['新建', '打开', '保存']) {
+    assert.equal(await fileMenu.getByRole('menuitem', { name, exact: true }).count(), 1, name);
   }
-  await page.locator('.command-tabs').getByRole('tab', { name: '开始', exact: true }).click();
+  await page.keyboard.press('Escape');
+  assert.equal(await fileMenu.count(), 0, 'Escape closes 文件 menu');
+  await assertFixedPreview(page);
 
   // 3. Disabled states are independent: start page vs. selected page.
   const toggle = page.getByRole('button', { name: '预览选项', exact: true });
@@ -426,7 +410,7 @@ try {
     await saveShot(page, name);
   }
 
-  await page.getByRole('button', { name: '← 返回流程', exact: true }).click();
+  await page.getByRole('button', { name: '返回流程', exact: true }).click();
   await page.locator('.flow-canvas').waitFor();
   await captureResponsive(1440, 1.25, 'toolbar-1440-zoom125.png');
   await captureResponsive(1440, 1.5, 'toolbar-1440-zoom150.png');

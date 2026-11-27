@@ -1923,3 +1923,48 @@
     flex: 0 0 13ch;
   }
 }
+
+/* Timeline visual refinement: semantic track bars, compact single-line heads & subtle stage hint */
+.page-timeline {
+  border-top: 1px solid var(--hairline, var(--border));
+}
+.timeline-head-row {
+  position: relative;
+  padding-left: 10px;
+  border-bottom-color: var(--hairline, var(--border));
+}
+.timeline-head-row::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--track-obj, var(--signal));
+  opacity: 0.85;
+}
+.timeline-head-row.audio::before {
+  background: var(--track-aud, #a896ff);
+}
+.timeline-head-row.hidden-track::before,
+.timeline-head-row.muted::before {
+  opacity: 0.25;
+}
+.timeline-track-select {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 5px;
+}
+.timeline-track-index {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.editor-canvas > .timeline-host .page-stage .canvas-hint {
+  border: 1px solid var(--hairline, var(--border));
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  opacity: 0.72;
+}

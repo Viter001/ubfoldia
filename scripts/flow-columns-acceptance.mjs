@@ -209,7 +209,6 @@ try {
     `source dot is 20px or larger: ${JSON.stringify(sourceDot)}`,
   );
   assert.match(sourceDot.label ?? '', /出口拖出连线/);
-  await page.locator('.command-tabs').getByRole('tab', { name: '视图', exact: true }).click();
   await page.getByRole('button', { name: '适应画布', exact: true }).click();
   await page.waitForTimeout(300);
   const sourceBox = await sourceHandle.boundingBox();
@@ -243,7 +242,6 @@ try {
     sourceExit.target,
     'undo restores the previous connection target',
   );
-  await page.locator('.command-tabs').getByRole('tab', { name: '开始', exact: true }).click();
 
   const batchA = fork;
   const batchB = opened.project.pages.find((item) => item.name === '走向山谷');
@@ -359,7 +357,6 @@ try {
   const overlapToggle = page.getByLabel('允许卡片重叠', { exact: true });
   assert.equal(await overlapToggle.isChecked(), false);
   await overlapToggle.check();
-  await page.locator('.command-tabs').getByRole('tab', { name: '视图', exact: true }).click();
   await page.getByRole('button', { name: '适应画布', exact: true }).click();
   await page.waitForTimeout(300);
 
@@ -437,54 +434,18 @@ try {
   assert.ok(Math.abs(reopenedProjection.y - reopenedPage.position.y) < 0.01);
   await screenshot('flow-reopened.png');
 
-  // 6. Collapse gives the canvas the ribbon's height; tabs, work area and
-  //    preview stay reachable, and both click and keyboard expand again.
-  const canvas = page.locator('.flow-canvas');
-  const heightBefore = (await canvas.boundingBox()).height;
-  const activeTab = page.locator('.command-tabs [role="tab"][aria-selected="true"]');
-  await activeTab.click();
-  assert.equal(await page.locator('#command-ribbon').isVisible(), false, 'tabpanel is hidden');
-  assert.equal(await activeTab.getAttribute('aria-expanded'), 'false');
-  const heightAfter = (await canvas.boundingBox()).height;
-  assert.ok(
-    heightAfter > heightBefore + 20,
-    `collapse grows canvas: ${heightBefore} -> ${heightAfter}`,
-  );
-  assert.equal(
-    await page.locator('.command-tabs').getByRole('tab', { name: '转场', exact: true }).isVisible(),
-    true,
-  );
+  // 6. Scheme 2 single-row studio toolbar maximizes canvas height; 文件 menu and
+  //    preview stay directly reachable.
+  assert.equal(await page.locator('#command-ribbon').count(), 0, 'legacy Office ribbon removed');
+  const toolbarHeight = (await page.locator('.workspace-toolbar').boundingBox()).height;
+  assert.ok(toolbarHeight <= 42, `compact single-row toolbar: ${toolbarHeight}px`);
   assert.equal(await page.getByRole('button', { name: '从头预览', exact: true }).isVisible(), true);
-  await screenshot('flow-ribbon-collapsed.png');
-
-  await page.locator('.command-tabs').getByRole('tab', { name: '转场', exact: true }).click();
-  await page.locator('#command-ribbon .ribbon-group[aria-label="页面转场"]').waitFor();
-  assert.equal(
-    await page
-      .locator('.command-tabs')
-      .getByRole('tab', { name: '转场', exact: true })
-      .getAttribute('aria-expanded'),
-    'true',
-  );
-
-  await page.locator('.command-tabs').getByRole('tab', { name: '转场', exact: true }).click();
-  assert.equal(await page.locator('#command-ribbon').isVisible(), false);
-  await page.locator('.command-tabs').getByRole('tab', { name: '转场', exact: true }).focus();
-  await page.keyboard.press('ArrowRight');
-  await page.locator('#command-ribbon .command-tools[aria-label="动画命令"]').waitFor();
-  assert.equal(
-    await page
-      .locator('.command-tabs')
-      .getByRole('tab', { name: '动画', exact: true })
-      .getAttribute('aria-expanded'),
-    'true',
-  );
-  await screenshot('flow-ribbon-expanded.png');
-
-  await page.locator('.command-tabs').getByRole('tab', { name: '动画', exact: true }).click();
+  await page.getByRole('button', { name: '文件', exact: true }).click();
+  await page.getByRole('menu', { name: '文件菜单', exact: true }).waitFor();
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '从头预览', exact: true }).click();
   await page.locator('.app.player-shell').waitFor();
-  await screenshot('flow-preview-while-collapsed.png');
+  await screenshot('flow-preview-compact-toolbar.png');
   await page.getByRole('button', { name: '退出预览 Esc' }).click();
   await page.locator('.flow-canvas').waitFor();
   await screenshot('flow-after-preview.png');
@@ -532,14 +493,14 @@ try {
           reopened: reopenedPage.position,
           connectionsUnchanged: true,
         },
-        collapse: { heightBefore, heightAfter },
+        toolbar: { singleRow: true, toolbarHeight },
       },
       null,
       2,
     ),
   );
   console.log(
-    'PASS flow columns, 20px connection dots and drag, minimap, flat columns, batch edit/drag/undo, four edge classes, save/reopen, ribbon collapse',
+    'PASS flow columns, 20px connection dots and drag, minimap, flat columns, batch edit/drag/undo, four edge classes, save/reopen, single-row toolbar',
     run,
   );
 } finally {

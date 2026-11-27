@@ -22,7 +22,7 @@ import { issues, type Page, type Project } from '../core/project';
 import { Scene } from './Scene';
 import {
   EDGE_CYCLE_NOTE,
-  EDGE_DIRECTION_COLORS,
+  EDGE_DIRECTION_CSS,
   EDGE_DIRECTION_LEGEND,
   createEdgeClassifier,
 } from './edge-direction';
@@ -74,8 +74,8 @@ function PageCard({ data, selected }: NodeProps<Node<CardData>>) {
         </span>
         <strong>{page.name}</strong>
         {project.startPageId === page.id && <span className="start-tag">起点</span>}
+        <span className="page-level">第 {level} 层</span>
       </div>
-      <div className="page-level">第 {level} 层</div>
       <div className="card-preview" onDoubleClick={() => onEdit(page.id)}>
         <Scene project={project} page={page} missing={missing} />
       </div>
@@ -134,7 +134,7 @@ function FlowColumns({ project }: { project: Project }) {
   const range = flowColumnRange({ viewport, width, height, positions });
   const zoom = viewport.zoom > 0 ? viewport.zoom : 1;
   const visibleTop = -viewport.y / zoom;
-  const labelTop = Math.max(range.top, visibleTop) + 8 / zoom;
+  const labelTop = Math.max(range.top, visibleTop) + 48 / zoom;
   const columns = [];
   for (let index = range.start; index <= range.end; index++) columns.push(index);
 
@@ -265,24 +265,29 @@ export function FlowWorkspace({
 
   useEffect(() => {
     const warnings = issues(project);
-    setNodes(
-      project.pages.map((p) => ({
-        id: p.id,
-        type: 'page',
-        // Old projects keep their stored x; the canvas only projects it onto
-        // the nearest column. Nothing is written until the user drags.
-        position: { x: snapXToColumn(p.position.x), y: p.position.y },
-        selected: selectedPageIds.includes(p.id),
-        data: {
-          page: p,
-          project,
-          warnings: warnings.get(p.id) ?? [],
-          missing,
-          level: levelForX(p.position.x),
-          onEdit: onEditPage,
-        },
-      })),
-    );
+    setNodes((prev) => {
+      const prevById = new Map(prev.map((node) => [node.id, node]));
+      return project.pages.map((p) => {
+        const existing = prevById.get(p.id);
+        return {
+          ...(existing?.measured ? { measured: existing.measured } : {}),
+          id: p.id,
+          type: 'page',
+          // Old projects keep their stored x; the canvas only projects it onto
+          // the nearest column. Nothing is written until the user drags.
+          position: { x: snapXToColumn(p.position.x), y: p.position.y },
+          selected: selectedPageIds.includes(p.id),
+          data: {
+            page: p,
+            project,
+            warnings: warnings.get(p.id) ?? [],
+            missing,
+            level: levelForX(p.position.x),
+            onEdit: onEditPage,
+          },
+        };
+      });
+    });
   }, [project, selectedPageIds, missing, onEditPage]);
 
   const viewportBounds = useMemo(() => {
@@ -318,7 +323,7 @@ export function FlowWorkspace({
         .filter((e) => e.target)
         .map((e) => {
           const direction = classify(p.id, e.target!);
-          const stroke = EDGE_DIRECTION_COLORS[direction];
+          const stroke = EDGE_DIRECTION_CSS[direction];
           const selected = e.id === selectedEdgeId;
           return {
             id: e.id,
@@ -331,7 +336,15 @@ export function FlowWorkspace({
             className: selected ? 'edge-selected' : undefined,
             data: { direction },
             style: { stroke, strokeWidth: selected ? 3 : 2 },
-            labelStyle: { fill: stroke, fontWeight: selected ? 700 : 400 },
+            labelStyle: { fill: stroke, fontWeight: selected ? 700 : 500, fontSize: 11 },
+            labelBgStyle: {
+              fill: 'var(--edge-label-bg)',
+              fillOpacity: 0.94,
+              stroke: 'var(--hairline)',
+              strokeWidth: 1,
+            },
+            labelBgPadding: [6, 3] as [number, number],
+            labelBgBorderRadius: 4,
             markerEnd: { type: 'arrowclosed' as any, color: stroke },
           };
         }),
@@ -648,7 +661,7 @@ export function FlowWorkspace({
       <div className="flow-legend" aria-label="连线方向图例">
         {EDGE_DIRECTION_LEGEND.map(({ direction, label }) => (
           <span key={direction} data-direction={direction}>
-            <i style={{ background: EDGE_DIRECTION_COLORS[direction] }} />
+            <i style={{ background: EDGE_DIRECTION_CSS[direction] }} />
             {label}
           </span>
         ))}

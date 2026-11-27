@@ -30,7 +30,7 @@ async function launch() {
   page.setDefaultTimeout(15000);
   page.on('pageerror', (error) => errors.push(error.message));
   await page.locator('.workspace-shell').waitFor();
-  await mode('◇ 流程编排');
+  await mode('流程编排');
 }
 async function state() {
   return page.evaluate(async () => {
@@ -55,7 +55,7 @@ async function shot(name) {
   );
   await writeFile(join(run, name + '.png'), Buffer.from(png, 'base64'));
 }
-const PRESET_NAMES = { '▣ 页面编辑': '编辑', '◇ 流程编排': '流程' };
+const PRESET_NAMES = { 页面编辑: '编辑', 流程编排: '流程' };
 const SIDE_NAMES = { left: '左侧', right: '右侧' };
 async function mode(name) {
   const button = page.getByRole('button', { name, exact: true }).first();
@@ -74,9 +74,9 @@ async function expand(side) {
   await page.getByRole('button', { name: '展开' + SIDE_NAMES[side] + '栏', exact: true }).click();
 }
 async function expandPage(side) {
-  await page.getByRole('tab', { name: '面板', exact: true }).click();
+  await page.getByRole('button', { name: '面板', exact: true }).click();
   await page.getByTestId('page-h-toggle-' + side).click();
-  await page.getByRole('tab', { name: '开始', exact: true }).click();
+  await page.keyboard.press('Escape');
 }
 async function resetLayout() {
   await page.getByRole('button', { name: '工作区', exact: true }).click();
@@ -101,7 +101,7 @@ try {
   await collapse('right');
   assert.equal(await divider.count(), 0);
   await expand('right');
-  await mode('▣ 页面编辑');
+  await mode('页面编辑');
   await page.getByRole('tab', { name: '音频', exact: true }).click();
   await page
     .getByRole('tabpanel', { name: '音频', exact: true })
@@ -123,12 +123,12 @@ try {
     .getByRole('tab', { name: '素材', exact: true })
     .click();
   await shot('page-audio');
-  await mode('◇ 流程编排');
+  await mode('流程编排');
   assert.equal(
     await page.getByRole('tab', { name: 'Agent', exact: true }).getAttribute('aria-selected'),
     'true',
   );
-  await mode('▣ 页面编辑');
+  await mode('页面编辑');
   assert.equal(
     await page.getByRole('tab', { name: '音频', exact: true }).getAttribute('aria-selected'),
     'true',
@@ -174,7 +174,7 @@ try {
     await page.getByRole('tab', { name: 'Agent', exact: true }).getAttribute('aria-selected'),
     'true',
   );
-  await mode('▣ 页面编辑');
+  await mode('页面编辑');
   await expandPage('left');
   await expandPage('right');
   assert.equal(
@@ -193,7 +193,7 @@ try {
   await page.evaluate((key) => localStorage.setItem(key, '{corrupt'), key);
   await page.reload();
   await page.locator('.workspace-shell').waitFor();
-  await mode('◇ 流程编排');
+  await mode('流程编排');
   assert.equal(
     await page.getByRole('tab', { name: '页面与出口', exact: true }).getAttribute('aria-selected'),
     'true',
