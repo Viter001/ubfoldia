@@ -255,14 +255,21 @@ try {
   );
   console.log('Transition patched', JSON.stringify(tuned.transition));
 
-  // 8. Layer entry fade lives in the right inspector 效果 panel.
+  // 8. Layer entry fade lives in the center-bottom 效果控件 panel.
   const layerRow = page
     .locator('.library .layer-row .layer-name')
     .filter({ hasText: '森林插画 1' });
   await layerRow.click();
-  await page.getByRole('tab', { name: '效果', exact: true }).click();
-  const fadeToggle = page.getByRole('checkbox', { name: /进场淡入/ });
-  await fadeToggle.check();
+  await page.getByRole('tab', { name: '效果控件', exact: true }).click();
+  await page.getByTestId('effects-panel').waitFor();
+  const fadeGroup = page.locator('[data-effect-group="fade"]');
+  if ((await fadeGroup.count()) === 0) {
+    await page.getByTestId('effects-add-effect').click();
+    await page.getByRole('menuitem', { name: /进场淡入/ }).click();
+  } else {
+    const fadeToggle = page.getByRole('checkbox', { name: '启用进场淡入', exact: true });
+    if (!(await fadeToggle.isChecked())) await fadeToggle.check();
+  }
   const layerName = '森林插画 1';
   await waitForPage(
     (current) =>

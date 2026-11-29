@@ -276,7 +276,7 @@ export function PageRegionTree({
                                     place(activeBottom, 'hidden');
                                   }}
                                 >
-                                  关闭面板
+                                  关闭当前标签
                                 </button>
                                 <button
                                   type="button"

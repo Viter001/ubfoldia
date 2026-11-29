@@ -579,7 +579,8 @@ const reviewLayout = (): WorkspaceLayout => ({
   ...defaults('page'),
   leftCollapsed: true,
   rightCollapsed: true,
-  // Review hides both side groups but keeps the canvas and the center-bottom tab group.
+  // Review keeps only the canvas: the H sides and the center-bottom tab group are collapsed.
+  bottomCollapsed: true,
 });
 
 const BUILTIN_DEFINITIONS: Array<{

@@ -429,7 +429,7 @@ test('builtin presets save, override, reset to factory and restore review', () =
   assert.ok(review);
   assert.equal(review.layout.leftCollapsed, true);
   assert.equal(review.layout.rightCollapsed, true);
-  assert.equal(review.layout.bottomCollapsed, undefined, 'review keeps the center-bottom group');
+  assert.equal(review.layout.bottomCollapsed, true, 'review collapses the center-bottom group');
   assert.deepEqual(review.layout.bottomPanels, ['timeline', 'effects']);
   assert.deepEqual(review.layout.leftPanels, defaults('page').leftPanels);
 

@@ -49,12 +49,14 @@ try {
   page.setDefaultTimeout(8000);
   await page.getByRole('button', { name: '从头预览', exact: true }).click();
   const previewLayer = page.locator('.player [data-layer="clip-A"]');
-  const opacity = await previewLayer.evaluate(async (element) => {
-    const animations = element.getAnimations();
-    if (!animations.length) throw Error('未触发淡入');
-    await Promise.all(animations.map((animation) => animation.finished));
-    return Number(getComputedStyle(element).opacity);
+  await previewLayer.waitFor();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.player [data-layer="clip-A"]');
+    return el && Math.abs(Number(getComputedStyle(el).opacity) - 0.25) < 0.01;
   });
+  const opacity = await previewLayer.evaluate((element) =>
+    Number(getComputedStyle(element).opacity),
+  );
   assert.equal(opacity, 0.25);
   await page.getByRole('button', { name: '退出预览 Esc' }).click();
   await page.locator('.react-flow__node').first().click();

@@ -216,12 +216,24 @@ try {
   await head.click({ button: 'right' });
   await child.getByRole('menuitem', { name: '删除轨道' }).click();
   await child.getByTestId('timeline-object-track-head').nth(3).waitFor({ state: 'detached' });
-  assert.equal(await bottom.count(), 0);
-  assert.ok((await top.boundingBox()).height > height + 30);
+  // With effects still parked in center-bottom, detaching the timeline keeps the host alive.
+  assert.equal(await bottom.count(), 1);
+  await page.getByTestId('effects-panel').waitFor();
   const compact = page.getByRole('slider', { name: '紧凑播放头' });
   await compact.focus();
   await compact.press('ArrowRight');
   assert.ok(Number(await compact.inputValue()) > 0);
+  await child.getByRole('button', { name: '回停时间线' }).click();
+  await bottom.getByTestId('page-timeline').waitFor();
+
+  // Removing effects leaves timeline as the sole center-bottom module, so detaching collapses bottom.
+  await bottom.getByRole('tab', { name: '效果控件', exact: true }).click();
+  await bottom.getByRole('button', { name: '面板操作', exact: true }).click();
+  await page.getByRole('button', { name: '关闭当前标签', exact: true }).click();
+  await bottom.getByTestId('page-timeline').waitFor();
+  child = await detach();
+  assert.equal(await bottom.count(), 0);
+  assert.ok((await top.boundingBox()).height > height + 30);
   await child.getByRole('button', { name: '回停时间线' }).click();
   await bottom.waitFor();
   await bottom.getByRole('button', { name: '添加分格' }).click();

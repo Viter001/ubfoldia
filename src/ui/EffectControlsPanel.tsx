@@ -50,12 +50,13 @@ import {
 } from './timeline-scale';
 
 const LEFT_WIDTH_KEY = 'ubfoldia.effects.leftWidth.v1';
-const DEFAULT_LEFT_WIDTH = 340;
+const DEFAULT_LEFT_WIDTH = 368;
 const MIN_LEFT_WIDTH = 240;
 const MIN_RIGHT_WIDTH = 220;
 const NARROW_THRESHOLD = 460;
 const SNAP_THRESHOLD_PX = 6;
 const MIN_VIEW_SPAN = 0.25;
+const LANE_INSET = 12;
 
 type LaneKeyframe = {
   property: AnimatableProperty;
@@ -496,18 +497,20 @@ export function EffectControlsPanel({
   const rangeMin = 0;
   const rangeMax = Math.max(extent, clipEnd + 1, view.end, time + 0.5, 4);
   const viewSpan = Math.max(MIN_VIEW_SPAN, view.end - view.start);
-  const pxPerSecond = rightWidth > 0 ? rightWidth / viewSpan : 100;
+  const usableRightWidth = Math.max(120, rightWidth - LANE_INSET * 2);
+  const pxPerSecond = rightWidth > 0 ? usableRightWidth / viewSpan : 100;
   const { ticks, minorTicks } = useMemo(
     () => buildTimelineTicks(view.start, view.end, pxPerSecond),
     [view.start, view.end, pxPerSecond],
   );
 
   const timeToX = useCallback(
-    (seconds: number) => (seconds - view.start) * pxPerSecond,
+    (seconds: number) => LANE_INSET + (seconds - view.start) * pxPerSecond,
     [view.start, pxPerSecond],
   );
   const xToTime = useCallback(
-    (x: number) => clamp(roundMilliseconds(view.start + x / pxPerSecond), 0, PAGE_TIME_LIMIT),
+    (x: number) =>
+      clamp(roundMilliseconds(view.start + (x - LANE_INSET) / pxPerSecond), 0, PAGE_TIME_LIMIT),
     [view.start, pxPerSecond],
   );
 
@@ -721,7 +724,7 @@ export function EffectControlsPanel({
       (Math.abs(event.deltaY) > 0 && event.currentTarget === rightRulerRef.current)
     ) {
       event.preventDefault();
-      const anchorRatio = localX / rightWidth;
+      const anchorRatio = clamp((localX - LANE_INSET) / usableRightWidth, 0, 1);
       const anchorTime = view.start + anchorRatio * viewSpan;
       const factor = event.deltaY > 0 ? 1.2 : 1 / 1.2;
       const nextSpan = clamp(viewSpan * factor, MIN_VIEW_SPAN, Math.max(rangeMax, MIN_VIEW_SPAN));
@@ -1228,11 +1231,6 @@ export function EffectControlsPanel({
           )}
         </div>
         <div className="effects-header-right" ref={addMenuRef}>
-          {isNarrow && (
-            <span className="effects-narrow-hint" title="移至中下区或拖宽面板以查看关键帧时间线">
-              宽屏显示时间线
-            </span>
-          )}
           <button
             type="button"
             className="effects-add-btn"
@@ -1295,7 +1293,9 @@ export function EffectControlsPanel({
         <div className="effects-subhead-left">
           <span>图层效果</span>
           <small>
-            {formatSeconds(clipStart)} – {layer.duration === null ? '页尾' : formatSeconds(clipEnd)}
+            {isNarrow
+              ? '拖宽面板查看关键帧时间线'
+              : `${formatSeconds(clipStart)} – ${layer.duration === null ? '页尾' : formatSeconds(clipEnd)}`}
           </small>
         </div>
         {!isNarrow && (

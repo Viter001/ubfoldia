@@ -6,7 +6,7 @@
 
 | 模块 ID | 文档 | 状态 | 页面职责 |
 | --- | --- | --- | --- |
-| `effects` | [effects.md](effects.md) | 初稿待讨论 | 效果栈、参数、属性级关键帧入口 |
+| `effects` | [effects.md](effects.md) | 第一版已实现（待 001 桌面复验） | PR 风格双栏效果控件：左侧属性树／秒表／数值滑调，右侧片段关键帧迷你时间线与 5 种缓动预设 |
 | `timeline` | [timeline.md](timeline.md) | 初稿待讨论 | 播放头、轨道、关键帧和时间范围 |
 | `page-canvas` | `page-canvas.md`（计划） | 待设计 | 页面画面、选中、拖动和直接操作 |
 | `layers` | `layers.md`（计划） | 待设计 | 图层顺序、显示和选择 |

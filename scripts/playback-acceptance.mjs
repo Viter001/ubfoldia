@@ -89,13 +89,10 @@ try {
       window.__audios.length >= 6 &&
       window.__audios.slice(-2).every((a) => a.currentTime > 0 && a.currentTime < 1),
   );
-  assert.ok(
-    await page
-      .locator('.player-stage .layer')
-      .evaluateAll((layers) =>
-        layers.some((l) => getComputedStyle(l).animationDuration === '0.6s'),
-      ),
-  );
+  await page.waitForFunction(() => {
+    const layers = [...document.querySelectorAll('.player-stage .layer')];
+    return layers.length > 0 && layers.every((l) => Number(getComputedStyle(l).opacity) >= 0.99);
+  });
   await page.getByRole('button', { name: '退出预览 Esc' }).click();
   assert.ok(await page.evaluate(() => window.__audios.every((a) => a.paused)));
   assert.equal(await page.locator('.player-scene').count(), 0);

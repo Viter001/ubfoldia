@@ -38,6 +38,7 @@ try {
   const ruler = page.getByTestId('timeline-ruler');
   const left = page.getByTestId('page-h-region-left');
   const right = page.getByTestId('page-h-region-right');
+  const bottom = page.getByTestId('page-h-region-bottom');
 
   async function shot(name) {
     const png = await app.evaluate(async ({ BrowserWindow }) =>
@@ -92,7 +93,7 @@ try {
     await page.mouse.up();
   }
 
-  const effectLeaf = () => left.locator('.page-region-leaf[data-page-modules*="animation"]');
+  const effectLeaf = () => left.locator('.page-region-leaf[data-page-modules*="effects"]');
   const blankLeaf = () => left.locator('.page-region-leaf.page-region-blank');
 
   await page.locator('.react-flow__node').first().click();
@@ -110,53 +111,54 @@ try {
   assert.equal(await blankLeaf().getAttribute('data-module-drop'), 'leaf');
   await shot('01-blank-leaf');
 
-  // 2. Real pointer drag from the side tab group into the blank leaf.
-  await drag(right.getByRole('tab', { name: '效果', exact: true }), blankLeaf());
+  // 2. Real pointer drag from the center-bottom tab group into the blank leaf.
+  await drag(bottom.getByRole('tab', { name: '效果控件', exact: true }), blankLeaf());
   await effectLeaf().waitFor();
-  let effectTab = effectLeaf().getByRole('tab', { name: '效果', exact: true });
+  let effectTab = effectLeaf().getByRole('tab', { name: '效果控件', exact: true });
   assert.equal(await effectTab.getAttribute('aria-selected'), 'true');
-  assert.equal(await right.getByRole('tab', { name: '效果', exact: true }).count(), 0);
+  assert.equal(await bottom.getByRole('tab', { name: '效果控件', exact: true }).count(), 0);
   let stored = (await saved()).page;
-  assert.deepEqual(hostedModules(stored.regionTrees?.left), ['animation']);
-  assert.equal(stored.rightPanels.includes('animation'), false);
-  assert.equal(stored.leftPanels.includes('animation'), false);
+  assert.deepEqual(hostedModules(stored.regionTrees?.left), ['effects']);
+  assert.equal((stored.bottomPanels ?? []).includes('effects'), false);
+  assert.equal(stored.rightPanels.includes('effects'), false);
+  assert.equal(stored.leftPanels.includes('effects'), false);
   await shot('02-drag-from-group');
 
   // 3. Drag that tab back out to the right group: the leaf blanks, the group activates.
   await drag(effectTab, right.locator('.workspace-panel-group'));
-  const rightEffect = right.getByRole('tab', { name: '效果', exact: true });
+  const rightEffect = right.getByRole('tab', { name: '效果控件', exact: true });
   await rightEffect.waitFor();
   assert.equal(await rightEffect.getAttribute('aria-selected'), 'true');
   await blankLeaf().waitFor();
   assert.equal(await left.locator('[data-page-module]').count(), 0);
   stored = (await saved()).page;
   assert.deepEqual(hostedModules(stored.regionTrees?.left), []);
-  assert.ok(stored.rightPanels.includes('animation'));
-  assert.equal(stored.rightTab, 'animation');
+  assert.ok(stored.rightPanels.includes('effects'));
+  assert.equal(stored.rightTab, 'effects');
   await shot('03-drag-back');
 
-  // 4. Menu migration still moves 效果 into the blank leaf.
+  // 4. Menu migration still moves 效果控件 into the blank leaf.
   const menu = await openBlankMenu(blankLeaf());
   await menu.getByText('迁入模块', { exact: true }).waitFor();
-  await menu.getByRole('button', { name: /效果/ }).click();
+  await menu.getByRole('button', { name: /效果控件/ }).click();
   await effectLeaf().waitFor();
-  effectTab = effectLeaf().getByRole('tab', { name: '效果', exact: true });
+  effectTab = effectLeaf().getByRole('tab', { name: '效果控件', exact: true });
   assert.equal(await effectTab.getAttribute('aria-selected'), 'true');
-  assert.equal(await right.getByRole('tab', { name: '效果', exact: true }).count(), 0);
-  assert.equal(await left.locator('[data-page-module="animation"]').count(), 1);
+  assert.equal(await right.getByRole('tab', { name: '效果控件', exact: true }).count(), 0);
+  assert.equal(await left.locator('[data-page-module="effects"]').count(), 1);
   stored = (await saved()).page;
-  assert.deepEqual(hostedModules(stored.regionTrees?.left), ['animation']);
-  assert.equal(stored.rightPanels.includes('animation'), false);
-  assert.equal(stored.leftPanels.includes('animation'), false);
+  assert.deepEqual(hostedModules(stored.regionTrees?.left), ['effects']);
+  assert.equal(stored.rightPanels.includes('effects'), false);
+  assert.equal(stored.leftPanels.includes('effects'), false);
   await shot('04-menu-migration');
 
   // 5. Reload keeps the leaf group and leaves the canvas/timeline usable.
   await page.reload();
   await ensurePageEditor();
   await effectLeaf().waitFor();
-  effectTab = effectLeaf().getByRole('tab', { name: '效果', exact: true });
+  effectTab = effectLeaf().getByRole('tab', { name: '效果控件', exact: true });
   assert.equal(await effectTab.getAttribute('aria-selected'), 'true');
-  assert.equal(await right.getByRole('tab', { name: '效果', exact: true }).count(), 0);
+  assert.equal(await right.getByRole('tab', { name: '效果控件', exact: true }).count(), 0);
   await canvas.click({ position: { x: 40, y: 40 } });
   assert.equal(await ruler.isVisible(), true);
   await shot('05-reload-after-menu');
@@ -171,7 +173,7 @@ try {
   assert.equal(await audioPanel.isVisible(), true);
   await left.getByRole('tab', { name: '图层', exact: true }).click();
   await left.locator('.library').waitFor();
-  assert.equal(await left.locator('[data-page-module="animation"]').count(), 1);
+  assert.equal(await left.locator('[data-page-module="effects"]').count(), 1);
   await shot('06-tab-clicks');
 
   // 7. A second module dropped into the occupied leaf joins its tab group and activates.
@@ -181,21 +183,21 @@ try {
   assert.equal(await audioLeafTab.getAttribute('aria-selected'), 'true');
   assert.equal(await effectLeaf().getByRole('tab').count(), 2);
   assert.equal(await left.locator('[data-page-module="audio"]').count(), 1);
-  assert.equal(await left.locator('[data-page-module="animation"]').count(), 0);
+  assert.equal(await left.locator('[data-page-module="effects"]').count(), 0);
   stored = (await saved()).page;
-  assert.deepEqual(hostedModules(stored.regionTrees?.left), ['animation', 'audio']);
+  assert.deepEqual(hostedModules(stored.regionTrees?.left), ['effects', 'audio']);
   assert.equal(stored.rightPanels.includes('audio'), false);
   assert.equal(stored.leftPanels.includes('audio'), false);
   await shot('07-second-tab');
 
   // 8. Clicking the first tab activates it again without moving the tab order.
-  await effectLeaf().getByRole('tab', { name: '效果', exact: true }).click();
-  await left.locator('[data-page-module="animation"]').waitFor();
+  await effectLeaf().getByRole('tab', { name: '效果控件', exact: true }).click();
+  await left.locator('[data-page-module="effects"]').waitFor();
   assert.equal(await effectLeaf().getByRole('tab').count(), 2);
   assert.equal(await left.locator('[data-page-module="audio"]').count(), 0);
   await shot('08-activate-first-tab');
 
-  // 9. Drag 音频 back out; the leaf group keeps 效果 and the right group shows 音频.
+  // 9. Drag 音频 back out; the leaf group keeps 效果控件 and the right group shows 音频.
   await drag(
     effectLeaf().getByRole('tab', { name: '音频', exact: true }),
     right.locator('.workspace-panel-group'),
@@ -206,14 +208,14 @@ try {
   assert.equal(await effectLeaf().getByRole('tab').count(), 1);
   assert.equal(
     await effectLeaf()
-      .getByRole('tab', { name: '效果', exact: true })
+      .getByRole('tab', { name: '效果控件', exact: true })
       .getAttribute('aria-selected'),
     'true',
   );
   stored = (await saved()).page;
-  assert.deepEqual(hostedModules(stored.regionTrees?.left), ['animation']);
+  assert.deepEqual(hostedModules(stored.regionTrees?.left), ['effects']);
   assert.ok(stored.rightPanels.includes('audio'));
-  assert.equal(await left.locator('[data-page-module="animation"]').count(), 1);
+  assert.equal(await left.locator('[data-page-module="effects"]').count(), 1);
   await shot('09-drag-second-tab-out');
 
   // 10. Reload restores the group and the tab that left it.
@@ -223,7 +225,7 @@ try {
   assert.equal(await effectLeaf().getByRole('tab').count(), 1);
   assert.equal(
     await effectLeaf()
-      .getByRole('tab', { name: '效果', exact: true })
+      .getByRole('tab', { name: '效果控件', exact: true })
       .getAttribute('aria-selected'),
     'true',
   );
@@ -231,7 +233,7 @@ try {
     await right.getByRole('tab', { name: '音频', exact: true }).getAttribute('aria-selected'),
     'true',
   );
-  assert.equal(await left.locator('[data-page-module="animation"]').count(), 1);
+  assert.equal(await left.locator('[data-page-module="effects"]').count(), 1);
   await canvas.click({ position: { x: 60, y: 60 } });
   assert.equal(await ruler.isVisible(), true);
 
@@ -253,7 +255,7 @@ try {
   // 12. Reload restores both drag results and the canvas/timeline stay usable.
   await page.reload();
   await ensurePageEditor();
-  await left.locator('[data-page-module="animation"]').waitFor();
+  await left.locator('[data-page-module="effects"]').waitFor();
   const reloadedTransition = left.getByRole('tab', { name: '转场', exact: true });
   await reloadedTransition.waitFor();
   assert.equal(await reloadedTransition.getAttribute('aria-selected'), 'true');
@@ -273,12 +275,12 @@ try {
   assert.equal(await left.count(), 0);
   await toggleLeft.click();
   await page.keyboard.press('Escape');
-  await left.locator('[data-page-module="animation"]').waitFor();
+  await left.locator('[data-page-module="effects"]').waitFor();
   assert.equal(await effectLeaf().getByRole('tab').count(), 1);
   assert.equal(await canvas.isVisible(), true);
   assert.equal(await ruler.isVisible(), true);
 
-  // 14. Old v2 layouts without leaf modules still load as blank split panels.
+  // 14. Old v2 layouts without bottomPanels migrate legacy `animation` into center-bottom `effects`.
   await page.evaluate((key) => {
     const stored = JSON.parse(localStorage.getItem(key));
     const strip = (node) =>
@@ -294,6 +296,8 @@ try {
       stored.page.regionTrees[region] = strip(stored.page.regionTrees[region]);
     stored.page.leftPanels = ['layers', 'assets'];
     stored.page.rightPanels = ['page', 'layer', 'transition', 'animation', 'audio'];
+    delete stored.page.bottomPanels;
+    delete stored.page.bottomTab;
     stored.page.leftTab = 'layers';
     stored.page.rightTab = 'page';
     localStorage.setItem(key, JSON.stringify(stored));
@@ -302,13 +306,13 @@ try {
   await ensurePageEditor();
   assert.equal(await left.locator('[data-page-module]').count(), 0);
   assert.ok((await left.locator('.page-region-leaf').count()) >= 2);
-  await right.getByRole('tab', { name: '效果', exact: true }).waitFor();
+  await bottom.getByRole('tab', { name: '效果控件', exact: true }).waitFor();
   await right.getByRole('tab', { name: '音频', exact: true }).waitFor();
   await shot('12-old-layout');
 
   assert.deepEqual(errors, []);
   console.log(
-    'PASS: menu migration, real 效果 drag in/out, second tab into an occupied leaf, activation, reload, group drag, tab clicks, region close/restore, old layout. Evidence: ' +
+    'PASS: menu migration, real 效果控件 drag in/out, second tab into an occupied leaf, activation, reload, group drag, tab clicks, region close/restore, old layout. Evidence: ' +
       dir,
   );
 } catch (error) {
