@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  bottomKeepsHost,
   pageRegionVisibility,
   resetPageFrame,
   restorePageRegion,
@@ -71,13 +72,23 @@ test('restoring an empty right region rehomes a panel once and preserves the oth
 test('panel registry and per-mode defaults define the page and flow layout', () => {
   assert.deepEqual(
     PANEL_REGISTRY.map((panel) => panel.id),
-    ['layers', 'assets', 'page', 'layer', 'transition', 'animation', 'audio', 'agent'],
+    ['layers', 'assets', 'page', 'layer', 'transition', 'effects', 'audio', 'agent', 'timeline'],
   );
   const pagePanel = PANEL_REGISTRY.find((panel) => panel.id === 'page');
   assert.ok(pagePanel);
   assert.equal(pagePanel.title, '页面属性');
   assert.deepEqual(pagePanel.modes, ['page', 'flow']);
   assert.equal(pagePanel.defaultSide, 'right');
+  const effects = PANEL_REGISTRY.find((panel) => panel.id === 'effects');
+  assert.ok(effects);
+  assert.equal(effects.title, '效果控件');
+  assert.equal(effects.defaultSide, 'bottom');
+  assert.equal(effects.pinnedRegion, undefined);
+  const timeline = PANEL_REGISTRY.find((panel) => panel.id === 'timeline');
+  assert.ok(timeline);
+  assert.equal(timeline.title, '时间线');
+  assert.equal(timeline.defaultSide, 'bottom');
+  assert.equal(timeline.pinnedRegion, 'bottom');
   assert.deepEqual(
     PANEL_REGISTRY.filter((panel) => panel.modes.includes('flow')).map((panel) => panel.id),
     ['page', 'agent'],
@@ -89,9 +100,11 @@ test('panel registry and per-mode defaults define the page and flow layout', () 
     leftCollapsed: false,
     rightCollapsed: false,
     leftPanels: ['layers', 'assets'],
-    rightPanels: ['page', 'layer', 'transition', 'animation', 'audio'],
+    rightPanels: ['page', 'layer', 'transition', 'audio'],
     leftTab: 'layers',
     rightTab: 'page',
+    bottomPanels: ['timeline', 'effects'],
+    bottomTab: 'timeline',
   });
   assert.deepEqual(defaults('flow'), {
     leftWidth: 240,
@@ -103,6 +116,8 @@ test('panel registry and per-mode defaults define the page and flow layout', () 
     leftTab: '',
     rightTab: 'page',
   });
+  assert.equal(defaults('flow').bottomPanels, undefined);
+  assert.equal(defaults('flow').bottomTab, undefined);
 });
 
 test('normalizeLayout clamps dimensions and validates modes, panels and tabs', () => {
@@ -237,6 +252,8 @@ test('v1 migration keeps widths, collapse and tabs without rewriting the old key
   assert.equal(store.page.rightTab, 'audio');
   assert.deepEqual(store.page.leftPanels, defaults('page').leftPanels);
   assert.deepEqual(store.page.rightPanels, defaults('page').rightPanels);
+  assert.deepEqual(store.page.bottomPanels, ['timeline', 'effects']);
+  assert.equal(store.page.bottomTab, 'timeline');
   assert.equal(store.flow.leftWidth, 260);
   assert.equal(store.flow.rightWidth, 400);
   assert.equal(store.flow.rightCollapsed, true);
@@ -334,21 +351,21 @@ test('corrupt, unknown and duplicate storage data falls back safely', () => {
 test('placePanel moves, shows, hides and keeps active tabs valid', () => {
   let layout = placePanel(defaults('page'), 'page', 'audio', 'left');
   assert.deepEqual(layout.leftPanels, ['layers', 'assets', 'audio']);
-  assert.deepEqual(layout.rightPanels, ['page', 'layer', 'transition', 'animation']);
+  assert.deepEqual(layout.rightPanels, ['page', 'layer', 'transition']);
   assert.equal(layout.leftTab, 'audio');
   assert.equal(layout.leftCollapsed, false);
 
   layout = placePanel(layout, 'page', 'audio', 'hidden');
   assert.deepEqual(layout.leftPanels, ['layers', 'assets']);
   assert.equal(layout.leftTab, 'layers');
-  assert.deepEqual(layout.rightPanels, ['page', 'layer', 'transition', 'animation']);
+  assert.deepEqual(layout.rightPanels, ['page', 'layer', 'transition']);
 
   layout = activatePanel(layout, 'page', 'page');
   assert.equal(layout.rightTab, 'page');
 
   layout = placePanel(layout, 'page', 'page', 'left');
   assert.deepEqual(layout.leftPanels, ['layers', 'assets', 'page']);
-  assert.deepEqual(layout.rightPanels, ['layer', 'transition', 'animation']);
+  assert.deepEqual(layout.rightPanels, ['layer', 'transition']);
   assert.equal(layout.leftTab, 'page');
   assert.equal(layout.rightTab, 'layer');
 
@@ -393,7 +410,7 @@ test('store panel operations update one mode and preserve explicit empty groups'
   assert.deepEqual(store.page.leftPanels, ['assets']);
   assert.equal(store.page.leftTab, 'assets');
   assert.deepEqual(store.flow.rightPanels, ['page', 'agent']);
-  assert.deepEqual(store.page.rightPanels, ['page', 'layer', 'transition', 'animation']);
+  assert.deepEqual(store.page.rightPanels, ['page', 'layer', 'transition']);
 });
 
 test('builtin presets save, override, reset to factory and restore review', () => {
@@ -412,6 +429,8 @@ test('builtin presets save, override, reset to factory and restore review', () =
   assert.ok(review);
   assert.equal(review.layout.leftCollapsed, true);
   assert.equal(review.layout.rightCollapsed, true);
+  assert.equal(review.layout.bottomCollapsed, undefined, 'review keeps the center-bottom group');
+  assert.deepEqual(review.layout.bottomPanels, ['timeline', 'effects']);
   assert.deepEqual(review.layout.leftPanels, defaults('page').leftPanels);
 
   store = patchLayout(store, 'page', { leftWidth: 400, rightTab: 'audio' });
@@ -527,10 +546,10 @@ test('lastMode is explicit and storage failures keep the session usable', () => 
   assert.equal(next.page.leftWidth, 320);
 });
 
-function splitWithBlank(region: 'left' | 'right', leafId = 'blank-1'): LabNode {
+function splitWithBlank(region: 'left' | 'right' | 'bottom', leafId = 'blank-1'): LabNode {
   const contentId = 'content-' + region;
   return splitPanel(
-    makePanel(contentId, region === 'left' ? '左区' : '右区', 1),
+    makePanel(contentId, region === 'left' ? '左区' : region === 'right' ? '右区' : '中下区', 1),
     contentId,
     'down',
     makePanel(leafId, '空白面板', 0),
@@ -539,21 +558,23 @@ function splitWithBlank(region: 'left' | 'right', leafId = 'blank-1'): LabNode {
 }
 
 test('normalizeLayout lets a leaf own a module and drops the conflicting group tab', () => {
-  const tree = setLeafPanel(splitWithBlank('right'), 'blank-1', 'animation', '效果');
+  const tree = setLeafPanel(splitWithBlank('right'), 'blank-1', 'effects', '效果控件');
   const layout = normalizeLayout(
     {
       ...defaults('page'),
       regionTrees: { right: tree },
-      rightPanels: ['page', 'layer', 'transition', 'animation', 'audio'],
-      rightTab: 'animation',
+      rightPanels: ['page', 'layer', 'transition', 'audio'],
+      rightTab: 'effects',
     },
     'page',
   );
   assert.ok(layout.regionTrees?.right);
-  assert.deepEqual(collectLeafModules(layout.regionTrees!.right), ['animation']);
+  assert.deepEqual(collectLeafModules(layout.regionTrees!.right), ['effects']);
   assert.deepEqual(layout.rightPanels, ['page', 'layer', 'transition', 'audio']);
   assert.equal(layout.rightTab, 'page');
-  assert.deepEqual([...treeModules(layout.regionTrees)], ['animation']);
+  assert.deepEqual([...treeModules(layout.regionTrees)], ['effects']);
+  // The leaf wins the module; the center-bottom group keeps only the timeline.
+  assert.deepEqual(layout.bottomPanels, ['timeline']);
 });
 
 test('old blank trees load unchanged and unknown or repeated leaf modules are cleared', () => {
@@ -608,7 +629,7 @@ test('old blank trees load unchanged and unknown or repeated leaf modules are cl
 });
 
 test('a side region stays visible while its split leaf holds the only module', () => {
-  const tree = setLeafPanel(splitWithBlank('left'), 'blank-1', 'animation', '效果');
+  const tree = setLeafPanel(splitWithBlank('left'), 'blank-1', 'effects', '效果');
   const layout = normalizeLayout(
     { ...defaults('page'), regionTrees: { left: tree }, leftPanels: [], leftTab: '' },
     'page',
@@ -621,7 +642,7 @@ test('a side region stays visible while its split leaf holds the only module', (
 });
 
 test('resetting the H frame returns leaf modules to their default groups', () => {
-  const tree = setLeafPanel(splitWithBlank('left'), 'blank-1', 'animation', '效果');
+  const tree = setLeafPanel(splitWithBlank('left'), 'blank-1', 'effects', '效果控件');
   const layout = normalizeLayout(
     {
       ...defaults('page'),
@@ -632,25 +653,28 @@ test('resetting the H frame returns leaf modules to their default groups', () =>
   );
   const patch = resetPageFrame(layout, 'page');
   assert.equal(patch.regionTrees, undefined);
-  assert.ok(patch.rightPanels?.includes('animation'));
+  assert.ok(patch.bottomPanels?.includes('effects'));
+  assert.equal(patch.rightPanels?.includes('effects'), false);
   assert.equal(patch.middleSplit, 46);
   assert.equal(patch.sideSplit, 50);
   const reset = normalizeLayout({ ...layout, ...patch }, 'page');
   assert.equal(reset.regionTrees, undefined);
   assert.equal(treeModules(reset.regionTrees).size, 0);
-  assert.ok(reset.rightPanels.includes('animation'));
+  assert.deepEqual(reset.bottomPanels, ['timeline', 'effects']);
+  assert.equal(reset.bottomTab, 'timeline');
+  assert.equal(reset.rightPanels.includes('effects'), false);
   assert.equal(reset.rightTab, 'page');
 });
 
 test('moving a module into a blank leaf removes its tab and survives a reload', () => {
   const tree = splitWithBlank('left');
   const start = normalizeLayout({ ...defaults('page'), regionTrees: { left: tree } }, 'page');
-  const layout = movePanelToLeaf(start, 'page', 'left', 'blank-1', 'animation');
-  assert.deepEqual(collectLeafModules(layout.regionTrees!.left!), ['animation']);
-  assert.equal(layout.rightPanels.includes('animation'), false);
+  const layout = movePanelToLeaf(start, 'page', 'left', 'blank-1', 'effects');
+  assert.deepEqual(collectLeafModules(layout.regionTrees!.left!), ['effects']);
+  assert.equal(layout.rightPanels.includes('effects'), false);
   assert.equal(layout.rightTab, 'page');
-  assert.equal(layout.leftPanels.includes('animation'), false);
-  assert.deepEqual(movePanelToLeaf(layout, 'page', 'left', 'blank-1', 'animation'), layout);
+  assert.equal(layout.leftPanels.includes('effects'), false);
+  assert.deepEqual(movePanelToLeaf(layout, 'page', 'left', 'blank-1', 'effects'), layout);
 
   const blockedLeaf = movePanelToLeaf(layout, 'page', 'left', 'content-left', 'audio');
   assert.deepEqual(blockedLeaf, layout);
@@ -670,8 +694,8 @@ test('moving a module into a blank leaf removes its tab and survives a reload', 
     { ...factoryLayouts(), page: layout },
   );
   const loaded = readLayouts({ getItem: (key) => (key === STORAGE_KEY ? writes[0] : null) });
-  assert.deepEqual(collectLeafModules(loaded.page.regionTrees!.left!), ['animation']);
-  assert.equal(loaded.page.rightPanels.includes('animation'), false);
+  assert.deepEqual(collectLeafModules(loaded.page.regionTrees!.left!), ['effects']);
+  assert.equal(loaded.page.rightPanels.includes('effects'), false);
 });
 
 test('a second module dropped into an occupied leaf joins its tab group and survives a reload', () => {
@@ -679,34 +703,34 @@ test('a second module dropped into an occupied leaf joins its tab group and surv
     { ...defaults('page'), regionTrees: { left: splitWithBlank('left') } },
     'page',
   );
-  const one = movePanelToLeaf(start, 'page', 'left', 'blank-1', 'animation');
+  const one = movePanelToLeaf(start, 'page', 'left', 'blank-1', 'effects');
   const two = movePanelToLeaf(one, 'page', 'left', 'blank-1', 'audio');
   const leaf = findPanel(two.regionTrees!.left!, 'blank-1')!;
-  assert.deepEqual(leafModules(leaf), ['animation', 'audio']);
+  assert.deepEqual(leafModules(leaf), ['effects', 'audio']);
   assert.equal(leafActive(leaf), 'audio');
-  assert.deepEqual(collectLeafModules(two.regionTrees!.left!), ['animation', 'audio']);
-  assert.equal(two.rightPanels.includes('animation'), false);
+  assert.deepEqual(collectLeafModules(two.regionTrees!.left!), ['effects', 'audio']);
+  assert.equal(two.rightPanels.includes('effects'), false);
   assert.equal(two.rightPanels.includes('audio'), false);
 
   // Dropping a hosted tab back onto its own group only shows that tab again.
-  const switched = movePanelToLeaf(two, 'page', 'left', 'blank-1', 'animation');
+  const switched = movePanelToLeaf(two, 'page', 'left', 'blank-1', 'effects');
   const switchedLeaf = findPanel(switched.regionTrees!.left!, 'blank-1')!;
-  assert.deepEqual(leafModules(switchedLeaf), ['animation', 'audio']);
-  assert.equal(leafActive(switchedLeaf), 'animation');
-  assert.deepEqual(movePanelToLeaf(switched, 'page', 'left', 'blank-1', 'animation'), switched);
+  assert.deepEqual(leafModules(switchedLeaf), ['effects', 'audio']);
+  assert.equal(leafActive(switchedLeaf), 'effects');
+  assert.deepEqual(movePanelToLeaf(switched, 'page', 'left', 'blank-1', 'effects'), switched);
 
   // Dragging one tab out keeps the other tab hosted and active.
-  const moved = movePanelToSide(switched, 'page', 'animation', 'right');
+  const moved = movePanelToSide(switched, 'page', 'effects', 'right');
   const movedLeaf = findPanel(moved.regionTrees!.left!, 'blank-1')!;
   assert.deepEqual(leafModules(movedLeaf), ['audio']);
   assert.equal(leafActive(movedLeaf), 'audio');
-  assert.ok(moved.rightPanels.includes('animation'));
+  assert.ok(moved.rightPanels.includes('effects'));
 
   const reloaded = normalizeLayout(two, 'page');
   const reloadedLeaf = findPanel(reloaded.regionTrees!.left!, 'blank-1')!;
-  assert.deepEqual(leafModules(reloadedLeaf), ['animation', 'audio']);
+  assert.deepEqual(leafModules(reloadedLeaf), ['effects', 'audio']);
   assert.equal(leafActive(reloadedLeaf), 'audio');
-  assert.deepEqual([...treeModules(reloaded.regionTrees)], ['animation', 'audio']);
+  assert.deepEqual([...treeModules(reloaded.regionTrees)], ['effects', 'audio']);
 
   const writes: string[] = [];
   writeLayouts(
@@ -719,7 +743,7 @@ test('a second module dropped into an occupied leaf joins its tab group and surv
   );
   const loaded = readLayouts({ getItem: (key) => (key === STORAGE_KEY ? writes[0] : null) });
   const loadedLeaf = findPanel(loaded.page.regionTrees!.left!, 'blank-1')!;
-  assert.deepEqual(leafModules(loadedLeaf), ['animation', 'audio']);
+  assert.deepEqual(leafModules(loadedLeaf), ['effects', 'audio']);
   assert.equal(leafActive(loadedLeaf), 'audio');
 });
 
@@ -729,8 +753,8 @@ test('normalizeLayout keeps one owner per module across tab groups', () => {
     id: 'blank-1',
     title: '空白面板',
     tone: 0,
-    panel: 'animation',
-    tabs: ['audio', 'animation', 'nope'],
+    panel: 'effects',
+    tabs: ['audio', 'effects', 'nope'],
     active: 'audio',
   };
   const tree = splitPanel(
@@ -745,11 +769,11 @@ test('normalizeLayout keeps one owner per module across tab groups', () => {
     'page',
   );
   const leaf = findPanel(layout.regionTrees!.left!, 'blank-1')!;
-  assert.deepEqual(leafModules(leaf), ['animation', 'audio']);
+  assert.deepEqual(leafModules(leaf), ['effects', 'audio']);
   assert.deepEqual(leaf.tabs, ['audio']);
   assert.equal(leafActive(leaf), 'audio');
   assert.equal(JSON.stringify(leaf).includes('nope'), false);
-  assert.equal(JSON.stringify(leaf).split('"animation"').length, 2);
+  assert.equal(JSON.stringify(leaf).split('"effects"').length, 2);
 
   // A hand-edited leaf that repeats its only module is rebuilt to the canonical shape.
   const repeated = normalizeLayout(
@@ -787,7 +811,7 @@ test('moving a leaf module back to a group clears the leaf and activates its tab
     {
       ...defaults('page'),
       regionTrees: { right: tree },
-      rightPanels: ['page', 'layer', 'transition', 'animation'],
+      rightPanels: ['page', 'layer', 'transition'],
       rightTab: 'page',
     },
     'page',
@@ -796,14 +820,141 @@ test('moving a leaf module back to a group clears the leaf and activates its tab
   assert.deepEqual(collectLeafModules(moved.regionTrees!.right!), []);
   assert.deepEqual(moved.leftPanels, ['layers', 'assets', 'audio']);
   assert.equal(moved.leftTab, 'audio');
-  assert.deepEqual(moved.rightPanels, ['page', 'layer', 'transition', 'animation']);
+  assert.deepEqual(moved.rightPanels, ['page', 'layer', 'transition']);
 
   const activated = movePanelToSide({ ...moved, leftTab: 'layers' }, 'page', 'audio', 'left');
   assert.equal(activated.leftTab, 'audio');
   assert.deepEqual(activated.leftPanels, moved.leftPanels);
 
-  const reordered = movePanelToSide(defaults('page'), 'page', 'animation', 'left');
-  assert.deepEqual(reordered.leftPanels, ['layers', 'assets', 'animation']);
+  const reordered = movePanelToSide(defaults('page'), 'page', 'effects', 'left');
+  assert.deepEqual(reordered.leftPanels, ['layers', 'assets', 'effects']);
   assert.deepEqual(reordered.rightPanels, ['page', 'layer', 'transition', 'audio']);
-  assert.equal(reordered.leftTab, 'animation');
+  assert.equal(reordered.leftTab, 'effects');
+});
+
+test('legacy v2 page layouts migrate animation into the center-bottom group', () => {
+  const layout = normalizeLayout(
+    {
+      leftWidth: 260,
+      rightWidth: 400,
+      leftCollapsed: false,
+      rightCollapsed: true,
+      leftPanels: ['layers', 'assets'],
+      rightPanels: ['page', 'layer', 'transition', 'animation', 'audio'],
+      leftTab: 'assets',
+      rightTab: 'animation',
+      middleSplit: 60,
+      bottomCollapsed: true,
+    },
+    'page',
+  );
+  assert.deepEqual(layout.bottomPanels, ['timeline', 'effects']);
+  assert.equal(layout.bottomTab, 'timeline');
+  assert.deepEqual(layout.rightPanels, ['page', 'layer', 'transition', 'audio']);
+  assert.equal(layout.rightTab, 'page');
+  assert.equal(layout.leftTab, 'assets');
+  assert.equal(layout.leftWidth, 260);
+  assert.equal(layout.rightWidth, 400);
+  assert.equal(layout.rightCollapsed, true);
+  assert.equal(layout.middleSplit, 60);
+  assert.equal(layout.bottomCollapsed, true);
+});
+
+test('a legacy split leaf that hosted animation migrates to effects without a duplicate', () => {
+  const legacyPage = {
+    leftWidth: 240,
+    rightWidth: 320,
+    leftCollapsed: false,
+    rightCollapsed: false,
+    leftPanels: ['layers', 'assets'],
+    rightPanels: ['page', 'layer', 'transition', 'audio'],
+    leftTab: 'layers',
+    rightTab: 'page',
+  };
+  const tree = setLeafPanel(splitWithBlank('right'), 'blank-1', 'animation', '效果');
+  const layout = normalizeLayout({ ...legacyPage, regionTrees: { right: tree } }, 'page');
+  assert.deepEqual(collectLeafModules(layout.regionTrees!.right!), ['effects']);
+  assert.deepEqual(layout.bottomPanels, ['timeline']);
+  assert.equal(layout.rightPanels.includes('effects'), false);
+});
+
+test('an explicit center-bottom group always keeps the timeline and drops duplicates', () => {
+  const tree = setLeafPanel(splitWithBlank('right'), 'blank-1', 'effects', '效果控件');
+  const layout = normalizeLayout(
+    {
+      ...defaults('page'),
+      regionTrees: { right: tree },
+      bottomPanels: ['effects', 'effects', 'audio'],
+      bottomTab: 'audio',
+      rightPanels: ['page', 'audio', 'transition'],
+    },
+    'page',
+  );
+  assert.deepEqual(layout.bottomPanels, ['timeline', 'audio']);
+  assert.equal(layout.bottomTab, 'audio');
+  assert.deepEqual(layout.rightPanels, ['page', 'transition']);
+});
+
+test('the timeline cannot leave the center-bottom group', () => {
+  const base = defaults('page');
+  const split = normalizeLayout(
+    { ...defaults('page'), regionTrees: { left: splitWithBlank('left') } },
+    'page',
+  );
+  assert.deepEqual(placePanel(base, 'page', 'timeline', 'left'), base);
+  assert.deepEqual(placePanel(base, 'page', 'timeline', 'right'), base);
+  assert.deepEqual(placePanel(base, 'page', 'timeline', 'hidden'), base);
+  assert.deepEqual(movePanelToSide(base, 'page', 'timeline', 'left'), base);
+  assert.deepEqual(movePanelToSide(base, 'page', 'timeline', 'right'), base);
+  assert.deepEqual(movePanelToLeaf(split, 'page', 'left', 'blank-1', 'timeline'), split);
+  const activated = placePanel({ ...base, bottomTab: 'effects' }, 'page', 'timeline', 'bottom');
+  assert.equal(activated.bottomTab, 'timeline');
+  assert.deepEqual(activated.bottomPanels, ['timeline', 'effects']);
+  assert.equal(activatePanel(base, 'page', 'timeline').bottomTab, 'timeline');
+});
+
+test('effects moves between the center-bottom group, split leaves and the right group', () => {
+  const page = defaults('page');
+  assert.deepEqual(page.bottomPanels, ['timeline', 'effects']);
+  const right = movePanelToSide(page, 'page', 'effects', 'right');
+  assert.deepEqual(right.rightPanels, ['page', 'layer', 'transition', 'audio', 'effects']);
+  assert.equal(right.rightTab, 'effects');
+  assert.deepEqual(right.bottomPanels, ['timeline']);
+
+  const back = movePanelToSide(right, 'page', 'effects', 'bottom');
+  assert.deepEqual(back.bottomPanels, ['timeline', 'effects']);
+  assert.equal(back.bottomTab, 'effects');
+  assert.equal(back.rightPanels.includes('effects'), false);
+
+  const split = normalizeLayout(
+    { ...defaults('page'), regionTrees: { right: splitWithBlank('right') } },
+    'page',
+  );
+  const leaf = movePanelToLeaf(split, 'page', 'right', 'blank-1', 'effects');
+  assert.deepEqual(collectLeafModules(leaf.regionTrees!.right!), ['effects']);
+  assert.deepEqual(leaf.bottomPanels, ['timeline']);
+  assert.equal(leaf.rightPanels.includes('effects'), false);
+  assert.equal(leaf.bottomTab, 'timeline');
+
+  const again = movePanelToSide(leaf, 'page', 'effects', 'right');
+  assert.deepEqual(collectLeafModules(again.regionTrees!.right!), []);
+  assert.deepEqual(again.rightPanels, ['page', 'layer', 'transition', 'audio', 'effects']);
+  assert.equal(again.rightTab, 'effects');
+  assert.deepEqual(again.bottomPanels, ['timeline']);
+});
+
+test('a detached timeline keeps the center-bottom host while another module remains', () => {
+  const withEffects = defaults('page');
+  assert.equal(bottomKeepsHost(withEffects), true);
+  const timelineOnly = normalizeLayout({ ...withEffects, bottomPanels: ['timeline'] }, 'page');
+  assert.equal(bottomKeepsHost(timelineOnly), false);
+  const splitBottom = normalizeLayout(
+    {
+      ...withEffects,
+      bottomPanels: ['timeline'],
+      regionTrees: { bottom: splitWithBlank('bottom') },
+    },
+    'page',
+  );
+  assert.equal(bottomKeepsHost(splitBottom), true);
 });

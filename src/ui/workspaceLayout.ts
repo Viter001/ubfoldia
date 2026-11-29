@@ -9,10 +9,11 @@ import {
   setLeafModules,
   withoutModule,
   type LabNode,
+  type LabPanel,
 } from './panel-lab';
 import { H_REGION_ORDER, type HRegionKey } from './hFrame';
 export type WorkspaceMode = 'page' | 'flow';
-export type PanelSide = 'left' | 'right';
+export type PanelSide = 'left' | 'right' | 'bottom';
 export type PanelPlacement = PanelSide | 'hidden';
 
 export type WorkspaceLayout = {
@@ -25,6 +26,9 @@ export type WorkspaceLayout = {
   rightPanels: string[];
   leftTab: string;
   rightTab: string;
+  /** Page editor center-bottom tab group; flow layouts never store it. */
+  bottomPanels?: string[];
+  bottomTab?: string;
   /** H page frame: hide the canvas (center top) without discarding its split ratio. */
   topCollapsed?: boolean;
   /** H page frame: hide the timeline (center bottom) without discarding its split ratio. */
@@ -40,6 +44,8 @@ export type PanelDefinition = {
   title: string;
   modes: WorkspaceMode[];
   defaultSide: PanelSide;
+  /** Region the module is anchored to; it can never be moved out of that region. */
+  pinnedRegion?: HRegionKey;
 };
 
 export const PANEL_REGISTRY: PanelDefinition[] = [
@@ -48,9 +54,16 @@ export const PANEL_REGISTRY: PanelDefinition[] = [
   { id: 'page', title: '页面属性', modes: ['page', 'flow'], defaultSide: 'right' },
   { id: 'layer', title: '图层属性', modes: ['page'], defaultSide: 'right' },
   { id: 'transition', title: '转场', modes: ['page'], defaultSide: 'right' },
-  { id: 'animation', title: '效果', modes: ['page'], defaultSide: 'right' },
+  { id: 'effects', title: '效果控件', modes: ['page'], defaultSide: 'bottom' },
   { id: 'audio', title: '音频', modes: ['page'], defaultSide: 'right' },
   { id: 'agent', title: 'Agent', modes: ['flow'], defaultSide: 'right' },
+  {
+    id: 'timeline',
+    title: '时间线',
+    modes: ['page'],
+    defaultSide: 'bottom',
+    pinnedRegion: 'bottom',
+  },
 ];
 
 const MODE_PANELS: Record<WorkspaceMode, ReadonlySet<string>> = {
@@ -67,13 +80,26 @@ export function isWorkspaceMode(value: unknown): value is WorkspaceMode {
 }
 
 const PAGE_LEFT = ['layers', 'assets'];
-const PAGE_RIGHT = ['page', 'layer', 'transition', 'animation', 'audio'];
+const PAGE_RIGHT = ['page', 'layer', 'transition', 'audio'];
+const PAGE_BOTTOM = ['timeline', 'effects'];
 const FLOW_LEFT: string[] = [];
 const FLOW_RIGHT = ['page', 'agent'];
 
+/** Old page layouts saved the placeholder effect panel under this id. */
+const PANEL_ALIASES: Record<string, string> = { animation: 'effects' };
+
+const aliasPanelId = (id: string): string => PANEL_ALIASES[id] ?? id;
+
+/** Modules anchored to the center-bottom region; the page frame refuses to move them out. */
+export const PINNED_BOTTOM_IDS: ReadonlySet<string> = new Set(
+  PANEL_REGISTRY.filter((panel) => panel.pinnedRegion === 'bottom').map((panel) => panel.id),
+);
+
+const isPinnedBottom = (id: string): boolean => PINNED_BOTTOM_IDS.has(id);
+
 export const defaults = (mode: WorkspaceMode): WorkspaceLayout => {
   const flow = mode === 'flow';
-  return {
+  const layout: WorkspaceLayout = {
     leftWidth: 240,
     rightWidth: 320,
     leftCollapsed: false,
@@ -83,6 +109,11 @@ export const defaults = (mode: WorkspaceMode): WorkspaceLayout => {
     leftTab: flow ? '' : 'layers',
     rightTab: 'page',
   };
+  if (!flow) {
+    layout.bottomPanels = [...PAGE_BOTTOM];
+    layout.bottomTab = 'timeline';
+  }
+  return layout;
 };
 
 const bounded = (value: unknown, fallback: number, min: number, max: number) =>
@@ -129,13 +160,14 @@ function sanitizeTree(
   allowed: ReadonlySet<string>,
   seen: Set<string>,
   contentId: string,
+  blocked: ReadonlySet<string>,
 ): LabNode {
   if (node.type === 'panel') {
     const modules = leafModules(node);
     if (!modules.length) return node;
     const kept: string[] = [];
     for (const id of modules) {
-      if (node.id === contentId || !allowed.has(id) || seen.has(id)) continue;
+      if (node.id === contentId || !allowed.has(id) || seen.has(id) || blocked.has(id)) continue;
       seen.add(id);
       kept.push(id);
     }
@@ -155,7 +187,7 @@ function sanitizeTree(
   }
   let changed = false;
   const children = node.children.map((child) => {
-    const next = sanitizeTree(child.node, allowed, seen, contentId);
+    const next = sanitizeTree(child.node, allowed, seen, contentId, blocked);
     if (next !== child.node) changed = true;
     return next === child.node ? child : { ...child, node: next };
   });
@@ -180,46 +212,111 @@ export function clearTreeModule(
   return changed ? next : trees;
 }
 
+function aliasPanelList(source: unknown[]): string[] {
+  const panels: string[] = [];
+  for (const item of source) {
+    if (typeof item !== 'string') continue;
+    const id = aliasPanelId(item);
+    if (!panels.includes(id)) panels.push(id);
+  }
+  return panels;
+}
+
+function aliasLeaf(leaf: LabPanel): LabPanel {
+  const modules = aliasPanelList([leaf.panel ?? '', ...(leaf.tabs ?? [])]).filter(Boolean);
+  const active = leaf.active ? aliasPanelId(leaf.active) : undefined;
+  const original = leafModules(leaf);
+  const unchanged =
+    modules.length === original.length &&
+    modules.every((id, index) => id === original[index]) &&
+    active === leaf.active;
+  if (unchanged) return leaf;
+  return setLeafModules(leaf, modules, active && modules.includes(active) ? active : undefined);
+}
+
+/** Rename legacy module ids throughout a saved split tree before sanitizing it. */
+function aliasTree(node: LabNode): LabNode {
+  if (node.type === 'panel') return aliasLeaf(node);
+  let changed = false;
+  const children = node.children.map((child) => {
+    const next = aliasTree(child.node);
+    if (next !== child.node) changed = true;
+    return next === child.node ? child : { ...child, node: next };
+  });
+  return changed ? { ...node, children } : node;
+}
+
+function validTab(raw: unknown, panels: string[]): string {
+  const id = typeof raw === 'string' ? aliasPanelId(raw) : '';
+  return id && panels.includes(id) ? id : (panels[0] ?? '');
+}
+
 export function normalizeLayout(raw: unknown, mode: WorkspaceMode): WorkspaceLayout {
   const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
   const d = defaults(safeMode);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return d;
   const value = raw as Record<string, unknown>;
+  const page = safeMode === 'page';
   const allowed = MODE_PANELS[safeMode];
-  const seen = new Set<string>();
   // Leaf modules claim their id before the tab groups, so a stale group entry can never
   // make the same module appear twice after a reload or an old saved layout.
   const hosted = new Set<string>();
   const regionTrees: Partial<Record<HRegionKey, LabNode>> = {};
-  if (safeMode === 'page' && value.regionTrees && typeof value.regionTrees === 'object') {
+  if (page && value.regionTrees && typeof value.regionTrees === 'object') {
     const trees = value.regionTrees as Record<string, unknown>;
     for (const region of H_REGION_ORDER) {
       const tree = trees[region];
       if (!isLabTree(tree) || tree.type !== 'split') continue;
-      const clean = sanitizeTree(tree, allowed, hosted, 'content-' + region);
+      const clean = sanitizeTree(
+        aliasTree(tree),
+        allowed,
+        hosted,
+        'content-' + region,
+        PINNED_BOTTOM_IDS,
+      );
       if (clean.type === 'split') regionTrees[region] = clean;
     }
   }
-  const takePanels = (candidate: unknown, fallback: string[]): string[] => {
-    const source = Array.isArray(candidate) ? candidate : fallback;
-    const panels: string[] = [];
-    for (const id of source) {
-      if (typeof id !== 'string' || !allowed.has(id) || seen.has(id) || hosted.has(id)) continue;
-      seen.add(id);
-      panels.push(id);
+  const rawLeft = Array.isArray(value.leftPanels) ? value.leftPanels : null;
+  const rawRight = Array.isArray(value.rightPanels) ? value.rightPanels : null;
+  const leftSource = rawLeft ? aliasPanelList(rawLeft) : [...d.leftPanels];
+  const rightSource = rawRight ? aliasPanelList(rawRight) : [...d.rightPanels];
+
+  // The center-bottom tab group only exists in the page editor. Legacy v2 layouts saved
+  // the placeholder effect module as "animation" in the right group and had no
+  // bottomPanels field at all, so a missing field seeds the new [timeline, effects] group.
+  let bottomPanels: string[] = [];
+  if (page) {
+    const rawBottom = Array.isArray(value.bottomPanels) ? value.bottomPanels : null;
+    if (rawBottom) {
+      bottomPanels = aliasPanelList(rawBottom).filter((id) => allowed.has(id) && !hosted.has(id));
+    } else {
+      bottomPanels = ['timeline'];
+      const claimedByLeafOrLeft = hosted.has('effects') || leftSource.includes('effects');
+      // A v1 layout (or a partial preset) never carried panel arrays and gets the new
+      // default; a saved v2 layout only migrates the tab the user actually kept.
+      const defaultShape = !rawLeft && !rawRight;
+      if (!claimedByLeafOrLeft && (rightSource.includes('effects') || defaultShape)) {
+        bottomPanels.push('effects');
+      }
     }
-    return panels;
+    if (!bottomPanels.includes('timeline')) bottomPanels.unshift('timeline');
+  }
+
+  const claimed = new Set<string>([...hosted, ...bottomPanels]);
+  const takePanels = (source: string[], target: string[]) => {
+    for (const id of source) {
+      if (!allowed.has(id) || claimed.has(id)) continue;
+      claimed.add(id);
+      target.push(id);
+    }
   };
-  const leftPanels = takePanels(value.leftPanels, d.leftPanels);
-  const rightPanels = takePanels(value.rightPanels, d.rightPanels);
-  const leftTab =
-    typeof value.leftTab === 'string' && leftPanels.includes(value.leftTab)
-      ? value.leftTab
-      : (leftPanels[0] ?? '');
-  const rightTab =
-    typeof value.rightTab === 'string' && rightPanels.includes(value.rightTab)
-      ? value.rightTab
-      : (rightPanels[0] ?? '');
+  const leftPanels: string[] = [];
+  const rightPanels: string[] = [];
+  takePanels(leftSource, leftPanels);
+  takePanels(rightSource, rightPanels);
+  const leftTab = validTab(value.leftTab, leftPanels);
+  const rightTab = validTab(value.rightTab, rightPanels);
   const layout: WorkspaceLayout = {
     leftWidth: bounded(value.leftWidth, d.leftWidth, 180, 480),
     rightWidth: bounded(value.rightWidth, d.rightWidth, 240, 520),
@@ -230,6 +327,10 @@ export function normalizeLayout(raw: unknown, mode: WorkspaceMode): WorkspaceLay
     leftTab,
     rightTab,
   };
+  if (page) {
+    layout.bottomPanels = bottomPanels;
+    layout.bottomTab = validTab(value.bottomTab, bottomPanels);
+  }
   // Only store non-default frame state so defaults() stays the plain P1--P3 shape.
   if (value.topCollapsed === true) layout.topCollapsed = true;
   if (value.bottomCollapsed === true) layout.bottomCollapsed = true;
@@ -255,6 +356,8 @@ export function layoutsEqual(a: WorkspaceLayout, b: WorkspaceLayout): boolean {
     a.rightTab === b.rightTab &&
     sameList(a.leftPanels, b.leftPanels) &&
     sameList(a.rightPanels, b.rightPanels) &&
+    sameList(a.bottomPanels ?? [], b.bottomPanels ?? []) &&
+    (a.bottomTab ?? '') === (b.bottomTab ?? '') &&
     !!a.topCollapsed === !!b.topCollapsed &&
     !!a.bottomCollapsed === !!b.bottomCollapsed &&
     (a.middleSplit ?? DEFAULT_MIDDLE_SPLIT) === (b.middleSplit ?? DEFAULT_MIDDLE_SPLIT) &&
@@ -265,7 +368,11 @@ export function layoutsEqual(a: WorkspaceLayout, b: WorkspaceLayout): boolean {
 function inferMode(layout: Partial<WorkspaceLayout>): WorkspaceMode {
   // Split region trees only exist in the page editor, even when every panel moved into a leaf.
   if (layout.regionTrees && Object.keys(layout.regionTrees).length) return 'page';
-  const ids = [...(layout.leftPanels ?? []), ...(layout.rightPanels ?? [])];
+  const ids = [
+    ...(layout.leftPanels ?? []),
+    ...(layout.rightPanels ?? []),
+    ...(layout.bottomPanels ?? []),
+  ];
   if (ids.includes('agent')) return 'flow';
   if (ids.some((id) => MODE_PANELS.page.has(id) && !MODE_PANELS.flow.has(id))) return 'page';
   if (layout.rightTab === 'agent') return 'flow';
@@ -298,42 +405,52 @@ export function placePanel(
   const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
   const base = normalizeLayout(layout, safeMode);
   if (!MODE_PANELS[safeMode].has(id)) return base;
-  if (side !== 'left' && side !== 'right' && side !== 'hidden') return base;
+  if (side !== 'left' && side !== 'right' && side !== 'bottom' && side !== 'hidden') return base;
+  if (side === 'bottom' && safeMode !== 'page') return base;
+  // The timeline is anchored to the center-bottom group: it cannot be closed or moved away.
+  if (isPinnedBottom(id)) return side === 'bottom' ? activatePanel(base, safeMode, id) : base;
+
+  const inLeft = base.leftPanels.includes(id);
+  const inRight = base.rightPanels.includes(id);
+  const inBottom = (base.bottomPanels ?? []).includes(id);
 
   if (side === 'hidden') {
-    const inLeft = base.leftPanels.includes(id);
-    const inRight = base.rightPanels.includes(id);
-    if (!inLeft && !inRight) return base;
-    const leftPanels = base.leftPanels.filter((panel) => panel !== id);
-    const rightPanels = base.rightPanels.filter((panel) => panel !== id);
-    const leftTab = leftPanels.includes(base.leftTab) ? base.leftTab : (leftPanels[0] ?? '');
-    const rightTab = rightPanels.includes(base.rightTab) ? base.rightTab : (rightPanels[0] ?? '');
-    return { ...base, leftPanels, rightPanels, leftTab, rightTab };
+    if (!inLeft && !inRight && !inBottom) return base;
+    return normalizeLayout(
+      {
+        ...base,
+        leftPanels: base.leftPanels.filter((panel) => panel !== id),
+        rightPanels: base.rightPanels.filter((panel) => panel !== id),
+        ...(base.bottomPanels
+          ? { bottomPanels: base.bottomPanels.filter((panel) => panel !== id) }
+          : {}),
+      },
+      safeMode,
+    );
   }
 
+  const regionTrees = clearTreeModule(base.regionTrees, id);
   const leftPanels = base.leftPanels.filter((panel) => panel !== id);
   const rightPanels = base.rightPanels.filter((panel) => panel !== id);
-  const target = side === 'left' ? leftPanels : rightPanels;
-  target.push(id);
-  return {
-    ...base,
-    leftPanels,
-    rightPanels,
-    leftTab:
-      side === 'left'
-        ? id
-        : leftPanels.includes(base.leftTab)
-          ? base.leftTab
-          : (leftPanels[0] ?? ''),
-    rightTab:
-      side === 'right'
-        ? id
-        : rightPanels.includes(base.rightTab)
-          ? base.rightTab
-          : (rightPanels[0] ?? ''),
-    leftCollapsed: side === 'left' ? false : base.leftCollapsed,
-    rightCollapsed: side === 'right' ? false : base.rightCollapsed,
-  };
+  const bottomPanels = (base.bottomPanels ?? []).filter((panel) => panel !== id);
+  if (side === 'left') leftPanels.push(id);
+  else if (side === 'right') rightPanels.push(id);
+  else bottomPanels.push(id);
+  return normalizeLayout(
+    {
+      ...base,
+      ...(regionTrees ? { regionTrees } : {}),
+      leftPanels,
+      rightPanels,
+      ...(base.bottomPanels ? { bottomPanels } : {}),
+      ...(side === 'left' ? { leftTab: id } : {}),
+      ...(side === 'right' ? { rightTab: id } : {}),
+      ...(side === 'bottom' ? { bottomTab: id, bottomCollapsed: false } : {}),
+      leftCollapsed: side === 'left' ? false : base.leftCollapsed,
+      rightCollapsed: side === 'right' ? false : base.rightCollapsed,
+    },
+    safeMode,
+  );
 }
 
 export function activatePanel(
@@ -345,12 +462,17 @@ export function activatePanel(
   const base = normalizeLayout(layout, safeMode);
   if (base.leftPanels.includes(id)) return base.leftTab === id ? base : { ...base, leftTab: id };
   if (base.rightPanels.includes(id)) return base.rightTab === id ? base : { ...base, rightTab: id };
+  if ((base.bottomPanels ?? []).includes(id)) {
+    return base.bottomTab === id && !base.bottomCollapsed
+      ? base
+      : { ...base, bottomTab: id, bottomCollapsed: false };
+  }
   return base;
 }
 
 /**
- * Move a module tab to a side group. A module that lived in a split leaf leaves that leaf
- * blank so the same module never appears in two places.
+ * Move a module tab to a side group or the center-bottom group. A module that lived in a
+ * split leaf leaves that leaf blank so the same module never appears in two places.
  */
 export function movePanelToSide(
   layout: WorkspaceLayout,
@@ -360,8 +482,20 @@ export function movePanelToSide(
 ): WorkspaceLayout {
   const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
   const base = normalizeLayout(layout, safeMode);
-  if (!MODE_PANELS[safeMode].has(id) || (side !== 'left' && side !== 'right')) return base;
-  const current = side === 'left' ? base.leftPanels : base.rightPanels;
+  if (
+    !MODE_PANELS[safeMode].has(id) ||
+    (side !== 'left' && side !== 'right' && side !== 'bottom')
+  ) {
+    return base;
+  }
+  if (side === 'bottom' && safeMode !== 'page') return base;
+  if (isPinnedBottom(id) && side !== 'bottom') return base;
+  const current =
+    side === 'left'
+      ? base.leftPanels
+      : side === 'right'
+        ? base.rightPanels
+        : (base.bottomPanels ?? []);
   if (current.includes(id)) return activatePanel(base, safeMode, id);
   const regionTrees = clearTreeModule(base.regionTrees, id);
   return placePanel(regionTrees ? { ...base, regionTrees } : base, safeMode, id, side);
@@ -382,6 +516,8 @@ export function movePanelToLeaf(
   const safeMode: WorkspaceMode = isWorkspaceMode(mode) ? mode : 'page';
   const base = normalizeLayout(layout, safeMode);
   if (safeMode !== 'page' || !MODE_PANELS[safeMode].has(id)) return base;
+  // The timeline is anchored to the center-bottom group, never to an arbitrary leaf.
+  if (isPinnedBottom(id)) return base;
   const tree = base.regionTrees?.[region];
   if (!tree) return base;
   const target = findPanel(tree, leafId);
@@ -408,6 +544,9 @@ export function movePanelToLeaf(
       regionTrees,
       leftPanels: base.leftPanels.filter((panel) => panel !== id),
       rightPanels: base.rightPanels.filter((panel) => panel !== id),
+      ...(base.bottomPanels
+        ? { bottomPanels: base.bottomPanels.filter((panel) => panel !== id) }
+        : {}),
     },
     safeMode,
   );
@@ -440,8 +579,7 @@ const reviewLayout = (): WorkspaceLayout => ({
   ...defaults('page'),
   leftCollapsed: true,
   rightCollapsed: true,
-  // Review keeps only the canvas: the H sides and the timeline are collapsed.
-  bottomCollapsed: true,
+  // Review hides both side groups but keeps the canvas and the center-bottom tab group.
 });
 
 const BUILTIN_DEFINITIONS: Array<{

@@ -50,14 +50,14 @@ export function PageInspector({
             ['page', '页面'],
             ['layer', '图层'],
             ['transition', '转场'],
-            ['animation', '效果'],
+            ['effects', '效果控件'],
             ['audio', '音频'],
           ]}
           value={active}
           onChange={onTab}
         />
       )}
-      {!layer && ['layer', 'animation'].includes(active) && (
+      {!layer && ['layer', 'effects'].includes(active) && (
         <p className="empty-note">选择一个图层以编辑属性或效果。</p>
       )}
       <div className="panel-title">
@@ -66,7 +66,7 @@ export function PageInspector({
             page: '页面属性',
             layer: '图层属性',
             transition: '页面转场',
-            animation: '效果组件',
+            effects: '效果控件',
             audio: '页面音频',
           }[active]
         }
@@ -82,7 +82,7 @@ export function PageInspector({
         )}
       </div>
       {layer && (
-        <div hidden={active !== 'layer' && active !== 'animation'}>
+        <div hidden={active !== 'layer' && active !== 'effects'}>
           <div hidden={active !== 'layer'}>
             <Field
               label="图层名称"
@@ -226,7 +226,7 @@ export function PageInspector({
               显示图层
             </label>
           </div>
-          <div hidden={active !== 'animation'}>
+          <div hidden={active !== 'effects'}>
             <EffectStack
               layer={layer}
               onPatch={(patch) =>
@@ -238,7 +238,7 @@ export function PageInspector({
                 })
               }
             />
-            {active === 'animation' && (
+            {active === 'effects' && (
               <LayerTimelineControls
                 layer={layer}
                 time={time}

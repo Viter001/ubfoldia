@@ -11,6 +11,7 @@ import { FlowInspector } from '../src/ui/FlowInspector.tsx';
 import { WorkspaceControls } from '../src/ui/WorkspaceControls.tsx';
 import { WorkspacePanelGroup } from '../src/ui/WorkspacePanelGroup.tsx';
 import { PageRegionTree } from '../src/ui/PageRegionTree.tsx';
+import { PageFrame } from '../src/ui/PageHFrame.tsx';
 import { addLeafModule, makePanel, setLeafPanel, splitPanel } from '../src/ui/panel-lab.ts';
 
 function sample() {
@@ -171,8 +172,8 @@ test('page region leaves render a migrated module and expose blank leaves as dro
       'split-left',
     ),
     'blank-1',
-    'animation',
-    '效果',
+    'effects',
+    '效果控件',
   );
   const layout = { ...defaults('page'), regionTrees: { left: tree } };
   const html = renderToStaticMarkup(
@@ -185,12 +186,12 @@ test('page region leaves render a migrated module and expose blank leaves as dro
       children: React.createElement('div', { className: 'group-body' }, '分组'),
     }),
   );
-  assert.match(html, /data-page-module="animation"/);
+  assert.match(html, /data-page-module="effects"/);
   assert.match(html, /class="page-region-module"/);
-  assert.match(html, /模块 animation/);
+  assert.match(html, /模块 effects/);
   assert.match(html, /role="tablist" aria-label="左区分格"/);
-  assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>效果</);
-  assert.match(html, /data-page-modules="animation"/);
+  assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>效果控件</);
+  assert.match(html, /data-page-modules="effects"/);
   assert.doesNotMatch(html, /page-leaf-title/);
   assert.match(html, /class="group-body"/);
 
@@ -205,7 +206,7 @@ test('page region leaves render a migrated module and expose blank leaves as dro
         'split-left',
       ),
       'blank-1',
-      'animation',
+      'effects',
       '效果',
     ),
     'blank-1',
@@ -222,13 +223,13 @@ test('page region leaves render a migrated module and expose blank leaves as dro
       children: React.createElement('div', { className: 'group-body' }, '分组'),
     }),
   );
-  assert.match(group, /data-page-modules="animation audio"/);
-  assert.match(group, /data-module-tab="animation"/);
+  assert.match(group, /data-page-modules="effects audio"/);
+  assert.match(group, /data-module-tab="effects"/);
   assert.match(group, /data-module-tab="audio"/);
   assert.match(group, /role="tab"[^>]*aria-selected="true"[^>]*>音频</);
   assert.match(group, /aria-controls="[^"]*panel-audio"/);
   assert.match(group, /模块 audio/);
-  assert.doesNotMatch(group, /模块 animation/);
+  assert.doesNotMatch(group, /模块 effects/);
 
   const blankTree = splitPanel(
     makePanel('content-left', '左区', 1),
@@ -353,7 +354,9 @@ test('page workspace and inspector keep their stable classes and controls', () =
   assert.match(html, /class="editor-canvas"/);
   assert.match(html, /class="inspector"/);
   assert.match(html, /<span>文字内容<\/span>/);
-  assert.match(html, /role="tab"[^>]*>效果/);
+  assert.match(html, /role="tab"[^>]*>效果控件/);
+  assert.match(html, /role="tab"[^>]*>时间线/);
+  assert.match(html, /role="tablist" aria-label="中下区面板"/);
   assert.match(html, /aria-label="效果组件"/);
   assert.match(html, /添加效果/);
   assert.match(html, /删除图层/);
@@ -492,4 +495,61 @@ test('import progress stays visible for picking, scanning and per-file progress'
   assert.match(importing, /aria-valuenow="50"/);
   assert.match(importing, /正在导入 2\/4 个素材/);
   assert.match(importing, /nested\/cover.png/);
+});
+
+test('the center-bottom leaf hosts its module tabs with a pinned timeline', () => {
+  const layout = { ...defaults('page'), bottomTab: 'effects' };
+  const html = renderToStaticMarkup(
+    React.createElement(PageRegionTree, {
+      region: 'bottom',
+      layout,
+      patch: noop,
+      renderModule: (id: string) =>
+        React.createElement('div', { className: 'module-body' }, '模块 ' + id),
+      detachedTimeline: true,
+      onModuleDrop: noop,
+      children: React.createElement('div', { className: 'group-body' }, '时间线'),
+    }),
+  );
+  assert.match(html, /role="tablist" aria-label="中下区面板"/);
+  assert.match(html, /data-module-tab="effects"/);
+  assert.doesNotMatch(html, /data-module-tab="timeline"/);
+  assert.match(html, /data-module-drop="group"/);
+  assert.match(html, /data-module-side="bottom"/);
+  assert.match(html, /data-page-module="effects"/);
+  assert.match(html, /模块 effects/);
+  assert.doesNotMatch(html, /group-body/);
+});
+
+test('detaching the timeline keeps the center-bottom host while effects remains', () => {
+  const regions = {
+    left: React.createElement('div', { className: 'left-body' }),
+    top: React.createElement('div', { className: 'top-body' }),
+    bottom: React.createElement('div', { className: 'bottom-body' }),
+    right: React.createElement('div', { className: 'right-body' }),
+  };
+  const withEffects = renderToStaticMarkup(
+    React.createElement(PageFrame, {
+      layout: { ...defaults('page'), bottomTab: 'effects' },
+      patch: noop,
+      detachedTimeline: true,
+      regions,
+      renderModule: (id: string) =>
+        React.createElement('div', { className: 'module-body' }, '模块 ' + id),
+    }),
+  );
+  assert.match(withEffects, /data-testid="page-h-region-bottom"/);
+  assert.match(withEffects, /data-page-module="effects"/);
+  assert.match(withEffects, /模块 effects/);
+
+  const timelineOnly = renderToStaticMarkup(
+    React.createElement(PageFrame, {
+      layout: { ...defaults('page'), bottomPanels: ['timeline'], bottomTab: 'timeline' },
+      patch: noop,
+      detachedTimeline: true,
+      regions,
+      renderModule: () => null,
+    }),
+  );
+  assert.doesNotMatch(timelineOnly, /data-testid="page-h-region-bottom"/);
 });

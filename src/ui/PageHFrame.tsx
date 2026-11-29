@@ -1,9 +1,9 @@
 import { PageRegionTree } from './PageRegionTree';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { H_REGION_ORDER, clamp, layoutHFrame, type FrameBarKind, type HRegionKey } from './hFrame';
-import { pageRegionVisibility } from './pageFrame';
+import { bottomKeepsHost, pageRegionVisibility } from './pageFrame';
 import type { ModuleDropTarget } from './moduleDrag';
-import type { WorkspaceLayout } from './workspaceLayout';
+import type { PanelPlacement, WorkspaceLayout } from './workspaceLayout';
 
 type BarSpec = {
   kind: FrameBarKind;
@@ -36,6 +36,7 @@ export function PageFrame({
   regions,
   renderModule,
   onModuleDrop,
+  onPlace,
   detachedTimeline = false,
 }: {
   layout: WorkspaceLayout;
@@ -44,14 +45,17 @@ export function PageFrame({
   regions: Record<HRegionKey, ReactNode>;
   /** Renders a registered module that a split leaf received. */
   renderModule?: (id: string) => ReactNode;
-  /** Moves one module tab between leaf groups and side groups. */
+  /** Moves one module tab between leaf groups, side groups and the center-bottom group. */
   onModuleDrop?: (id: string, target: ModuleDropTarget) => void;
+  /** Places a module through the workspace controller (menus in the region tree). */
+  onPlace?: (id: string, side: PanelPlacement) => void;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1200);
   const drag = useRef<DragState | null>(null);
   const visible = pageRegionVisibility(layout);
-  if (detachedTimeline && !layout.regionTrees?.bottom) visible.bottom = false;
+  // Detaching the timeline only collapses the center-bottom once nothing else lives there.
+  if (detachedTimeline && !bottomKeepsHost(layout)) visible.bottom = false;
   const centerVisible = visible.top || visible.bottom;
   const sideSplit = layout.sideSplit ?? 50;
   const middleSplit = layout.middleSplit ?? 46;
@@ -220,12 +224,13 @@ export function PageFrame({
               }}
             >
               <PageRegionTree
-                omitContent={region === 'bottom' && detachedTimeline}
+                detachedTimeline={detachedTimeline}
                 region={region}
                 layout={layout}
                 patch={patch}
                 renderModule={renderModule}
                 onModuleDrop={onModuleDrop}
+                onPlace={onPlace}
               >
                 {regions[region]}
               </PageRegionTree>

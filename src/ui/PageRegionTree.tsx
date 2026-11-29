@@ -19,10 +19,13 @@ import {
 } from './panel-lab';
 import {
   PANEL_REGISTRY,
+  PINNED_BOTTOM_IDS,
   movePanelToLeaf,
   movePanelToSide,
   panelTitleFor,
+  placePanel,
   treeModules,
+  type PanelPlacement,
   type WorkspaceLayout,
 } from './workspaceLayout';
 import type { ModuleDropTarget } from './moduleDrag';
@@ -30,21 +33,25 @@ import { PanelTabs } from './WorkspaceFrame';
 
 export function PageRegionTree({
   region,
-  omitContent = false,
   layout,
   patch,
   renderModule,
   onModuleDrop,
+  detachedTimeline = false,
+  onPlace,
   children,
 }: {
   region: HRegionKey;
-  omitContent?: boolean;
   layout: WorkspaceLayout;
   patch: (patch: Partial<WorkspaceLayout>) => void;
   /** Renders one registered module inside a leaf that received it. */
   renderModule?: (id: string) => ReactNode;
   /** Enables dragging module tabs out of a leaf group and receiving them elsewhere. */
   onModuleDrop?: (id: string, target: ModuleDropTarget) => void;
+  /** The center-bottom content leaf temporarily omits the detached timeline tab. */
+  detachedTimeline?: boolean;
+  /** Places a module in a named target; defaults to the same local layout move. */
+  onPlace?: (id: string, side: PanelPlacement) => void;
   children: ReactNode;
 }) {
   const timelineWindow = useContext(TimelineWindowContext);
@@ -54,7 +61,25 @@ export function PageRegionTree({
   const leaves = collectPanels(tree);
   const contentId = leaves.find((leaf) => leaf.id === base)?.id ?? leaves[0].id;
   const hosted = treeModules(layout.regionTrees);
-  for (const id of [...layout.leftPanels, ...layout.rightPanels]) hosted.add(id);
+  for (const id of [...layout.leftPanels, ...layout.rightPanels, ...(layout.bottomPanels ?? [])]) {
+    hosted.add(id);
+  }
+
+  // The center-bottom content leaf doubles as the tab group that hosts the timeline and
+  // every other module parked there; a detached timeline only drops its own tab.
+  const bottomTabs = region === 'bottom';
+  const bottomPanels = layout.bottomPanels ?? ['timeline'];
+  const visibleBottomPanels = bottomTabs
+    ? bottomPanels.filter((id) => !(detachedTimeline && id === 'timeline'))
+    : [];
+  const activeBottom = visibleBottomPanels.includes(layout.bottomTab ?? '')
+    ? (layout.bottomTab ?? '')
+    : (visibleBottomPanels[0] ?? '');
+
+  function place(id: string, side: PanelPlacement) {
+    if (onPlace) onPlace(id, side);
+    else patch(placePanel(layout, 'page', id, side));
+  }
 
   function update(next: LabNode | null) {
     const regionTrees = { ...layout.regionTrees };
@@ -95,7 +120,9 @@ export function PageRegionTree({
   }
 
   const close = (id: string) => update(closePanel(tree, id));
-  const shownTree = omitContent ? closePanel(tree, contentId) : tree;
+  // A detached timeline with no other center-bottom module leaves nothing to host here.
+  const hideContent = bottomTabs && !visibleBottomPanels.length;
+  const shownTree = hideContent ? closePanel(tree, contentId) : tree;
   if (!shownTree) return null;
   return (
     <LocalTree
@@ -106,6 +133,8 @@ export function PageRegionTree({
         const modules = isContent ? [] : leafModules(leaf);
         const active = isContent ? undefined : leafActive(leaf);
         const blank = !isContent && !modules.length;
+        const bottomContent = isContent && bottomTabs;
+        const bottomHasTabs = bottomContent && visibleBottomPanels.length > 0;
         const heading = !(isContent && (region === 'left' || region === 'right'));
         const title = isContent
           ? region === 'top'
@@ -116,7 +145,7 @@ export function PageRegionTree({
             : '空白面板';
         return (
           <div
-            className={`page-region-leaf${blank ? ' page-region-blank' : ''}${modules.length ? ' page-region-group' : ''}`}
+            className={`page-region-leaf${blank ? ' page-region-blank' : ''}${modules.length || bottomHasTabs ? ' page-region-group' : ''}`}
             data-page-leaf={leaf.id}
             {...(modules.length ? { 'data-page-modules': modules.join(' ') } : {})}
             {...(!isContent
@@ -125,7 +154,9 @@ export function PageRegionTree({
                   'data-drop-region': region,
                   'data-drop-leaf': leaf.id,
                 }
-              : {})}
+              : bottomContent && onModuleDrop
+                ? { 'data-module-drop': 'group', 'data-module-side': 'bottom' }
+                : {})}
           >
             <LeafCommands.Provider
               value={{
@@ -135,7 +166,19 @@ export function PageRegionTree({
             >
               {heading && (
                 <div className="workspace-panel-heading">
-                  {modules.length ? (
+                  {bottomHasTabs ? (
+                    <PanelTabs
+                      items={visibleBottomPanels.map(
+                        (id) => [id, panelTitleFor(id)] as [string, string],
+                      )}
+                      value={activeBottom}
+                      onChange={(id) => patch({ bottomTab: id })}
+                      label="中下区面板"
+                      idPrefix={prefix}
+                      onModuleDrop={onModuleDrop}
+                      nonDraggableIds={PINNED_BOTTOM_IDS}
+                    />
+                  ) : modules.length ? (
                     <PanelTabs
                       items={modules.map((id) => [id, panelTitleFor(id)] as [string, string])}
                       value={active ?? ''}
@@ -155,24 +198,54 @@ export function PageRegionTree({
                       {(dismiss) => (
                         <>
                           <LeafMenuItems kind="split" dismiss={dismiss} />
-                          {blank && (
+                          {bottomContent && (
                             <>
-                              <div className="workspace-menu-heading">迁入模块</div>
-                              {PANEL_REGISTRY.filter((panel) => panel.modes.includes('page')).map(
-                                (panel) => (
+                              <div className="workspace-menu-heading">添加到中下区</div>
+                              {PANEL_REGISTRY.filter(
+                                (panel) => panel.modes.includes('page') && !panel.pinnedRegion,
+                              ).map((panel) => {
+                                const exists = bottomPanels.includes(panel.id);
+                                return (
                                   <button
                                     key={panel.id}
                                     type="button"
+                                    disabled={exists}
                                     onClick={() => {
                                       dismiss();
-                                      migrate(leaf.id, panel.id);
+                                      place(panel.id, 'bottom');
                                     }}
                                   >
                                     <span>{panel.title}</span>
-                                    <small>{hosted.has(panel.id) ? '移至本格' : '打开'}</small>
+                                    <small>
+                                      {exists
+                                        ? '已在中下区'
+                                        : hosted.has(panel.id)
+                                          ? '移至中下区'
+                                          : '打开'}
+                                    </small>
                                   </button>
-                                ),
-                              )}
+                                );
+                              })}
+                            </>
+                          )}
+                          {blank && (
+                            <>
+                              <div className="workspace-menu-heading">迁入模块</div>
+                              {PANEL_REGISTRY.filter(
+                                (panel) => panel.modes.includes('page') && !panel.pinnedRegion,
+                              ).map((panel) => (
+                                <button
+                                  key={panel.id}
+                                  type="button"
+                                  onClick={() => {
+                                    dismiss();
+                                    migrate(leaf.id, panel.id);
+                                  }}
+                                >
+                                  <span>{panel.title}</span>
+                                  <small>{hosted.has(panel.id) ? '移至本格' : '打开'}</small>
+                                </button>
+                              ))}
                             </>
                           )}
                         </>
@@ -181,17 +254,50 @@ export function PageRegionTree({
                     <WorkspacePopover label="面板操作" trigger="⋯">
                       {(dismiss) => (
                         <>
-                          {region === 'bottom' && isContent && timelineWindow && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                dismiss();
-                                timelineWindow.detach();
-                              }}
-                            >
-                              拆出时间线
-                            </button>
-                          )}
+                          {bottomContent &&
+                            (activeBottom === 'timeline' ? (
+                              timelineWindow && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    dismiss();
+                                    timelineWindow.detach();
+                                  }}
+                                >
+                                  拆出时间线
+                                </button>
+                              )
+                            ) : activeBottom ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    dismiss();
+                                    place(activeBottom, 'hidden');
+                                  }}
+                                >
+                                  关闭面板
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    dismiss();
+                                    place(activeBottom, 'right');
+                                  }}
+                                >
+                                  移至右侧栏
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    dismiss();
+                                    place(activeBottom, 'left');
+                                  }}
+                                >
+                                  移至左侧栏
+                                </button>
+                              </>
+                            ) : null)}
                           <LeafMenuItems kind="close" dismiss={dismiss} />
                         </>
                       )}
@@ -200,7 +306,24 @@ export function PageRegionTree({
                 </div>
               )}
               {isContent ? (
-                children
+                bottomContent ? (
+                  activeBottom === 'timeline' && !detachedTimeline ? (
+                    children
+                  ) : activeBottom ? (
+                    <div
+                      className="page-region-module"
+                      data-page-module={activeBottom}
+                      role="tabpanel"
+                      id={`${prefix}-panel-${activeBottom}`}
+                      aria-labelledby={`${prefix}-tab-${activeBottom}`}
+                      tabIndex={0}
+                    >
+                      {renderModule ? renderModule(activeBottom) : null}
+                    </div>
+                  ) : null
+                ) : (
+                  children
+                )
               ) : active ? (
                 <div
                   className="page-region-module"

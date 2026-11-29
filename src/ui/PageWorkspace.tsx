@@ -229,6 +229,7 @@ export function PageWorkspace({
         patch={workspace.patch}
         renderModule={renderPanel}
         onModuleDrop={dropModule}
+        onPlace={placeModule}
         regions={{
           left: group('left'),
           top: canvas,

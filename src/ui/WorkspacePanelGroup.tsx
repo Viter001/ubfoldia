@@ -81,10 +81,13 @@ export function WorkspacePanelGroup({
               <>
                 <LeafMenuItems kind="split" dismiss={close} />
                 <div className="workspace-menu-heading">添加到{sideName}栏</div>
-                {PANEL_REGISTRY.filter((panel) => panel.modes.includes(mode)).map((panel) => {
+                {PANEL_REGISTRY.filter(
+                  (panel) => panel.modes.includes(mode) && !panel.pinnedRegion,
+                ).map((panel) => {
                   const exists = panels.includes(panel.id);
                   const elsewhere =
                     layout[other === 'left' ? 'leftPanels' : 'rightPanels'].includes(panel.id) ||
+                    layout.bottomPanels?.includes(panel.id) ||
                     hostedLeaves.has(panel.id);
                   return (
                     <button
@@ -127,6 +130,17 @@ export function WorkspacePanelGroup({
                   >
                     移到{side === 'left' ? '右侧' : '左侧'}
                   </button>
+                  {mode === 'page' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onPlace(active, 'bottom');
+                        close();
+                      }}
+                    >
+                      移至中下区
+                    </button>
+                  )}
                   <LeafMenuItems kind="close" dismiss={close} label="关闭分格" />
                   <hr />
                   <button

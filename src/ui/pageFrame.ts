@@ -30,6 +30,15 @@ export function pageRegionVisibility(layout: WorkspaceLayout): PageRegionVisibil
   };
 }
 
+/**
+ * The center-bottom keeps its host while any module besides the detached timeline lives
+ * there; only a bare timeline (or nothing at all) collapses with the detached window.
+ */
+export function bottomKeepsHost(layout: WorkspaceLayout): boolean {
+  const remaining = (layout.bottomPanels ?? []).filter((id) => id !== 'timeline');
+  return remaining.length > 0 || !!layout.regionTrees?.bottom;
+}
+
 export function pageRegionTitle(region: HRegionKey): string {
   return H_REGIONS[region].title;
 }
@@ -49,6 +58,7 @@ function fillEmptySide(
   if (regionHostsModule(layout, side)) return {};
   const other = side === 'left' ? 'rightPanels' : 'leftPanels';
   const hosted = treeModules(layout.regionTrees);
+  for (const id of layout.bottomPanels ?? []) hosted.add(id);
   const candidates = defaults(mode)[panels].filter((id) => !hosted.has(id));
   const hidden = candidates.filter((id) => !layout[other].includes(id));
   if (hidden.length) return { [panels]: hidden };
@@ -98,18 +108,29 @@ export function restoreAllPageRegions(
   };
 }
 
-/** Return modules hosted by split leaves to their default tab group before a reset. */
+/**
+ * Return modules hosted by split leaves to their default tab group before a reset. Anchored
+ * modules always go back to their pinned region rather than their default side.
+ */
 function rehomeLeafModules(layout: WorkspaceLayout): Partial<WorkspaceLayout> {
   const hosted = treeModules(layout.regionTrees);
   if (!hosted.size) return {};
   const leftPanels = [...layout.leftPanels];
   const rightPanels = [...layout.rightPanels];
+  const bottomPanels = [...(layout.bottomPanels ?? [])];
   for (const id of hosted) {
-    if (leftPanels.includes(id) || rightPanels.includes(id)) continue;
-    const side = PANEL_REGISTRY.find((panel) => panel.id === id)?.defaultSide ?? 'right';
-    (side === 'left' ? leftPanels : rightPanels).push(id);
+    if (leftPanels.includes(id) || rightPanels.includes(id) || bottomPanels.includes(id)) continue;
+    const panel = PANEL_REGISTRY.find((item) => item.id === id);
+    const side = panel?.pinnedRegion ?? panel?.defaultSide ?? 'right';
+    if (side === 'left') leftPanels.push(id);
+    else if (side === 'bottom') bottomPanels.push(id);
+    else rightPanels.push(id);
   }
-  return { leftPanels, rightPanels };
+  return {
+    leftPanels,
+    rightPanels,
+    ...(layout.bottomPanels ? { bottomPanels } : {}),
+  };
 }
 
 /** Reset only the H frame geometry/visibility; side widths and panel placement are kept. */

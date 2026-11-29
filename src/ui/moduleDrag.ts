@@ -3,7 +3,7 @@ import type { HRegionKey } from './hFrame';
 /** Where a dragged module tab can be dropped during one page-editor drag. */
 export type ModuleDropTarget =
   | { kind: 'leaf'; region: HRegionKey; leafId: string }
-  | { kind: 'group'; side: 'left' | 'right' };
+  | { kind: 'group'; side: 'left' | 'right' | 'bottom' };
 
 const REGIONS: HRegionKey[] = ['left', 'top', 'bottom', 'right'];
 
@@ -19,7 +19,7 @@ export function readModuleDropTarget(element: Element | null): ModuleDropTarget 
   }
   if (host.dataset.moduleDrop === 'group') {
     const side = host.dataset.moduleSide;
-    if (side === 'left' || side === 'right') return { kind: 'group', side };
+    if (side === 'left' || side === 'right' || side === 'bottom') return { kind: 'group', side };
   }
   return null;
 }

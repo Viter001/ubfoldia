@@ -18,6 +18,10 @@ test('module drop targets read leaf and group contracts', () => {
     kind: 'group',
     side: 'right',
   });
+  assert.deepEqual(readModuleDropTarget(element({ moduleDrop: 'group', moduleSide: 'bottom' })), {
+    kind: 'group',
+    side: 'bottom',
+  });
   assert.equal(readModuleDropTarget(element(null)), null);
   assert.equal(readModuleDropTarget(element({ moduleDrop: 'leaf', dropRegion: 'left' })), null);
   assert.equal(

@@ -118,6 +118,7 @@ export function PanelTabs({
   label = '属性面板',
   idPrefix,
   onModuleDrop,
+  nonDraggableIds,
 }: {
   items: [string, string][];
   value: string;
@@ -126,6 +127,8 @@ export function PanelTabs({
   idPrefix?: string;
   /** Enables a pointer drag; the callback receives the dropped module id and target. */
   onModuleDrop?: (id: string, target: ModuleDropTarget) => void;
+  /** Anchored tabs stay clickable but never start a drag, so the group still moves freely. */
+  nonDraggableIds?: ReadonlySet<string>;
 }) {
   const drag = useRef<{
     id: string;
@@ -152,7 +155,7 @@ export function PanelTabs({
   );
 
   function begin(event: React.PointerEvent<HTMLButtonElement>, id: string, title: string) {
-    if (!onModuleDrop || event.button !== 0) return;
+    if (!onModuleDrop || nonDraggableIds?.has(id) || event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     drag.current = { id, title, startX: event.clientX, startY: event.clientY, active: false };
   }
@@ -210,8 +213,8 @@ export function PanelTabs({
           aria-controls={idPrefix ? `${idPrefix}-panel-${id}` : undefined}
           aria-selected={value === id}
           tabIndex={value === id ? 0 : -1}
-          className={onModuleDrop ? 'module-tab' : undefined}
-          data-module-tab={onModuleDrop ? id : undefined}
+          className={onModuleDrop && !nonDraggableIds?.has(id) ? 'module-tab' : undefined}
+          data-module-tab={onModuleDrop && !nonDraggableIds?.has(id) ? id : undefined}
           onPointerDown={(event) => begin(event, id, title)}
           onPointerMove={move}
           onPointerUp={end}
