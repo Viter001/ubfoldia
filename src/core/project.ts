@@ -40,7 +40,11 @@ const number = z.number().finite();
 /** Optional page floor in seconds; old projects omit it and keep prior timing. */
 const pageMinimumDuration = number.min(0.1).max(PAGE_TIME_LIMIT);
 const effect = z
-  .object({ type: z.enum(['none', 'fade']), duration: number.min(0.1).max(3) })
+  .object({
+    type: z.enum(['none', 'fade']),
+    duration: number.min(0.1).max(3),
+    enabled: z.boolean().optional(),
+  })
   .strict();
 const clipRefSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('layer'), id }).strict(),
@@ -49,30 +53,82 @@ const clipRefSchema = z.discriminatedUnion('kind', [
 const pivot = z.object({ x: number.min(0).max(1), y: number.min(0).max(1) }).strict();
 const crop = z
   .object({
+    /** Optional bypass switch; older projects omit it and stay enabled. */
+    enabled: z.boolean().optional(),
     x: number.min(0).max(1),
     y: number.min(0).max(1),
     width: number.min(0.001).max(1),
     height: number.min(0.001).max(1),
   })
   .strict();
+/** Keyframe easing preset; omitted keys are linear. */
+export type KeyframeEasing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'hold';
+export const keyframeEasing = z.enum(['linear', 'ease-in', 'ease-out', 'ease-in-out', 'hold']);
 const rotationKeyframe = z
-  .object({ at: number.min(0).max(PAGE_TIME_LIMIT), angle: number.min(-3600).max(3600) })
+  .object({
+    at: number.min(0).max(PAGE_TIME_LIMIT),
+    angle: number.min(-3600).max(3600),
+    easing: keyframeEasing.optional(),
+  })
   .strict();
 const translationKeyframe = z
   .object({
     at: number.min(0).max(PAGE_TIME_LIMIT),
     x: number.min(-20000).max(20000),
     y: number.min(-20000).max(20000),
+    easing: keyframeEasing.optional(),
   })
   .strict();
 const scaleKeyframe = z
-  .object({ at: number.min(0).max(PAGE_TIME_LIMIT), value: number.min(0.01).max(100) })
+  .object({
+    at: number.min(0).max(PAGE_TIME_LIMIT),
+    value: number.min(0.01).max(100),
+    valueY: number.min(0.01).max(100).optional(),
+    easing: keyframeEasing.optional(),
+  })
   .strict();
-const opacity = z.object({ value: number.min(0).max(1) }).strict();
+const opacityKeyframe = z
+  .object({
+    at: number.min(0).max(PAGE_TIME_LIMIT),
+    value: number.min(0).max(1),
+    easing: keyframeEasing.optional(),
+  })
+  .strict();
+const opacity = z
+  .object({
+    /** Optional bypass switch; older projects omit it and stay enabled. */
+    enabled: z.boolean().optional(),
+    value: number.min(0).max(1),
+    keyframes: z.array(opacityKeyframe).max(64).optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    let previous = -Infinity;
+    for (let index = 0; index < (value.keyframes ?? []).length; index += 1) {
+      const key = value.keyframes![index];
+      if (key.at <= previous)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['keyframes', index, 'at'],
+          message: 'KEYFRAME_ORDER',
+        });
+      previous = key.at;
+    }
+  });
 const motion = z
   .object({
+    /** Optional bypass switch; omitted means enabled for legacy projects. */
+    enabled: z.boolean().optional(),
     delay: number.min(0).max(PAGE_TIME_LIMIT),
     duration: number.min(0.1).max(PAGE_TIME_LIMIT),
+    /** Optional non-uniform scale switch; omitted means uniform. */
+    uniformScale: z.boolean().optional(),
+    /** Static scale applied whenever the scale track is not animating. */
+    staticScale: number.min(0.01).max(100).optional(),
+    /** Optional independent height scale; ignored while uniformScale is on. */
+    staticScaleY: number.min(0.01).max(100).optional(),
+    /** Static rotation applied whenever the rotation track is not animating. */
+    staticAngle: number.min(-3600).max(3600).optional(),
     rotation: z
       .array(rotationKeyframe)
       .max(64)
@@ -88,12 +144,8 @@ const motion = z
   })
   .strict()
   .superRefine((value, ctx) => {
-    if (!value.rotation.length && !value.translate.length && !value.scale.length)
-      ctx.addIssue({
-        code: 'custom',
-        path: ['rotation'],
-        message: 'MOTION_KEYFRAMES_REQUIRED',
-      });
+    // Keyframe-less motion is valid: it carries static scale/rotation and an
+    // explicit enabled switch without inventing placeholder keyframes.
     for (const [name, keys] of [
       ['rotation', value.rotation],
       ['translate', value.translate],
@@ -642,6 +694,10 @@ export type Crop = NonNullable<Layer['crop']>;
 export type Motion = NonNullable<Layer['motion']>;
 /** Optional static opacity effect. */
 export type OpacityEffect = NonNullable<Layer['opacity']>;
+export type RotationKeyframe = z.infer<typeof rotationKeyframe>;
+export type TranslationKeyframe = z.infer<typeof translationKeyframe>;
+export type ScaleKeyframe = z.infer<typeof scaleKeyframe>;
+export type OpacityKeyframe = z.infer<typeof opacityKeyframe>;
 /** Page audio track, including its page-local start offset. */
 export type Track = NonNullable<Page['music']>;
 export type ObjectTrack = Page['objectTracks'][number];

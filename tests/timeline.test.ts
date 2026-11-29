@@ -255,7 +255,6 @@ test('motion and page audio timing reject values outside the contract', () => {
       translate: [],
       scale: [],
     },
-    { delay: 0, duration: 1, rotation: [], translate: [], scale: [] },
   ]) {
     assert.throws(
       () =>

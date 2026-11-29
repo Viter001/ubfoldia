@@ -1,5 +1,5 @@
 import { uid } from './ids';
-import type { AudioClip, AudioTrack, Layer, ObjectTrack, Page } from './project';
+import type { AudioClip, AudioTrack, Layer, Motion, ObjectTrack, Page } from './project';
 
 /** Default number of object and audio tracks on a fresh page. */
 export const DEFAULT_OBJECT_TRACKS = 3;
@@ -22,6 +22,35 @@ export function roundMilliseconds(value: number): number {
 /** True when two page-local seconds address the same millisecond. */
 export function sameMillisecond(left: number, right: number): boolean {
   return Math.round(left * 1000) === Math.round(right * 1000);
+}
+
+/** True when a motion effect carries at least one authored keyframe. */
+export function hasMotionKeyframes(motion: Motion | null | undefined): boolean {
+  if (!motion) return false;
+  return motion.rotation.length > 0 || motion.translate.length > 0 || motion.scale.length > 0;
+}
+
+/**
+ * Latest page-local second reachable by a layer's enabled effects. Fixed-length
+ * clips deliberately stop at their authored end so static motion, opacity or a
+ * fade cannot silently stretch the clip or the page. Open-ended legacy clips
+ * only count effects that actually animate or fade.
+ */
+export function layerEffectEnd(
+  layer: Pick<Layer, 'appearAt' | 'duration' | 'motion' | 'opacity' | 'effect'>,
+): number {
+  if (layer.duration !== null) return layer.appearAt + layer.duration;
+  let end = layer.appearAt;
+  const motion = layer.motion;
+  if (motion && motion.enabled !== false && hasMotionKeyframes(motion)) {
+    end = Math.max(end, layer.appearAt + motion.delay + motion.duration);
+  }
+  const opacity = layer.opacity;
+  const opacityKeys = opacity?.enabled !== false ? (opacity?.keyframes ?? []) : [];
+  for (const key of opacityKeys) end = Math.max(end, layer.appearAt + key.at);
+  if (layer.effect.type === 'fade' && layer.effect.enabled !== false)
+    end = Math.max(end, layer.appearAt + layer.effect.duration);
+  return roundMilliseconds(end);
 }
 
 export type TimeRange = { start: number; end: number };
@@ -70,9 +99,7 @@ export function pageExtent(page: Page, minimum = 0): number {
   let end = Math.max(minimum, page.minimumDuration ?? 0);
   for (const layer of page.layers) {
     end = Math.max(end, layer.appearAt);
-    if (layer.duration !== null) end = Math.max(end, layer.appearAt + layer.duration);
-    if (layer.motion)
-      end = Math.max(end, layer.appearAt + layer.motion.delay + layer.motion.duration);
+    end = Math.max(end, layerEffectEnd(layer));
   }
   for (const clip of page.audioClips) end = Math.max(end, clip.startAt + clip.duration);
   for (const track of [page.music, page.voice]) {

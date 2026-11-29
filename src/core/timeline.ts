@@ -1,5 +1,11 @@
-import type { Layer, Motion, Page, Project, Track } from './project';
-import { audioClipPlayable, MILLISECOND, roundMilliseconds } from './timeline-model';
+import type { KeyframeEasing, Layer, Motion, Page, Project, Track } from './project';
+import { evaluateEasing } from './effects';
+import {
+  audioClipPlayable,
+  layerEffectEnd,
+  MILLISECOND,
+  roundMilliseconds,
+} from './timeline-model';
 
 /** Default transform origin used when an old project has no pivot yet. */
 export const DEFAULT_PIVOT = { x: 0.5, y: 0.5 } as const;
@@ -46,7 +52,7 @@ const identity = (): MotionSample => ({
  * Linear keyframe sampling. Values before the first key and after the last key
  * are held, so a sparse track still yields a stable pose.
  */
-function sampleKeyframes<K extends { at: number }, V>(
+function sampleKeyframes<K extends { at: number; easing?: KeyframeEasing }, V>(
   keys: readonly K[],
   at: number,
   read: (key: K) => V,
@@ -62,7 +68,7 @@ function sampleKeyframes<K extends { at: number }, V>(
     const left = keys[index - 1];
     const span = right.at - left.at;
     const progress = span > 0 ? (at - left.at) / span : 1;
-    return mix(read(left), read(right), progress);
+    return mix(read(left), read(right), evaluateEasing(left.easing, progress));
   }
   return read(last);
 }
@@ -73,7 +79,7 @@ function sampleKeyframes<K extends { at: number }, V>(
  * delay + duration the last sampled pose is held.
  */
 export function sampleMotion(motion: Motion | null | undefined, elapsed: number): MotionSample {
-  if (!motion) return identity();
+  if (!motion || motion.enabled === false) return identity();
   const start = motion.delay;
   const end = motion.delay + motion.duration;
   if (!(elapsed >= start)) return identity();
@@ -237,8 +243,7 @@ export function trackStartSeconds(track: Track | null | undefined): number {
 /** Latest page-local second at which a layer's scene playback can finish. */
 export function layerPlaybackEnd(layer: Layer): number {
   if (!layer.visible || !layer.enabled) return 0;
-  const motionEnd = layer.motion ? layer.motion.delay + layer.motion.duration : 0;
-  return layer.appearAt + Math.max(layer.duration ?? 0, motionEnd);
+  return layerEffectEnd(layer);
 }
 
 function trackPlaybackEnd(project: Project, track: Track | null | undefined): number {
