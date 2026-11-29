@@ -6,6 +6,7 @@ import './style.css';
 import './timeline.css';
 import './timeline-window.css';
 import './page-frame.css';
+import './effects.css';
 
 applyTheme(loadTheme());
 createRoot(document.getElementById('root')!).render(

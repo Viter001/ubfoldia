@@ -5,11 +5,17 @@ import { useEffect, useRef, useState } from 'react';
 import { WorkspacePanelGroup } from './WorkspacePanelGroup';
 import { PageFrame } from './PageHFrame';
 import type { useWorkspaceLayout } from './useWorkspaceLayout';
-import { movePanelToLeaf, movePanelToSide, type PanelPlacement } from './workspaceLayout';
+import {
+  movePanelToLeaf,
+  movePanelToSide,
+  treeModules,
+  type PanelPlacement,
+} from './workspaceLayout';
 import type { ModuleDropTarget } from './moduleDrag';
 import type { Command, Layer, Page, Project } from '../core/project';
-import { sampleMotion, setMotionTranslationAt } from '../core/timeline';
+import { sampleLayerEffects, setPropertyValueAt } from '../core/effects';
 import { AssetLibrary } from './AssetLibrary';
+import { EffectControlsPanel } from './EffectControlsPanel';
 import { PageInspector } from './PageInspector';
 import { PageTimeline } from './PageTimeline';
 import { Scene } from './Scene';
@@ -88,28 +94,44 @@ export function PageWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedLayerId, selectedStart, selectedEnd]);
   function renderPanel(id: string) {
-    return id === 'layers' || id === 'assets' ? (
-      <AssetLibrary
-        showTabs={false}
-        project={project}
-        page={page}
-        selectedLayerId={selectedLayerId}
-        tab={id}
-        missing={missing}
-        onTab={workspace.selectPanel}
-        onSelectLayer={onSelectLayer}
-        onAddLayer={onAddLayer}
-        onImport={onImport}
-        onImportFolder={onImportFolder}
-        onCleanupAssets={onCleanupAssets}
-        onPlay={onPlay}
-        onStop={onStop}
-        onCommand={onCommand}
-        importBusy={importBusy}
-        importHint={importHint}
-        importPercent={importPercent}
-      />
-    ) : (
+    if (id === 'layers' || id === 'assets') {
+      return (
+        <AssetLibrary
+          showTabs={false}
+          project={project}
+          page={page}
+          selectedLayerId={selectedLayerId}
+          tab={id}
+          missing={missing}
+          onTab={workspace.selectPanel}
+          onSelectLayer={onSelectLayer}
+          onAddLayer={onAddLayer}
+          onImport={onImport}
+          onImportFolder={onImportFolder}
+          onCleanupAssets={onCleanupAssets}
+          onPlay={onPlay}
+          onStop={onStop}
+          onCommand={onCommand}
+          importBusy={importBusy}
+          importHint={importHint}
+          importPercent={importPercent}
+        />
+      );
+    }
+    if (id === 'effects') {
+      return (
+        <EffectControlsPanel
+          project={project}
+          page={page}
+          layer={layer}
+          missing={missing}
+          time={time}
+          onTime={onTime}
+          onCommand={onCommand}
+        />
+      );
+    }
+    return (
       <PageInspector
         time={time}
         onTime={onTime}
@@ -124,6 +146,15 @@ export function PageWorkspace({
         onSelectLayer={onSelectLayer}
       />
     );
+  }
+  function openEffectsPanel() {
+    const hosted =
+      workspace.layout.leftPanels.includes('effects') ||
+      workspace.layout.rightPanels.includes('effects') ||
+      (workspace.layout.bottomPanels ?? []).includes('effects') ||
+      treeModules(workspace.layout.regionTrees).has('effects');
+    if (hosted) workspace.selectPanel('effects');
+    else placeModule('effects', 'bottom');
   }
   // Adding a module from a group menu also reclaims it from a split leaf.
   function placeModule(id: string, side: PanelPlacement) {
@@ -153,27 +184,23 @@ export function PageWorkspace({
   );
   function moveLayer(layerId: string, patch: Partial<Layer>) {
     const target = page.layers.find((item) => item.id === layerId);
-    const motion = target?.motion;
     // A paused canvas edit writes the current position keyframe when the layer
-    // has position animation; without it the drag changes the base position.
-    if (
-      target &&
-      motion &&
-      motion.translate.length &&
-      (patch.x !== undefined || patch.y !== undefined)
-    ) {
-      const { x: baseX = target.x, y: baseY = target.y, ...rest } = patch;
-      const elapsed = time - target.appearAt;
-      const sample = sampleMotion(motion, elapsed);
-      const x = sample.x + baseX - target.x;
-      const y = sample.y + baseY - target.y;
-      onCommand({
-        type: 'layer.patch',
-        pageId: page.id,
-        layerId,
-        patch: { ...rest, motion: setMotionTranslationAt(motion, elapsed - motion.delay, x, y) },
-      });
-      return;
+    // has enabled position animation; otherwise the drag changes base position.
+    if (target && (patch.x !== undefined || patch.y !== undefined)) {
+      const sampled = sampleLayerEffects(target, time);
+      if (sampled.hasPositionAnimation) {
+        const { x: baseX = target.x, y: baseY = target.y, ...rest } = patch;
+        const nextX = target.x + sampled.x + (baseX - target.x);
+        const nextY = target.y + sampled.y + (baseY - target.y);
+        const motionPatch = setPropertyValueAt(target, 'position', { x: nextX, y: nextY }, time);
+        onCommand({
+          type: 'layer.patch',
+          pageId: page.id,
+          layerId,
+          patch: { ...rest, ...motionPatch },
+        });
+        return;
+      }
     }
     onCommand({ type: 'layer.patch', pageId: page.id, layerId, patch });
   }
@@ -219,6 +246,7 @@ export function PageWorkspace({
       missing={missing}
       onPlay={onPlay}
       onStop={onStop}
+      onOpenEffects={openEffectsPanel}
     />
   );
   return (

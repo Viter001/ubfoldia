@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { PanelTabs } from './WorkspaceFrame';
 import type { Command, Layer, Page, Project } from '../core/project';
 import { DurationField, TransitionSelect } from './EffectControls';
-import { pageExtent } from '../core/timeline-model';
-import { EffectStack, LayerTimelineControls, AudioClipControls } from './TimelineInspectorControls';
+import { AudioClipControls } from './TimelineInspectorControls';
 import { imageMissing } from './media';
 import { Field } from './RibbonControls';
 
@@ -12,8 +11,6 @@ export function PageInspector({
   tab,
   onTab,
   project,
-  time = 0,
-  onTime = () => {},
   page,
   layer,
   missing,
@@ -35,7 +32,6 @@ export function PageInspector({
   onStop: () => void;
   onSelectLayer: (layerId: string) => void;
 }) {
-  const [notice, setNotice] = useState('');
   const previousLayer = useRef(layer?.id);
   useEffect(() => {
     if (previousLayer.current !== layer?.id && onTab) onTab(layer ? 'layer' : 'page');
@@ -50,23 +46,19 @@ export function PageInspector({
             ['page', '页面'],
             ['layer', '图层'],
             ['transition', '转场'],
-            ['effects', '效果控件'],
             ['audio', '音频'],
           ]}
           value={active}
           onChange={onTab}
         />
       )}
-      {!layer && ['layer', 'effects'].includes(active) && (
-        <p className="empty-note">选择一个图层以编辑属性或效果。</p>
-      )}
+      {!layer && active === 'layer' && <p className="empty-note">选择一个图层以编辑基础属性。</p>}
       <div className="panel-title">
         {
           {
             page: '页面属性',
             layer: '图层属性',
             transition: '页面转场',
-            effects: '效果控件',
             audio: '页面音频',
           }[active]
         }
@@ -82,8 +74,8 @@ export function PageInspector({
         )}
       </div>
       {layer && (
-        <div hidden={active !== 'layer' && active !== 'effects'}>
-          <div hidden={active !== 'layer'}>
+        <div hidden={active !== 'layer'}>
+          <div>
             <Field
               label="图层名称"
               value={layer.name}
@@ -226,42 +218,7 @@ export function PageInspector({
               显示图层
             </label>
           </div>
-          <div hidden={active !== 'effects'}>
-            <EffectStack
-              layer={layer}
-              onPatch={(patch) =>
-                onCommand({
-                  type: 'layer.patch',
-                  pageId: page.id,
-                  layerId: layer.id,
-                  patch,
-                })
-              }
-            />
-            {active === 'effects' && (
-              <LayerTimelineControls
-                layer={layer}
-                time={time}
-                extent={pageExtent(page, 10)}
-                trackName={
-                  page.objectTracks.find((track) => track.id === layer.trackId)?.name ?? '对象轨'
-                }
-                locked={Boolean(
-                  page.objectTracks.find((track) => track.id === layer.trackId)?.locked,
-                )}
-                onPatch={(patch) =>
-                  onCommand({ type: 'layer.patch', pageId: page.id, layerId: layer.id, patch })
-                }
-                onSeek={onTime}
-                onNotice={setNotice}
-                onDelete={() =>
-                  onCommand({ type: 'layer.delete', pageId: page.id, layerId: layer.id })
-                }
-              />
-            )}
-            {notice && <small role="status">{notice}</small>}
-          </div>
-          <div hidden={active !== 'layer'}>
+          <div>
             <div className="row">
               <button
                 onClick={() =>

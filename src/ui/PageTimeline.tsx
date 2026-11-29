@@ -9,6 +9,7 @@ import type {
 } from 'react';
 import type { AudioClip, Command, Layer, Page, Project } from '../core/project';
 import { PAGE_TIME_LIMIT } from '../core/project';
+import { listLayerKeyframeTimes } from '../core/effects';
 import type { ClipRef } from '../core/timeline-model';
 import {
   canDeleteTimelineTrack,
@@ -40,7 +41,6 @@ import {
   DIVIDER_HEIGHT,
   formatSeconds,
   formatTimecode,
-  keyframeMarks,
   parseTimecode,
   RANGE_BAR_HEIGHT,
   roundTime,
@@ -83,6 +83,7 @@ export type PageTimelineProps = {
   missing: string[];
   onPlay?: (assetId: string) => void;
   onStop?: () => void;
+  onOpenEffects?: () => void;
 };
 
 export function PageTimeline({
@@ -95,6 +96,7 @@ export function PageTimeline({
   onSelectTrack,
   onSelectLayer,
   onCommand,
+  onOpenEffects,
 }: PageTimelineProps) {
   const duration = useMemo(() => timelineExtent(project, page), [project.assets, page]);
   const audioAssets = useMemo(
@@ -1137,6 +1139,18 @@ export function PageTimeline({
           label: '取消编组',
           run: () => onCommand({ type: 'clips.ungroup', pageId: page.id, clips: refs }),
         });
+      const singleLayer =
+        refs.length === 1 && refs[0].kind === 'layer'
+          ? page.layers.find((item) => item.id === refs[0].id)
+          : undefined;
+      if (singleLayer && onOpenEffects)
+        actions.push({
+          label: '在效果控件中编辑',
+          run: () => {
+            selectLayerClip(singleLayer);
+            onOpenEffects();
+          },
+        });
       const audio =
         refs.length === 1 && refs[0].kind === 'audio'
           ? page.audioClips.find((item) => item.id === refs[0].id)
@@ -1426,7 +1440,7 @@ export function PageTimeline({
                       const selected = selectedRefs.some(
                         (ref) => ref.kind === 'layer' && ref.id === layer.id,
                       );
-                      const marks = keyframeMarks(layer);
+                      const keyframeTimes = listLayerKeyframeTimes(layer);
                       return (
                         <Fragment key={layer.id}>
                           <div
@@ -1490,20 +1504,25 @@ export function PageTimeline({
                               <span className="timeline-clip-badge">直到页尾</span>
                             )}
                           </div>
-                          {marks.map((mark, markIndex) => (
+                          {keyframeTimes.map((at) => (
                             <button
-                              key={mark.kind + '-' + mark.at + '-' + markIndex}
+                              key={'kf-' + at}
                               type="button"
-                              className={'timeline-keyframe ' + mark.kind}
+                              className="timeline-keyframe effect"
                               data-testid="timeline-keyframe"
-                              data-keyframe-kind={mark.kind}
-                              aria-label={mark.label}
-                              title={mark.title}
-                              style={{ left: (mark.at - view.start) * cssPx }}
+                              data-keyframe-at={at}
+                              aria-label={'效果关键帧 ' + formatSeconds(at)}
+                              title={'关键帧 @ ' + formatSeconds(at) + '（双击打开效果控件）'}
+                              style={{ left: (at - view.start) * cssPx }}
                               onPointerDown={(event) => event.stopPropagation()}
                               onClick={() => {
                                 selectLayerClip(layer);
-                                seek(mark.at);
+                                seek(at);
+                              }}
+                              onDoubleClick={() => {
+                                selectLayerClip(layer);
+                                seek(at);
+                                onOpenEffects?.();
                               }}
                             />
                           ))}

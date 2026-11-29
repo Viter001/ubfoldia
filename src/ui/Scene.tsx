@@ -1,19 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { Project, Page, Layer } from '../core/project';
+import { sampleLayerEffects } from '../core/effects';
 import {
-  layerCropFrame,
   layerPlaybackEnd,
-  layerVisibleAt,
   layerVisibleOnTrack,
   pagePlaybackDuration,
-  sampleMotion,
   SoundSchedule,
 } from '../core/timeline';
 import { assetURL } from './api';
 export function Scene({
   project,
   page,
-  animate = false,
   onSelect,
   selected,
   editing = false,
@@ -113,17 +110,20 @@ export function Scene({
               : original.visible && trackVisible;
             if (!visible) return null;
             const l = drag?.id === original.id ? { ...original, ...drag } : original;
-            const motion = playback
-              ? sampleMotion(original.motion, elapsed - original.appearAt)
-              : null;
+            const sampled = sampleLayerEffects(l, playback ? elapsed : l.appearAt);
             const transformParts: string[] = [];
-            if (motion && (motion.x !== 0 || motion.y !== 0))
-              transformParts.push('translate(' + motion.x + 'px, ' + motion.y + 'px)');
-            if (motion && motion.angle !== 0)
-              transformParts.push('rotate(' + motion.angle + 'deg)');
-            if (motion && motion.scale !== 1) transformParts.push('scale(' + motion.scale + ')');
+            if (playback && (sampled.x !== 0 || sampled.y !== 0))
+              transformParts.push('translate(' + sampled.x + 'px, ' + sampled.y + 'px)');
+            if (sampled.angle !== 0) transformParts.push('rotate(' + sampled.angle + 'deg)');
+            if (sampled.scaleX !== 1 || sampled.scaleY !== 1)
+              transformParts.push(
+                sampled.scaleX === sampled.scaleY
+                  ? 'scale(' + sampled.scaleX + ')'
+                  : 'scale(' + sampled.scaleX + ', ' + sampled.scaleY + ')',
+              );
             const transform = transformParts.length ? transformParts.join(' ') : undefined;
-            const cropFrame = l.type === 'image' ? layerCropFrame(l) : null;
+            const cropFrame = l.type === 'image' ? sampled.cropFrame : null;
+            const effectiveOpacity = playback ? sampled.effectiveOpacity : sampled.opacity;
             return (
               <div
                 key={l.id}
@@ -143,13 +143,10 @@ export function Scene({
                   fontSize: l.fontSize,
                   color: l.color,
                   textAlign: l.align,
-                  opacity: l.opacity?.value,
+                  opacity:
+                    effectiveOpacity < 1 || l.opacity !== null ? effectiveOpacity : undefined,
                   transformOrigin: l.pivot.x * 100 + '% ' + l.pivot.y * 100 + '%',
                   transform,
-                  animation:
-                    animate && l.effect.type === 'fade'
-                      ? 'layer-in ' + l.effect.duration + 's ease both'
-                      : undefined,
                 }}
               >
                 {l.type === 'image' ? (

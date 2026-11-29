@@ -10,11 +10,8 @@ import {
   formatTimecode,
   parseTimecode,
 } from '../src/ui/timeline-scale.ts';
-import {
-  AudioClipControls,
-  EffectStack,
-  LayerTimelineControls,
-} from '../src/ui/TimelineInspectorControls.tsx';
+import { AudioClipControls } from '../src/ui/TimelineInspectorControls.tsx';
+import { EffectControlsPanel } from '../src/ui/EffectControlsPanel.tsx';
 import { computeClipGesturePreview } from '../src/ui/timeline-gestures.ts';
 
 test('timecode helpers format and parse seconds and HH:MM:SS.mmm strings', () => {
@@ -69,27 +66,38 @@ test('extracted inspector controls render layer effects, keyframes and audio con
   const layer = page.layers.find((item) => item.id === layerId)!;
   const clip = page.audioClips.find((item) => item.id === clipId)!;
 
-  const effectHtml = renderToStaticMarkup(
-    React.createElement(EffectStack, { layer, onPatch: () => {} }),
-  );
-  assert.match(effectHtml, /aria-label="效果组件"/);
-  assert.match(effectHtml, /aria-label="添加效果"/);
-
-  const layerHtml = renderToStaticMarkup(
-    React.createElement(LayerTimelineControls, {
-      layer,
+  const emptyEffectsHtml = renderToStaticMarkup(
+    React.createElement(EffectControlsPanel, {
+      project: service.project,
+      page,
+      layer: undefined,
+      missing: [],
       time: 0.5,
-      extent: 10,
-      trackName: '对象 3',
-      locked: false,
-      onPatch: () => {},
-      onSeek: () => {},
-      onNotice: () => {},
-      onDelete: () => {},
+      onTime: () => {},
+      onCommand: () => {},
     }),
   );
-  assert.match(layerHtml, /data-testid="timeline-layer-controls"/);
-  assert.match(layerHtml, /定位起点/);
+  assert.match(emptyEffectsHtml, /data-testid="effects-empty"/);
+  assert.match(emptyEffectsHtml, /未选中图层/);
+
+  const effectsHtml = renderToStaticMarkup(
+    React.createElement(EffectControlsPanel, {
+      project: service.project,
+      page,
+      layer,
+      missing: [],
+      time: 0.5,
+      onTime: () => {},
+      onCommand: () => {},
+    }),
+  );
+  assert.match(effectsHtml, /data-testid="effects-panel"/);
+  assert.match(effectsHtml, /data-testid="effects-add-effect"/);
+  assert.match(effectsHtml, /data-testid="stopwatch-position"/);
+  assert.match(effectsHtml, /data-testid="effects-uniform-scale"/);
+  assert.match(effectsHtml, /data-testid="effects-ruler"/);
+  assert.match(effectsHtml, /data-testid="effects-timecode"/);
+  assert.match(effectsHtml, /静态编辑/);
 
   const audioHtml = renderToStaticMarkup(
     React.createElement(AudioClipControls, {

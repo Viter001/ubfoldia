@@ -357,9 +357,37 @@ test('page workspace and inspector keep their stable classes and controls', () =
   assert.match(html, /role="tab"[^>]*>效果控件/);
   assert.match(html, /role="tab"[^>]*>时间线/);
   assert.match(html, /role="tablist" aria-label="中下区面板"/);
-  assert.match(html, /aria-label="效果组件"/);
-  assert.match(html, /添加效果/);
   assert.match(html, /删除图层/);
+
+  const effectsHtml = renderToStaticMarkup(
+    React.createElement(PageWorkspace, {
+      project,
+      page,
+      layer,
+      selectedLayerId: layerId,
+      selectedTrackId: page.objectTracks[0].id,
+      time: 0,
+      onTime: noop,
+      onSelectTrack: noop,
+      workspace: {
+        layout: { ...defaults('page'), rightTab: 'layer', bottomTab: 'effects' },
+        patch: noop,
+        placePanel: noop,
+        selectPanel: noop,
+      },
+      missing: [],
+      onSelectLayer: noop,
+      onAddLayer: noop,
+      onImport: noop,
+      onImportFolder: noop,
+      onPlay: noop,
+      onStop: noop,
+      onCommand: noop,
+    }),
+  );
+  assert.match(effectsHtml, /data-testid="effects-panel"/);
+  assert.match(effectsHtml, /添加效果/);
+  assert.match(effectsHtml, /data-testid="stopwatch-position"/);
 });
 
 test('flow inspector still exposes page, exit and agent sections', () => {
