@@ -8,6 +8,7 @@
   "main": "dist-electron/main.cjs",
   "scripts": {
     "test": "tsx --test tests/*.test.ts",
+    "test:sandbox": "node scripts/test-sandbox.mjs",
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build-app.mjs",
     "start": "electron .",

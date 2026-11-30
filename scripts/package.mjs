@@ -1,6 +1,7 @@
 import { packager } from '@electron/packager';
-import { resolve, join } from 'node:path';
-import { mkdir, cp, writeFile, readFile } from 'node:fs/promises';
+import { resolve, join, dirname, basename } from 'node:path';
+import { existsSync } from 'node:fs';
+import { mkdir, cp, writeFile, readFile, rename, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const root = resolve('.'),
@@ -68,4 +69,79 @@ for (const path of paths) {
     },
   );
   console.log(`Portable archive: ${archive}`);
+  const skipDeploy = process.env.STUDIO_SKIP_TEST_DEPLOY === '1';
+  if (process.platform === 'win32' && !skipDeploy) {
+    const customDeployDir = process.env.STUDIO_TEST_DIR?.trim();
+    const deployDir = customDeployDir ? resolve(customDeployDir) : 'E:\\Test\\Ubfoldia';
+    const deployParent = dirname(deployDir);
+    if (!customDeployDir && !existsSync(deployParent)) {
+      console.log(
+        `Skip test deploy: ${deployParent} not accessible (run outside sandbox or set STUDIO_TEST_DIR to override)`,
+      );
+      continue;
+    }
+    await mkdir(deployParent, { recursive: true });
+    const stamp = Date.now();
+    const stageDir = join(deployParent, `.staging-Ubfoldia-${stamp}`);
+    const oldDir = join(deployParent, `.old-Ubfoldia-${stamp}`);
+    let movedOld = false;
+    try {
+      await mkdir(stageDir, { recursive: true });
+      execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath $env:STUDIO_ARCHIVE_DESTINATION -DestinationPath $env:STUDIO_DEPLOY_STAGE -Force",
+        ],
+        {
+          env: {
+            ...process.env,
+            STUDIO_ARCHIVE_DESTINATION: archive,
+            STUDIO_DEPLOY_STAGE: stageDir,
+          },
+          stdio: 'inherit',
+          windowsHide: true,
+        },
+      );
+      const extractedDir = join(stageDir, basename(path));
+      if (!existsSync(extractedDir)) {
+        throw new Error(`Expected extracted directory not found: ${extractedDir}`);
+      }
+      if (existsSync(deployDir)) {
+        try {
+          await rename(deployDir, oldDir);
+          movedOld = true;
+        } catch (error) {
+          throw new Error(
+            `无法替换 ${deployDir}（请先关闭正在运行的 Ubfoldia.exe 后重试）；便携包已保存于 ${archive}。原始错误: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+      await rename(extractedDir, deployDir);
+      const exePath = join(deployDir, 'Ubfoldia.exe');
+      const aclOutput = execFileSync('icacls', [exePath], {
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      if (/Low Mandatory Level/i.test(aclOutput)) {
+        throw new Error(
+          `部署目标 ${exePath} 仍带有 Low Mandatory Level，请将 STUDIO_TEST_DIR 指向低完整性工作区之外的普通目录`,
+        );
+      }
+      if (movedOld) {
+        await rm(oldDir, { recursive: true, force: true });
+      }
+      console.log(`Deployed runnable app: ${deployDir}`);
+      console.log(`Executable: ${exePath}`);
+    } catch (error) {
+      if (movedOld && !existsSync(deployDir) && existsSync(oldDir)) {
+        await rename(oldDir, deployDir).catch(() => {});
+      }
+      throw error;
+    } finally {
+      await rm(stageDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
 }
