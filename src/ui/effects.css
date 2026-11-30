@@ -444,9 +444,14 @@
   cursor: pointer;
 }
 
-.effects-chevron:hover {
+.effects-chevron:hover,
+.effects-curve-chevron:hover:not(:disabled) {
   color: var(--text);
   background: var(--raised);
+}
+
+.effects-curve-chevron.expanded {
+  color: var(--accent);
 }
 
 .effects-curve-chevron:disabled {
@@ -1023,4 +1028,287 @@
 
 .effects-kf-menu button.danger {
   color: var(--danger);
+}
+
+/* Phase 2: Inline Speed / Value Bezier Curve Editor */
+.effects-graph-row {
+  background: color-mix(in srgb, var(--bg) 55%, var(--panel));
+  border-bottom: 1px solid var(--border);
+}
+
+.effects-graph-row.bypassed .effects-graph-left,
+.effects-graph-row.bypassed .effects-graph-lane {
+  opacity: 0.48;
+}
+
+.effects-graph-left {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 6px 6px 26px;
+  background: color-mix(in srgb, var(--chrome) 65%, var(--panel));
+}
+
+.effects-graph-meta {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.effects-graph-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.effects-graph-mode-toggle {
+  display: inline-flex;
+  border-radius: 3px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.effects-graph-mode-toggle button {
+  padding: 2px 7px;
+  min-height: 0;
+  height: 20px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.effects-graph-mode-toggle button:hover {
+  color: var(--text);
+}
+
+.effects-graph-mode-toggle button.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.effects-graph-custom-tag {
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--track-obj);
+  background: color-mix(in srgb, var(--track-obj) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--track-obj) 34%, transparent);
+}
+
+.effects-graph-readout {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.effects-graph-readout strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.effects-graph-presets {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.effects-graph-presets button {
+  min-width: 24px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.effects-graph-presets button:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border-strong, var(--border));
+}
+
+.effects-graph-presets button.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.effects-graph-presets button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.effects-graph-axis {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex: 0 0 48px;
+  padding-right: 2px;
+}
+
+.effects-graph-axis-label {
+  font-size: 10px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.effects-graph-resize {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 10px;
+  cursor: ns-resize;
+}
+
+.effects-graph-resize:hover {
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
+.effects-graph-lane {
+  position: relative;
+  background: var(--bg);
+}
+
+.effects-graph-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.effects-graph-svg {
+  display: block;
+  overflow: visible;
+}
+
+.effects-graph-grid {
+  stroke: var(--hairline, var(--border));
+  stroke-width: 1;
+}
+
+.effects-graph-zero {
+  stroke: var(--border-strong, var(--border));
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.effects-graph-limit {
+  stroke: color-mix(in srgb, var(--warning) 55%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
+.effects-graph-line {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.effects-graph-line.primary {
+  stroke: var(--accent);
+  stroke-width: 1.75;
+}
+
+.effects-graph-line.secondary {
+  stroke: var(--track-obj);
+  stroke-width: 1.35;
+  stroke-dasharray: 4 3;
+}
+
+.effects-graph-jump {
+  stroke: color-mix(in srgb, var(--accent) 45%, var(--muted));
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+
+.effects-handle-stem {
+  stroke: color-mix(in srgb, var(--text) 55%, var(--muted));
+  stroke-width: 1.1;
+}
+
+.effects-handle-knob {
+  cursor: grab;
+}
+
+.effects-handle-knob:active {
+  cursor: grabbing;
+}
+
+.effects-handle-hit {
+  fill: transparent;
+}
+
+.effects-handle-dot {
+  fill: var(--panel);
+  stroke: var(--accent);
+  stroke-width: 1.6;
+  transition: transform 80ms ease;
+}
+
+.effects-handle-knob:hover .effects-handle-dot {
+  fill: var(--accent);
+}
+
+.effects-graph-node {
+  cursor: move;
+}
+
+.effects-node-hit {
+  fill: transparent;
+}
+
+.effects-node-dot {
+  fill: var(--text);
+  stroke: var(--bg);
+  stroke-width: 1.4;
+}
+
+.effects-graph-node:hover .effects-node-dot {
+  fill: var(--accent);
+}
+
+.effects-graph-node.selected .effects-node-dot {
+  fill: var(--accent);
+  stroke: var(--primary-text);
+  stroke-width: 1.6;
+}
+
+.effects-graph-readonly-pill {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  border: 1px solid var(--hairline, var(--border));
+  pointer-events: none;
 }

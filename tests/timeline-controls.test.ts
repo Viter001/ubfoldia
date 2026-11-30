@@ -12,6 +12,7 @@ import {
 } from '../src/ui/timeline-scale.ts';
 import { AudioClipControls } from '../src/ui/TimelineInspectorControls.tsx';
 import { EffectControlsPanel } from '../src/ui/EffectControlsPanel.tsx';
+import { EffectCurveEditor } from '../src/ui/EffectCurveEditor.tsx';
 import { computeClipGesturePreview } from '../src/ui/timeline-gestures.ts';
 
 test('timecode helpers format and parse seconds and HH:MM:SS.mmm strings', () => {
@@ -97,7 +98,51 @@ test('extracted inspector controls render layer effects, keyframes and audio con
   assert.match(effectsHtml, /data-testid="effects-uniform-scale"/);
   assert.match(effectsHtml, /data-testid="effects-ruler"/);
   assert.match(effectsHtml, /data-testid="effects-timecode"/);
+  assert.match(effectsHtml, /data-testid="curve-toggle-position"/);
   assert.match(effectsHtml, /静态编辑/);
+
+  const animatedLayer = {
+    ...layer,
+    motion: {
+      delay: 0,
+      duration: 2,
+      rotation: [],
+      scale: [],
+      translate: [
+        { at: 0, x: 0, y: 0, easing: 'ease-in-out' as const },
+        { at: 1.5, x: 180, y: 60 },
+      ],
+    },
+  };
+  const curveHtml = renderToStaticMarkup(
+    React.createElement(EffectCurveEditor, {
+      layer: animatedLayer,
+      property: 'position',
+      mode: 'speed',
+      height: 116,
+      time: 0.5,
+      rightWidth: 420,
+      pxPerSecond: 100,
+      bypassed: false,
+      selectedKeys: [],
+      allSnapTimes: [0, 0.5, 1.5],
+      timeToX: (s) => 12 + s * 100,
+      xToTime: (x) => (x - 12) / 100,
+      onModeChange: () => {},
+      onHeightChange: () => {},
+      onPatch: () => {},
+      onSeek: () => {},
+      onSelectKeys: () => {},
+      onSnapGuide: () => {},
+      onWheel: () => {},
+      onOpenContextMenu: () => {},
+    }),
+  );
+  assert.match(curveHtml, /data-testid="effects-graph-position"/);
+  assert.match(curveHtml, /data-testid="graph-mode-speed-position"/);
+  assert.match(curveHtml, /data-testid="curve-handle-p1"/);
+  assert.match(curveHtml, /data-testid="curve-node"/);
+  assert.match(curveHtml, /速率：/);
 
   const audioHtml = renderToStaticMarkup(
     React.createElement(AudioClipControls, {

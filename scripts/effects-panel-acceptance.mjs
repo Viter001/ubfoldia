@@ -282,25 +282,141 @@ try {
   assert.match(sceneCheck.transform, /scale\(1\.5, 0\.8\)/);
   assert.equal(sceneCheck.hasCrop, true);
 
-  // Capture dark theme screenshot (default tui-lime) & light theme screenshot (porcelain-cyan).
+  // Scenario 4.5 (Phase 2): Speed & Value Curve Editor, Bezier handle drag, node drag & preset bar.
+  await page.getByTestId('curve-toggle-position').click();
+  const posGraph = page.getByTestId('effects-graph-position');
+  await posGraph.waitFor();
+  assert.equal(await posGraph.getAttribute('data-graph-mode'), 'speed');
+  assert.match(await page.getByTestId('graph-readout-position').innerText(), /速率：/);
+
+  // Verify curve node X aligns horizontally with upper keyframe diamond (<= 2px).
+  const upperKfBox = await firstKf.boundingBox();
+  const graphNode0 = posGraph.locator('[data-testid="curve-node"]').first();
+  const graphNode0Box = await graphNode0.boundingBox();
+  assert.ok(upperKfBox && graphNode0Box, 'upper diamond and curve node are visible');
+  const dxAlign = Math.abs(
+    upperKfBox.x + upperKfBox.width / 2 - (graphNode0Box.x + graphNode0Box.width / 2),
+  );
+  assert.ok(
+    dxAlign <= 2,
+    `curve node aligns horizontally within 2px (got ${dxAlign.toFixed(2)}px)`,
+  );
+
+  // Drag P1 Bezier handle right and up in Speed Mode -> custom bezier + single undo/redo.
+  const handleP1 = posGraph.locator('[data-testid="curve-handle-p1"]').first();
+  const p1Box = await handleP1.boundingBox();
+  assert.ok(p1Box, 'P1 Bezier handle is visible');
+  await page.mouse.move(p1Box.x + p1Box.width / 2, p1Box.y + p1Box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(p1Box.x + p1Box.width / 2 + 28, p1Box.y + p1Box.height / 2 - 22, {
+    steps: 6,
+  });
+  await page.mouse.up();
+  await waitForPredicate(page, () =>
+    window.studio
+      .invoke('state')
+      .then(
+        (reply) => reply.value.project.pages[0].layers[0].motion.translate[0].easing === 'bezier',
+      ),
+  );
+  const customPosKey = readImage(await state()).motion.translate[0];
+  assert.equal(customPosKey.easing, 'bezier');
+  assert.ok(Array.isArray(customPosKey.bezier) && customPosKey.bezier.length === 4);
+  assert.ok(
+    customPosKey.bezier[1] > 0,
+    `dragging P1 up raises start speed (y1=${customPosKey.bezier[1]})`,
+  );
+  await page.evaluate(() => window.studio.invoke('undo'));
+  assert.equal(readImage(await state()).motion.translate[0].easing, 'ease-in-out');
+  await page.evaluate(() => window.studio.invoke('redo'));
+  assert.equal(readImage(await state()).motion.translate[0].easing, 'bezier');
+
+  // Add a 2nd opacity keyframe at 2.0s (40%), open Opacity Value Graph, toggle mode, drag value node & test last-key preset bar.
+  await tc.click();
+  await tc.fill('2');
+  await tc.press('Enter');
+  await waitForPredicate(page, () => {
+    const input = document.querySelector('[data-testid="effects-timecode"]');
+    return input && input.value === '00:00:02.000';
+  });
+  const opInput = page.getByTestId('effect-opacity');
+  await opInput.click();
+  await opInput.fill('40');
+  await opInput.press('Enter');
+  await waitForPredicate(page, () =>
+    window.studio
+      .invoke('state')
+      .then(
+        (reply) => (reply.value.project.pages[0].layers[0].opacity?.keyframes?.length ?? 0) === 2,
+      ),
+  );
+  await page.getByTestId('curve-toggle-opacity').click();
+  const opGraph = page.getByTestId('effects-graph-opacity');
+  await opGraph.waitFor();
+  assert.equal(await opGraph.getAttribute('data-graph-mode'), 'value');
+  await page.getByTestId('graph-mode-speed-opacity').click();
+  assert.equal(await opGraph.getAttribute('data-graph-mode'), 'speed');
+  await page.getByTestId('graph-mode-value-opacity').click();
+  assert.equal(await opGraph.getAttribute('data-graph-mode'), 'value');
+
+  // Drag 2nd opacity node upward to raise its value, then undo in one step.
+  await opGraph.scrollIntoViewIfNeeded();
+  const opNode1 = opGraph.locator('[data-testid="curve-node"]').nth(1);
+  const opNode1Box = await opNode1.boundingBox();
+  assert.ok(opNode1Box);
+  await page.mouse.move(opNode1Box.x + opNode1Box.width / 2, opNode1Box.y + opNode1Box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(
+    opNode1Box.x + opNode1Box.width / 2,
+    opNode1Box.y + opNode1Box.height / 2 - 28,
+    { steps: 5 },
+  );
+  await page.mouse.up();
+  await waitForPredicate(page, () =>
+    window.studio
+      .invoke('state')
+      .then((reply) => reply.value.project.pages[0].layers[0].opacity.keyframes[1].value > 0.45),
+  );
+  await page.evaluate(() => window.studio.invoke('undo'));
+  assert.ok(Math.abs(readImage(await state()).opacity.keyframes[1].value - 0.4) < 0.01);
+
+  // Select only last opacity keyframe and click ease-in-out preset -> updates segment 0 owner.
+  await opNode1.click();
+  await page.getByTestId('graph-preset-opacity-ease-in-out').click();
+  await waitForPredicate(page, () =>
+    window.studio
+      .invoke('state')
+      .then(
+        (reply) =>
+          reply.value.project.pages[0].layers[0].opacity.keyframes[0].easing === 'ease-in-out',
+      ),
+  );
+  // Collapse opacity curve and scroll back up so position curve stays cleanly framed in screenshots.
+  await page.getByTestId('curve-toggle-opacity').click();
+  await posGraph.scrollIntoViewIfNeeded();
+
+  // Capture dark theme screenshots & light theme screenshots with Position speed curve expanded.
   await page.screenshot({ path: join(dir, 'effects-dark-tui-lime.png') });
   await page.evaluate(() => {
     document.documentElement.dataset.theme = 'wuling-jade';
   });
+  await new Promise((r) => setTimeout(r, 200));
   await page.screenshot({ path: join(dir, 'effects-dark-wuling-jade.png') });
   await page.evaluate(() => {
     document.documentElement.dataset.theme = 'porcelain-cyan';
   });
+  await new Promise((r) => setTimeout(r, 200));
   await page.screenshot({ path: join(dir, 'effects-light-porcelain-cyan.png') });
   await page.evaluate(() => {
     document.documentElement.dataset.theme = 'claude-paper';
   });
+  await new Promise((r) => setTimeout(r, 200));
   await page.screenshot({ path: join(dir, 'effects-light-claude-paper.png') });
   await page.evaluate(() => {
     delete document.documentElement.dataset.theme;
   });
 
-  // Save and verify persisted project.json fields.
+  // Save and verify persisted project.json fields including custom bezier.
   const saveResult = await page.evaluate(() => window.studio.invoke('save'));
   assert.equal(saveResult.ok, true, 'save succeeds');
   const savedDisk = JSON.parse(await readFile(json, 'utf8'));
@@ -308,7 +424,9 @@ try {
   assert.equal(diskImage.motion.uniformScale, false);
   assert.equal(diskImage.motion.staticScale, 1.5);
   assert.equal(diskImage.motion.staticScaleY, 0.8);
-  assert.equal(diskImage.motion.translate[0].easing, 'ease-in-out');
+  assert.equal(diskImage.motion.translate[0].easing, 'bezier');
+  assert.ok(Array.isArray(diskImage.motion.translate[0].bezier));
+  assert.equal(diskImage.opacity.keyframes[0].easing, 'ease-in-out');
   assert.ok(Math.abs(diskImage.crop.x - 0.1) < 0.002);
   assert.equal(diskImage.effect.type, 'fade');
 

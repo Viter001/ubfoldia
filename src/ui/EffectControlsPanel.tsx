@@ -33,9 +33,11 @@ import {
   togglePropertyAnimation,
   type AnimatableProperty,
   type CropEdges,
+  type CurveGraphMode,
   type EffectGroupId,
   type KeyframeSelectionItem,
 } from '../core/effects';
+import { EffectCurveEditor } from './EffectCurveEditor';
 import { layerClipEnd, roundMilliseconds, sameMillisecond } from '../core/timeline-model';
 import { DEFAULT_PIVOT } from '../core/timeline';
 import { imageMissing } from './media';
@@ -190,6 +192,13 @@ function KeyframeIcon({ easing }: { easing: KeyframeEasing }) {
     return (
       <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
         <rect x="2.2" y="2.2" width="7.6" height="7.6" rx="0.8" />
+      </svg>
+    );
+  }
+  if (easing === 'bezier') {
+    return (
+      <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
+        <circle cx="6" cy="6" r="4.2" />
       </svg>
     );
   }
@@ -403,6 +412,24 @@ export function EffectControlsPanel({
     opacity: false,
     fade: false,
   });
+  const [expandedGraphs, setExpandedGraphs] = useState<Record<AnimatableProperty, boolean>>({
+    position: false,
+    scale: false,
+    rotation: false,
+    opacity: false,
+  });
+  const [graphModes, setGraphModes] = useState<Record<AnimatableProperty, CurveGraphMode>>({
+    position: 'speed',
+    scale: 'value',
+    rotation: 'value',
+    opacity: 'value',
+  });
+  const [graphHeights, setGraphHeights] = useState<Record<AnimatableProperty, number>>({
+    position: 116,
+    scale: 116,
+    rotation: 116,
+    opacity: 116,
+  });
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [confirmOff, setConfirmOff] = useState<{
     property: AnimatableProperty;
@@ -602,6 +629,81 @@ export function EffectControlsPanel({
 
   function toggleGroup(group: EffectGroupId) {
     setCollapsed((prev) => ({ ...prev, [group]: !prev[group] }));
+  }
+
+  function toggleCurveGraph(property: AnimatableProperty) {
+    if (isNarrow) return;
+    setExpandedGraphs((prev) => ({ ...prev, [property]: !prev[property] }));
+  }
+
+  function openCurveKeyframeMenu(event: ReactMouseEvent<Element>, item: KeyframeSelectionItem) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!selectedSet.has(selectionKey(item))) {
+      setSelectedKeys([item]);
+    }
+    const doc = event.currentTarget.ownerDocument;
+    setContextMenu({
+      x: Math.max(4, Math.min(event.clientX, doc.documentElement.clientWidth - 180)),
+      y: Math.max(4, Math.min(event.clientY, doc.documentElement.clientHeight - 260)),
+      target: item,
+    });
+  }
+
+  function renderCurveChevron(property: AnimatableProperty) {
+    const expanded = !isNarrow && expandedGraphs[property];
+    return (
+      <button
+        type="button"
+        className={'effects-curve-chevron' + (expanded ? ' expanded' : '')}
+        disabled={isNarrow}
+        aria-label={`${expanded ? '折叠' : '展开'}${PROPERTY_LABELS[property]}曲线图`}
+        aria-expanded={expanded}
+        data-testid={`curve-toggle-${property}`}
+        title={
+          isNarrow
+            ? '拖宽面板或移至中下区以使用曲线编辑器'
+            : expanded
+              ? `折叠${PROPERTY_LABELS[property]}速率／数值曲线`
+              : `展开${PROPERTY_LABELS[property]}速率／数值曲线`
+        }
+        onClick={() => toggleCurveGraph(property)}
+      >
+        {expanded ? '▾' : '▸'}
+      </button>
+    );
+  }
+
+  const snapTimesForGraph = [time, clipStart, clipEnd, ...allKeyframeTimes];
+
+  function renderCurveRow(property: AnimatableProperty, bypassed: boolean) {
+    if (!layer || isNarrow || !expandedGraphs[property]) return null;
+    return (
+      <EffectCurveEditor
+        layer={layer}
+        property={property}
+        mode={graphModes[property]}
+        height={graphHeights[property]}
+        time={time}
+        rightWidth={rightWidth}
+        pxPerSecond={pxPerSecond}
+        bypassed={bypassed}
+        selectedKeys={selectedKeys}
+        allSnapTimes={snapTimesForGraph}
+        timeToX={timeToX}
+        xToTime={xToTime}
+        onModeChange={(nextMode) => setGraphModes((prev) => ({ ...prev, [property]: nextMode }))}
+        onHeightChange={(nextHeight) =>
+          setGraphHeights((prev) => ({ ...prev, [property]: nextHeight }))
+        }
+        onPatch={patchLayer}
+        onSeek={seek}
+        onSelectKeys={setSelectedKeys}
+        onSnapGuide={setSnapGuide}
+        onWheel={handleRightWheel}
+        onOpenContextMenu={openCurveKeyframeMenu}
+      />
+    );
   }
 
   function handleStopwatch(property: AnimatableProperty) {
@@ -1033,7 +1135,7 @@ export function EffectControlsPanel({
               data-selected={isSelected ? 'true' : 'false'}
               style={{ left: x }}
               aria-label={`${PROPERTY_LABELS[property]}关键帧 ${formatSeconds(kf.pageAt)}（${kf.summary}）`}
-              title={`${PROPERTY_LABELS[property]} · ${formatSeconds(kf.pageAt)} · ${kf.summary}（${EASING_OPTIONS.find((o) => o.value === kf.easing)?.label ?? kf.easing}）`}
+              title={`${PROPERTY_LABELS[property]} · ${formatSeconds(kf.pageAt)} · ${kf.summary}（${kf.easing === 'bezier' ? '自定义贝塞尔 (Bezier)' : (EASING_OPTIONS.find((o) => o.value === kf.easing)?.label ?? kf.easing)}）`}
               onPointerDown={(event) => beginKeyframePointerDown(event, kf)}
               onDoubleClick={(event) => {
                 event.stopPropagation();
@@ -1429,15 +1531,7 @@ export function EffectControlsPanel({
               data-effect-prop="position"
             >
               <div className="effects-cell-left">
-                <button
-                  type="button"
-                  className="effects-curve-chevron"
-                  disabled
-                  aria-label="位置曲线图（后续版本）"
-                  title="速率／数值曲线编辑器将在下一阶段开放"
-                >
-                  ▸
-                </button>
+                {renderCurveChevron('position')}
                 {renderStopwatch('position', sampled.hasPositionAnimation)}
                 <span className="effects-prop-label">位置</span>
                 <div className="effects-prop-values">
@@ -1482,6 +1576,7 @@ export function EffectControlsPanel({
               </div>
               {renderLane('position')}
             </div>
+            {renderCurveRow('position', !motionChecked)}
 
             {/* Scale */}
             <div
@@ -1489,15 +1584,7 @@ export function EffectControlsPanel({
               data-effect-prop="scale"
             >
               <div className="effects-cell-left">
-                <button
-                  type="button"
-                  className="effects-curve-chevron"
-                  disabled
-                  aria-label="缩放曲线图（后续版本）"
-                  title="速率／数值曲线编辑器将在下一阶段开放"
-                >
-                  ▸
-                </button>
+                {renderCurveChevron('scale')}
                 {renderStopwatch('scale', sampled.hasScaleAnimation)}
                 <span className="effects-prop-label">缩放</span>
                 <div className="effects-prop-values">
@@ -1566,6 +1653,7 @@ export function EffectControlsPanel({
               </div>
               {renderLane('scale')}
             </div>
+            {renderCurveRow('scale', !motionChecked)}
 
             {/* Uniform Scale Sub-row */}
             <div
@@ -1610,15 +1698,7 @@ export function EffectControlsPanel({
               data-effect-prop="rotation"
             >
               <div className="effects-cell-left">
-                <button
-                  type="button"
-                  className="effects-curve-chevron"
-                  disabled
-                  aria-label="旋转曲线图（后续版本）"
-                  title="速率／数值曲线编辑器将在下一阶段开放"
-                >
-                  ▸
-                </button>
+                {renderCurveChevron('rotation')}
                 {renderStopwatch('rotation', sampled.hasRotationAnimation)}
                 <span className="effects-prop-label">旋转</span>
                 <div className="effects-prop-values">
@@ -1640,6 +1720,7 @@ export function EffectControlsPanel({
               </div>
               {renderLane('rotation')}
             </div>
+            {renderCurveRow('rotation', !motionChecked)}
 
             {/* Pivot / Anchor Point */}
             <div
@@ -1832,41 +1913,36 @@ export function EffectControlsPanel({
         </div>
 
         {!collapsed.opacity && (
-          <div
-            className={'effects-row effects-prop-row' + (!opacityChecked ? ' bypassed' : '')}
-            data-effect-prop="opacity"
-          >
-            <div className="effects-cell-left">
-              <button
-                type="button"
-                className="effects-curve-chevron"
-                disabled
-                aria-label="不透明度曲线图（后续版本）"
-                title="速率／数值曲线编辑器将在下一阶段开放"
-              >
-                ▸
-              </button>
-              {renderStopwatch('opacity', sampled.hasOpacityAnimation)}
-              <span className="effects-prop-label">不透明度</span>
-              <div className="effects-prop-values">
-                <ScrubNumber
-                  label="不透明度百分比"
-                  value={sampled.opacity * 100}
-                  unit="%"
-                  min={0}
-                  max={100}
-                  step={1}
-                  decimals={1}
-                  testId="effect-opacity"
-                  onCommit={(nextPct) =>
-                    patchLayer(setPropertyValueAt(layer, 'opacity', nextPct / 100, time))
-                  }
-                />
+          <>
+            <div
+              className={'effects-row effects-prop-row' + (!opacityChecked ? ' bypassed' : '')}
+              data-effect-prop="opacity"
+            >
+              <div className="effects-cell-left">
+                {renderCurveChevron('opacity')}
+                {renderStopwatch('opacity', sampled.hasOpacityAnimation)}
+                <span className="effects-prop-label">不透明度</span>
+                <div className="effects-prop-values">
+                  <ScrubNumber
+                    label="不透明度百分比"
+                    value={sampled.opacity * 100}
+                    unit="%"
+                    min={0}
+                    max={100}
+                    step={1}
+                    decimals={1}
+                    testId="effect-opacity"
+                    onCommit={(nextPct) =>
+                      patchLayer(setPropertyValueAt(layer, 'opacity', nextPct / 100, time))
+                    }
+                  />
+                </div>
+                {renderNavAndReset('opacity')}
               </div>
-              {renderNavAndReset('opacity')}
+              {renderLane('opacity')}
             </div>
-            {renderLane('opacity')}
-          </div>
+            {renderCurveRow('opacity', !opacityChecked)}
+          </>
         )}
 
         {/* Group 4: fx 进场淡入 (Optional) */}
