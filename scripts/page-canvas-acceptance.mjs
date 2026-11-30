@@ -86,20 +86,48 @@ try {
   assert.equal(await timecode.inputValue(), '00:00:00.000');
 
   await page.getByTestId('canvas-step-forward').click();
-  assert.equal(await timecode.inputValue(), '00:00:01.000', 'step forward +1s');
+  await waitUntil(async () => (await timecode.inputValue()) === '00:00:01.000');
 
   await page.getByTestId('canvas-step-back').click({ modifiers: ['Shift'] });
-  assert.equal(await timecode.inputValue(), '00:00:00.900', 'Shift+step back -0.1s');
+  await waitUntil(async () => (await timecode.inputValue()) === '00:00:00.900');
 
+  // Edge-to-edge scrubber drag must reach exact duration and exact 0 without sticking.
+  const scrubTrack = await page.getByTestId('canvas-scrubber-track').boundingBox();
+  await page.mouse.move(
+    scrubTrack.x + scrubTrack.width * 0.5,
+    scrubTrack.y + scrubTrack.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    scrubTrack.x + scrubTrack.width + 24,
+    scrubTrack.y + scrubTrack.height / 2,
+    {
+      steps: 4,
+    },
+  );
+  await page.mouse.up();
+  await waitUntil(async () => (await timecode.inputValue()) === '00:00:06.000');
+
+  await page.mouse.move(
+    scrubTrack.x + scrubTrack.width * 0.5,
+    scrubTrack.y + scrubTrack.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(scrubTrack.x - 24, scrubTrack.y + scrubTrack.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await waitUntil(async () => (await timecode.inputValue()) === '00:00:00.000');
+
+  // Multi-speed playback rate menu (0.25x .. 4x) + double-click reset to 1x.
   const rateBtn = page.getByTestId('canvas-rate');
-  assert.equal(await rateBtn.innerText(), '1×');
+  assert.match(await rateBtn.innerText(), /1×/);
   await rateBtn.click();
-  assert.equal(await rateBtn.innerText(), '2×');
+  await page.getByRole('menuitemradio', { name: '2×', exact: true }).click();
+  assert.match(await rateBtn.innerText(), /2×/);
 
   await page.getByTestId('canvas-play').click();
   await page.waitForFunction(
     () =>
-      document.querySelector('[data-testid="canvas-timecode"]')?.value !== '00:00:00.900' &&
+      document.querySelector('[data-testid="canvas-timecode"]')?.value !== '00:00:00.000' &&
       document.querySelector('[data-testid="canvas-play"]')?.getAttribute('aria-pressed') ===
         'true',
     null,
@@ -107,10 +135,10 @@ try {
   );
   await page.keyboard.press('Space');
   assert.equal(await page.getByTestId('canvas-play').getAttribute('aria-pressed'), 'false');
-  await rateBtn.click();
-  assert.equal(await rateBtn.innerText(), '1×');
+  await rateBtn.dblclick();
+  assert.match(await rateBtn.innerText(), /1×/);
   await page.getByTestId('canvas-jump-start').click();
-  assert.equal(await timecode.inputValue(), '00:00:00.000');
+  await waitUntil(async () => (await timecode.inputValue()) === '00:00:00.000');
 
   // 2. Zoom & hand pan must NOT dirty the project or change revision.
   const beforeView = await getState();
@@ -277,8 +305,10 @@ try {
       Math.abs(readImage(await getState()).motion.translate[0].x - (beforeNudge + 11)) < 0.01,
   );
 
-  // 11. Multi-theme visual screenshots (2 dark + 2 light, settled 200ms).
+  // 11. Multi-theme visual screenshots (2 dark + 2 light, settled 200ms) with 1.5x rate active to verify contrast.
   await page.getByTestId('canvas-step-forward').click();
+  await page.getByTestId('canvas-rate').click();
+  await page.getByRole('menuitemradio', { name: '1.5×', exact: true }).click();
   for (const [themeId, filename] of [
     ['tui-lime', 'canvas-dark-tui-lime.png'],
     ['wuling-jade', 'canvas-dark-wuling-jade.png'],
@@ -291,6 +321,7 @@ try {
     await page.waitForTimeout(220);
     await page.screenshot({ path: join(dir, filename) });
   }
+  await page.getByTestId('canvas-rate').dblclick();
 
   // 12. Locked track blocks canvas drag and displays floating notice.
   const trackId = readImage(await getState()).trackId;

@@ -27,7 +27,7 @@ import { assetURL } from './api';
 import { Scene } from './Scene';
 import { isTyping } from './timeline-gestures';
 import { formatTimecode, parseTimecode } from './timeline-scale';
-import type { PagePlayback } from './usePagePlayback';
+import { PLAYBACK_RATES, type PagePlayback } from './usePagePlayback';
 
 const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const;
 const HANDLE_IDS: readonly ResizeHandleId[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -94,6 +94,9 @@ export function PageCanvas({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<Point2D>({ x: 0, y: 0 });
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
+  const [rateMenuOpen, setRateMenuOpen] = useState(false);
+  const scrubberRailRef = useRef<HTMLDivElement>(null);
+  const [scrubbing, setScrubbing] = useState(false);
 
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [showMotionPath, setShowMotionPath] = useState(true);
@@ -170,15 +173,15 @@ export function PageCanvas({
   }, []);
 
   useEffect(() => {
-    if (!zoomMenuOpen) return;
+    if (!zoomMenuOpen && !rateMenuOpen) return;
     const close = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
-      if (target?.closest('.page-canvas-zoom')) return;
-      setZoomMenuOpen(false);
+      if (zoomMenuOpen && !target?.closest('.page-canvas-zoom')) setZoomMenuOpen(false);
+      if (rateMenuOpen && !target?.closest('.page-canvas-rate')) setRateMenuOpen(false);
     };
     window.addEventListener('pointerdown', close);
     return () => window.removeEventListener('pointerdown', close);
-  }, [zoomMenuOpen]);
+  }, [zoomMenuOpen, rateMenuOpen]);
 
   useEffect(
     () => () => {
@@ -888,6 +891,47 @@ export function PageCanvas({
     }, 350);
   }
 
+  function startScrub(event: React.PointerEvent<HTMLDivElement>, clickKeyframeAt?: number) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const target = event.currentTarget;
+    const rail = scrubberRailRef.current;
+    if (!rail) return;
+    const startX = event.clientX;
+    let dragged = false;
+
+    const seekAtClientX = (clientX: number) => {
+      const rect = rail.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      playback.seek(ratio * playback.duration);
+    };
+
+    target.setPointerCapture(event.pointerId);
+    setScrubbing(true);
+    if (clickKeyframeAt === undefined) {
+      dragged = true;
+      seekAtClientX(event.clientX);
+    }
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (!dragged && Math.abs(moveEvent.clientX - startX) >= 3) dragged = true;
+      if (dragged) seekAtClientX(moveEvent.clientX);
+    };
+    const onEnd = () => {
+      target.removeEventListener('pointermove', onMove);
+      target.removeEventListener('pointerup', onEnd);
+      target.removeEventListener('pointercancel', onEnd);
+      if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
+      setScrubbing(false);
+      if (!dragged && clickKeyframeAt !== undefined) playback.seek(clickKeyframeAt);
+    };
+    target.addEventListener('pointermove', onMove);
+    target.addEventListener('pointerup', onEnd);
+    target.addEventListener('pointercancel', onEnd);
+  }
+
   function onShuttleClick(event: React.MouseEvent<HTMLButtonElement>, direction: -1 | 1) {
     // Pointer interactions already fired on pointerdown; handle keyboard Enter/Space here.
     if (event.detail !== 0) return;
@@ -1001,7 +1045,7 @@ export function PageCanvas({
         <div className="page-canvas-tools">
           <button
             type="button"
-            className="page-canvas-tool-btn"
+            className="page-canvas-tool-btn soft-toggle"
             aria-pressed={snapEnabled}
             data-testid="canvas-toggle-snap"
             title="智能对齐吸附（拖动时按住 Alt 可临时关闭）"
@@ -1012,7 +1056,7 @@ export function PageCanvas({
           </button>
           <button
             type="button"
-            className="page-canvas-tool-btn"
+            className="page-canvas-tool-btn soft-toggle"
             aria-pressed={showMotionPath}
             data-testid="canvas-toggle-path"
             title="显示位置关键帧运动轨迹"
@@ -1493,9 +1537,14 @@ export function PageCanvas({
             }}
           />
 
-          <div className="page-canvas-scrubber">
+          <div
+            className={'page-canvas-scrubber' + (scrubbing ? ' scrubbing' : '')}
+            data-testid="canvas-scrubber-track"
+            onPointerDown={(event) => startScrub(event)}
+          >
             <input
               type="range"
+              className="page-canvas-scrubber-native"
               aria-label="紧凑播放头"
               data-testid="canvas-scrubber"
               min={0}
@@ -1504,23 +1553,53 @@ export function PageCanvas({
               value={Math.min(playback.duration, playback.time)}
               onChange={(event) => playback.seek(Number(event.currentTarget.value))}
             />
-            {keyframeDots.map((at) => {
-              const pct = Math.max(
-                0,
-                Math.min(100, (at / Math.max(0.001, playback.duration)) * 100),
-              );
-              return (
-                <button
-                  key={at}
-                  type="button"
-                  className="page-canvas-kf-dot"
-                  aria-label={`跳到关键帧 ${formatTimecode(at)}`}
-                  title={`跳到关键帧 ${formatTimecode(at)}`}
-                  style={{ left: `${pct}%` }}
-                  onClick={() => playback.seek(at)}
-                />
-              );
-            })}
+            <div className="page-canvas-scrubber-rail" ref={scrubberRailRef}>
+              <div className="page-canvas-scrubber-ticks" aria-hidden="true">
+                {[0, 25, 50, 75, 100].map((mark) => (
+                  <span
+                    key={mark}
+                    className="page-canvas-scrubber-tick"
+                    style={{ left: `${mark}%` }}
+                  />
+                ))}
+              </div>
+              <div className="page-canvas-scrubber-track-bg" aria-hidden="true" />
+              <div
+                className="page-canvas-scrubber-fill"
+                aria-hidden="true"
+                style={{
+                  width: `${Math.max(0, Math.min(100, (playback.time / Math.max(0.001, playback.duration)) * 100))}%`,
+                }}
+              />
+              {keyframeDots.map((at) => {
+                const pct = Math.max(
+                  0,
+                  Math.min(100, (at / Math.max(0.001, playback.duration)) * 100),
+                );
+                return (
+                  <div
+                    key={at}
+                    role="button"
+                    tabIndex={-1}
+                    className="page-canvas-kf-dot"
+                    aria-label={`跳到关键帧 ${formatTimecode(at)}`}
+                    title={`跳到关键帧 ${formatTimecode(at)}（拖动仍可平滑定位）`}
+                    style={{ left: `${pct}%` }}
+                    onPointerDown={(event) => startScrub(event, at)}
+                  />
+                );
+              })}
+              <div
+                className="page-canvas-playhead"
+                aria-hidden="true"
+                style={{
+                  left: `${Math.max(0, Math.min(100, (playback.time / Math.max(0.001, playback.duration)) * 100))}%`,
+                }}
+              >
+                <span className="page-canvas-playhead-cap" />
+                <span className="page-canvas-playhead-stem" />
+              </div>
+            </div>
           </div>
 
           <span className="page-canvas-duration" data-testid="canvas-duration">
@@ -1598,17 +1677,45 @@ export function PageCanvas({
           </div>
 
           <div className="page-canvas-controls-right">
-            <button
-              type="button"
-              className={'page-canvas-transport-btn' + (playback.rate === 2 ? ' rate-active' : '')}
-              aria-label="切换播放倍速"
-              aria-pressed={playback.rate === 2}
-              data-testid="canvas-rate"
-              title="切换 1× / 2× 播放倍速"
-              onClick={() => playback.setRate(playback.rate === 1 ? 2 : 1)}
-            >
-              {playback.rate}×
-            </button>
+            <div className="page-canvas-rate">
+              <button
+                type="button"
+                className={
+                  'page-canvas-transport-btn page-canvas-rate-trigger' +
+                  (playback.rate !== 1 ? ' rate-active' : '')
+                }
+                aria-label="播放倍速"
+                aria-expanded={rateMenuOpen}
+                data-testid="canvas-rate"
+                title="选择播放倍速（双击恢复 1×）"
+                onClick={() => setRateMenuOpen((v) => !v)}
+                onDoubleClick={() => {
+                  playback.setRate(1);
+                  setRateMenuOpen(false);
+                }}
+              >
+                <span>{playback.rate}×</span>
+                <span aria-hidden="true">▾</span>
+              </button>
+              {rateMenuOpen && (
+                <div className="page-canvas-rate-menu" role="menu" aria-label="播放倍速菜单">
+                  {PLAYBACK_RATES.map((option) => (
+                    <button
+                      key={option}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={playback.rate === option}
+                      onClick={() => {
+                        playback.setRate(option);
+                        setRateMenuOpen(false);
+                      }}
+                    >
+                      {option}×{option === 1 ? '（正常）' : ''}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             {detachedTimeline && (
               <button
                 type="button"
