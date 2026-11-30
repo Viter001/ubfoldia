@@ -1,0 +1,172 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Page, Project } from '../core/project';
+import { PAGE_TIME_LIMIT } from '../core/project';
+import { roundMilliseconds } from '../core/timeline-model';
+import { isPlaybackSpace } from './timeline-gestures';
+import { clamp, timelineExtent } from './timeline-scale';
+import { playTimelineSound } from './timeline-sound';
+
+export type PlaybackRate = 1 | 2;
+
+export type PagePlayback = {
+  time: number;
+  duration: number;
+  playing: boolean;
+  rate: PlaybackRate;
+  audioNotice: string | null;
+  clearAudioNotice: () => void;
+  seek: (nextSeconds: number) => void;
+  togglePlay: () => void;
+  pause: () => void;
+  step: (deltaSeconds: number) => void;
+  setRate: (rate: PlaybackRate) => void;
+};
+
+/**
+ * Single page-scoped playback clock shared by PageCanvas, PageTimeline and
+ * any detached timeline window (PF-08). Owns rAF clock, audio scheduling,
+ * speed toggle (1x / 2x) and Space / Escape transport shortcuts.
+ */
+export function usePagePlayback({
+  project,
+  page,
+  time,
+  onTime,
+  extraDocument = null,
+  enabled = true,
+}: {
+  project: Project;
+  page: Page;
+  time: number;
+  onTime: (time: number) => void;
+  /** Detached child window document that also receives Space / Escape. */
+  extraDocument?: Document | null;
+  /** Disable listeners when this hook is only a fallback inside a hosted timeline. */
+  enabled?: boolean;
+}): PagePlayback {
+  const duration = useMemo(() => timelineExtent(project, page), [project, page]);
+  const [playing, setPlaying] = useState(false);
+  const [rate, setRateState] = useState<PlaybackRate>(1);
+  const [audioNotice, setAudioNotice] = useState<string | null>(null);
+
+  const timeRef = useRef(time);
+  timeRef.current = time;
+  const durationRef = useRef(duration);
+  durationRef.current = duration;
+  const onTimeRef = useRef(onTime);
+  onTimeRef.current = onTime;
+
+  useEffect(() => {
+    setPlaying(false);
+    setAudioNotice(null);
+  }, [project.id, page.id]);
+
+  useEffect(() => {
+    if (!enabled || !playing) return;
+    const total = durationRef.current;
+    const from = timeRef.current >= total ? 0 : timeRef.current;
+    if (from === 0 && timeRef.current >= total) onTimeRef.current(0);
+    const stopSound = playTimelineSound(project, page, from, (msg) => setAudioNotice(msg), rate);
+    const started = performance.now();
+    let frame = 0;
+    const tick = (now: number) => {
+      const limit = durationRef.current;
+      const next = Math.min(limit, from + ((now - started) / 1000) * rate);
+      timeRef.current = next;
+      onTimeRef.current(next);
+      if (next >= limit - 0.0001) {
+        setPlaying(false);
+        return;
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(frame);
+      stopSound();
+    };
+    // `timeRef` supplies the clock origin at play/rate-change time; ticking must not restart the effect.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, playing, duration, rate, project.id, page.id]);
+
+  const pause = useCallback(() => {
+    setPlaying(false);
+  }, []);
+
+  const seek = useCallback((nextSeconds: number) => {
+    setPlaying(false);
+    const position = clamp(roundMilliseconds(nextSeconds), 0, PAGE_TIME_LIMIT);
+    timeRef.current = position;
+    onTimeRef.current(position);
+  }, []);
+
+  const step = useCallback((deltaSeconds: number) => {
+    setPlaying(false);
+    const position = clamp(
+      roundMilliseconds(timeRef.current + deltaSeconds),
+      0,
+      durationRef.current,
+    );
+    timeRef.current = position;
+    onTimeRef.current(position);
+  }, []);
+
+  const togglePlay = useCallback(() => {
+    setPlaying((wasPlaying) => {
+      if (wasPlaying) return false;
+      if (timeRef.current >= durationRef.current) {
+        timeRef.current = 0;
+        onTimeRef.current(0);
+      }
+      return true;
+    });
+  }, []);
+
+  const setRate = useCallback((nextRate: PlaybackRate) => {
+    setRateState(nextRate);
+  }, []);
+
+  const clearAudioNotice = useCallback(() => {
+    setAudioNotice(null);
+  }, []);
+
+  const toggleRef = useRef(togglePlay);
+  toggleRef.current = togglePlay;
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+
+  useEffect(() => {
+    if (!enabled) return;
+    const documents = new Set<Document>();
+    if (typeof document !== 'undefined') documents.add(document);
+    if (extraDocument) documents.add(extraDocument);
+    const onKeyDown = (event: KeyboardEvent) => {
+      const doc = event.currentTarget as Document;
+      if (event.key === 'Escape' && playingRef.current) {
+        event.preventDefault();
+        setPlaying(false);
+        return;
+      }
+      if (!isPlaybackSpace(event, doc)) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      toggleRef.current();
+    };
+    documents.forEach((doc) => doc.addEventListener('keydown', onKeyDown));
+    return () => documents.forEach((doc) => doc.removeEventListener('keydown', onKeyDown));
+  }, [enabled, extraDocument]);
+
+  return {
+    time,
+    duration,
+    playing,
+    rate,
+    audioNotice,
+    clearAudioNotice,
+    seek,
+    togglePlay,
+    pause,
+    step,
+    setRate,
+  };
+}

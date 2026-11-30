@@ -20,9 +20,9 @@
 
 | 顺序 | 模块 ID            | 文档                                 | 当前状态   | 首要问题                                           |
 | ---- | ------------------ | ------------------------------------ | ---------- | -------------------------------------------------- |
-| 1    | `effects`          | [page/effects.md](page/effects.md)   | 初稿待讨论 | 效果栈、参数、关键帧入口和归属；是否与时间线同组   |
-| 2    | `timeline`         | [page/timeline.md](page/timeline.md) | 初稿待讨论 | 播放头、轨道、关键帧、时间范围条；拆出后的共享状态 |
-| 3    | `page-canvas`      | `page/page-canvas.md`（计划）        | 待设计     | 页面画面、选中、拖动、缩放、与时间线和效果的关系   |
+| 1    | `effects`          | [page/effects.md](page/effects.md) · [曲线编辑器](page/effects-curve-editor.md) | 已实现（第一版已初步验收，第二阶段曲线编辑器已完成） | 效果栈、参数、关键帧入口、速率／数值曲线与中下区多标签宿主 |
+| 2    | `timeline`         | [page/timeline.md](page/timeline.md) | 第二版已实现（接入共享播控层） | 播放头、轨道、关键帧、时间范围条与拆出共享状态 |
+| 3    | `page-canvas`      | [page/page-canvas.md](page/page-canvas.md) | 已实现，待 001 桌面复验 | 页面画面、简易时间线播控、缩放平移、8 向直操、裁剪与运动轨迹 |
 | 4    | `layers`           | `page/layers.md`（计划）             | 待设计     | 图层顺序、显示、选择和跨面板选中同步               |
 | 5    | `assets`           | `page/assets.md`（计划）             | 待设计     | 导入、浏览、素材组织、拖入画布／时间线             |
 | 6    | `page-properties`  | `page/page-properties.md`（计划）    | 待设计     | 页面名称、背景、页面级呈现设置                     |

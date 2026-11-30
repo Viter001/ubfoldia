@@ -6,9 +6,9 @@
 
 | 模块 ID | 文档 | 状态 | 页面职责 |
 | --- | --- | --- | --- |
-| `effects` | [effects.md](effects.md) · [曲线编辑器](effects-curve-editor.md) | 第一版已初步验收；第二阶段曲线编辑器待 001 桌面复验 | PR 风格双栏效果控件：属性树／秒表／数值滑调、片段关键帧时间线、5 预设与行内速率／数值贝塞尔曲线编辑器 |
-| `timeline` | [timeline.md](timeline.md) | 初稿待讨论 | 播放头、轨道、关键帧和时间范围 |
-| `page-canvas` | `page-canvas.md`（计划） | 待设计 | 页面画面、选中、拖动和直接操作 |
+| `effects` | [effects.md](effects.md) · [曲线编辑器](effects-curve-editor.md) | 第一版已初步验收；第二阶段曲线编辑器已实现（001 反馈良好） | PR 风格双栏效果控件：属性树／秒表／数值滑调、片段关键帧时间线、5 预设与行内速率／数值贝塞尔曲线编辑器 |
+| `timeline` | [timeline.md](timeline.md) | 第二版已实现（与画布共用唯一播控层） | 播放头、轨道、关键帧、标记、吸附、编组与页内后移粘贴 |
+| `page-canvas` | [page-canvas.md](page-canvas.md) | 已实现，全量验证通过，待 001 桌面复验 | PR 节目监视器风格页面画布：共享播控与简易时间线、缩放平移、画板外半透明可见、屏幕等粗 8 向缩放／旋转／锚点／裁剪／运动轨迹与智能对齐吸附 |
 | `layers` | `layers.md`（计划） | 待设计 | 图层顺序、显示和选择 |
 | `assets` | `assets.md`（计划） | 待设计 | 导入、浏览和素材拖放 |
 | `page-properties` | `page-properties.md`（计划） | 待设计 | 页面名称、背景和页面级呈现 |

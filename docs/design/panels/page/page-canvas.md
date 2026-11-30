@@ -1,6 +1,6 @@
 # 页面画布面板设计（`page-canvas`）
 
-**状态：设计已定稿（001 已批准），按方案 A 推进实施。** 模块 ID：`page-canvas`。框架规则见[面板框架设计](../../panel-framework.md)，关联模块见[页内时间线设计](timeline.md)与[效果控件设计](effects.md)。
+**状态：已实现（001 批准方案 A），全量单测、28 项 Electron 桌面专项与包体实测通过，待 001 桌面复验。** 模块 ID：`page-canvas`。框架规则见[面板框架设计](../../panel-framework.md)，关联模块见[页内时间线设计](timeline.md)与[效果控件设计](effects.md)。
 
 ---
 

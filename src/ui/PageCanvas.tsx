@@ -1,0 +1,1627 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { Command, Layer, Page, Project } from '../core/project';
+import { listLayerKeyframeTimes, sampleLayerEffects, setPropertyValueAt } from '../core/effects';
+import { layerVisibleOnTrack } from '../core/timeline';
+import {
+  clampPan,
+  collectSnapTargets,
+  computeLayerFrame,
+  computeRotationHandlePage,
+  computeViewportTransform,
+  pageToScreen,
+  sampleMotionPath,
+  screenToPage,
+  solveAnimatedScale,
+  solveCropDrag,
+  solvePivotDrag,
+  solvePositionSnap,
+  solveRotationDrag,
+  solveStaticResize,
+  zoomAroundPoint,
+  type CropHandleId,
+  type Point2D,
+  type ResizeHandleId,
+  type SnapGuide,
+} from '../core/canvas-geometry';
+import { assetURL } from './api';
+import { Scene } from './Scene';
+import { isTyping } from './timeline-gestures';
+import { formatTimecode, parseTimecode } from './timeline-scale';
+import type { PagePlayback } from './usePagePlayback';
+
+const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const;
+const HANDLE_IDS: readonly ResizeHandleId[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+const HANDLE_BASE_ANGLE: Record<ResizeHandleId, number> = {
+  e: 0,
+  se: 45,
+  s: 90,
+  sw: 135,
+  w: 180,
+  nw: 225,
+  n: 270,
+  ne: 315,
+};
+
+function cursorForHandle(handle: ResizeHandleId, angleDeg: number): string {
+  const total = (((HANDLE_BASE_ANGLE[handle] + angleDeg) % 180) + 180) % 180;
+  if (total < 22.5 || total >= 157.5) return 'ew-resize';
+  if (total < 67.5) return 'nwse-resize';
+  if (total < 112.5) return 'ns-resize';
+  return 'nesw-resize';
+}
+
+function stepZoomLevel(current: number, direction: 1 | -1): number {
+  if (direction > 0) {
+    const next = ZOOM_PRESETS.find((z) => z > current + 0.01);
+    return next ?? ZOOM_PRESETS[ZOOM_PRESETS.length - 1];
+  }
+  for (let i = ZOOM_PRESETS.length - 1; i >= 0; i -= 1) {
+    if (ZOOM_PRESETS[i] < current - 0.01) return ZOOM_PRESETS[i];
+  }
+  return ZOOM_PRESETS[0];
+}
+
+function samePatch(a: Partial<Layer> | null, b: Partial<Layer> | null): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+export type PageCanvasProps = {
+  project: Project;
+  page: Page;
+  selectedLayerId: string;
+  missing: string[];
+  playback: PagePlayback;
+  detachedTimeline: boolean;
+  onDockTimeline: () => void;
+  onSelectLayer: (layerId: string) => void;
+  onCommand: (command: Command) => void;
+};
+
+export function PageCanvas({
+  project,
+  page,
+  selectedLayerId,
+  missing,
+  playback,
+  detachedTimeline,
+  onDockTimeline,
+  onSelectLayer,
+  onCommand,
+}: PageCanvasProps) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const [vpSize, setVpSize] = useState({ width: 720, height: 420 });
+  const [zoomMode, setZoomMode] = useState<'fit' | 'custom'>('fit');
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<Point2D>({ x: 0, y: 0 });
+  const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
+
+  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [showMotionPath, setShowMotionPath] = useState(true);
+  const [anchorMode, setAnchorMode] = useState(false);
+  const [cropMode, setCropMode] = useState(false);
+  const [handMode, setHandMode] = useState(false);
+  const [panning, setPanning] = useState(false);
+  const [altHeld, setAltHeld] = useState(false);
+
+  const [draft, setDraft] = useState<{ id: string; patch: Partial<Layer> } | null>(null);
+  const [guides, setGuides] = useState<SnapGuide[]>([]);
+  const [readout, setReadout] = useState<{ text: string; x: number; y: number } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; x: number; y: number } | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shuttleDelayRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shuttleIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const [clockDraft, setClockDraft] = useState(() => formatTimecode(playback.time));
+  useEffect(() => {
+    setClockDraft(formatTimecode(playback.time));
+  }, [playback.time]);
+
+  // Reset zoom/pan on project switch; exit transient modes on selection/page/play change.
+  useEffect(() => {
+    setZoomMode('fit');
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, [project.id]);
+
+  useEffect(() => {
+    setCropMode(false);
+    setAnchorMode(false);
+    setDraft(null);
+    setGuides([]);
+    setReadout(null);
+  }, [selectedLayerId, page.id]);
+
+  useEffect(() => {
+    if (!playback.playing) return;
+    setCropMode(false);
+    setAnchorMode(false);
+    setDraft(null);
+    setGuides([]);
+    setReadout(null);
+  }, [playback.playing]);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) setVpSize({ width, height });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const onDown = (event: KeyboardEvent) => {
+      if (event.key === 'Alt') setAltHeld(true);
+    };
+    const onUp = (event: KeyboardEvent) => {
+      if (event.key === 'Alt') setAltHeld(false);
+    };
+    const onBlur = () => setAltHeld(false);
+    window.addEventListener('keydown', onDown);
+    window.addEventListener('keyup', onUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onDown);
+      window.removeEventListener('keyup', onUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!zoomMenuOpen) return;
+    const close = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('.page-canvas-zoom')) return;
+      setZoomMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', close);
+    return () => window.removeEventListener('pointerdown', close);
+  }, [zoomMenuOpen]);
+
+  useEffect(
+    () => () => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      if (shuttleDelayRef.current) clearTimeout(shuttleDelayRef.current);
+      if (shuttleIntervalRef.current) clearInterval(shuttleIntervalRef.current);
+    },
+    [],
+  );
+
+  const view = useMemo(
+    () =>
+      computeViewportTransform({
+        viewportWidth: vpSize.width,
+        viewportHeight: vpSize.height,
+        pageWidth: project.width,
+        pageHeight: project.height,
+        zoomMode,
+        zoom,
+        panX: pan.x,
+        panY: pan.y,
+      }),
+    [vpSize.width, vpSize.height, project.width, project.height, zoomMode, zoom, pan.x, pan.y],
+  );
+
+  const selectedOriginal = useMemo(
+    () => page.layers.find((item) => item.id === selectedLayerId),
+    [page.layers, selectedLayerId],
+  );
+
+  const selectedLayer = useMemo(() => {
+    if (!selectedOriginal) return undefined;
+    if (draft?.id === selectedOriginal.id) return { ...selectedOriginal, ...draft.patch };
+    return selectedOriginal;
+  }, [selectedOriginal, draft]);
+
+  const selectedTrack = useMemo(
+    () =>
+      selectedOriginal
+        ? page.objectTracks.find((item) => item.id === selectedOriginal.trackId)
+        : undefined,
+    [page.objectTracks, selectedOriginal],
+  );
+
+  const isSelectedLocked = Boolean(selectedTrack?.locked);
+
+  const selectedVisible = useMemo(
+    () => (selectedLayer ? layerVisibleOnTrack(page, selectedLayer, playback.time) : false),
+    [page, selectedLayer, playback.time],
+  );
+
+  const offWindowReason = useMemo(() => {
+    if (!selectedLayer || selectedVisible) return null;
+    if (
+      !selectedLayer.visible ||
+      !selectedLayer.enabled ||
+      (selectedTrack && !selectedTrack.visible)
+    )
+      return 'hidden' as const;
+    return 'time' as const;
+  }, [selectedLayer, selectedVisible, selectedTrack]);
+
+  const selectedFrame = useMemo(
+    () =>
+      selectedLayer && selectedVisible ? computeLayerFrame(selectedLayer, playback.time) : null,
+    [selectedLayer, selectedVisible, playback.time],
+  );
+
+  const motionPath = useMemo(() => {
+    if (!showMotionPath || cropMode || !selectedLayer || !selectedVisible) return null;
+    return sampleMotionPath(selectedLayer, playback.time);
+  }, [showMotionPath, cropMode, selectedLayer, selectedVisible, playback.time]);
+
+  const keyframeDots = useMemo(() => {
+    if (!selectedOriginal) return [];
+    return listLayerKeyframeTimes(selectedOriginal);
+  }, [selectedOriginal]);
+
+  const cropEligible = Boolean(
+    selectedOriginal && selectedOriginal.type === 'image' && selectedVisible && !isSelectedLocked,
+  );
+  const anchorEligible = Boolean(selectedOriginal && selectedVisible && !isSelectedLocked);
+
+  function showFloatingNotice(text: string, clientX?: number, clientY?: number) {
+    const rect = viewportRef.current?.getBoundingClientRect();
+    let x = vpSize.width / 2 - 70;
+    let y = 14;
+    if (rect && clientX !== undefined && clientY !== undefined) {
+      x = Math.max(8, Math.min(rect.width - 190, clientX - rect.left + 12));
+      y = Math.max(8, Math.min(rect.height - 34, clientY - rect.top - 28));
+    }
+    setNotice({ text, x, y });
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => setNotice(null), 1800);
+  }
+
+  function pointerToViewport(clientX: number, clientY: number): Point2D {
+    const rect = viewportRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return { x: clientX - rect.left, y: clientY - rect.top };
+  }
+
+  function pointerToPage(clientX: number, clientY: number): Point2D {
+    return screenToPage(view, pointerToViewport(clientX, clientY));
+  }
+
+  function setFitZoom() {
+    setZoomMode('fit');
+    setPan({ x: 0, y: 0 });
+    setZoomMenuOpen(false);
+  }
+
+  function setCustomZoom(nextZoom: number, anchor?: Point2D) {
+    const screenAnchor = anchor ?? { x: vpSize.width / 2, y: vpSize.height / 2 };
+    const result = zoomAroundPoint(view, nextZoom, screenAnchor);
+    setZoomMode('custom');
+    setZoom(result.zoom);
+    setPan({ x: result.panX, y: result.panY });
+    setZoomMenuOpen(false);
+  }
+
+  function startPan(event: React.PointerEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const baseScale = view.effectiveScale;
+    const basePanX = view.panX;
+    const basePanY = view.panY;
+    setZoomMode('custom');
+    setZoom(baseScale);
+    setPanning(true);
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const clamped = clampPan(
+        basePanX + (moveEvent.clientX - startX),
+        basePanY + (moveEvent.clientY - startY),
+        vpSize.width,
+        vpSize.height,
+        project.width,
+        project.height,
+        baseScale,
+      );
+      setPan(clamped);
+    };
+    const onEnd = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      setPanning(false);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+  }
+
+  function onViewportWheel(event: React.WheelEvent<HTMLDivElement>) {
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+      setCustomZoom(view.effectiveScale * factor, pointerToViewport(event.clientX, event.clientY));
+      return;
+    }
+    if (zoomMode === 'custom') {
+      event.preventDefault();
+      const clamped = clampPan(
+        view.panX - event.deltaX,
+        view.panY - event.deltaY,
+        vpSize.width,
+        vpSize.height,
+        project.width,
+        project.height,
+        view.effectiveScale,
+      );
+      setPan(clamped);
+    }
+  }
+
+  function onViewportPointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    viewportRef.current?.focus({ preventScroll: true });
+    if (event.button === 1 || (handMode && event.button === 0)) {
+      startPan(event);
+      return;
+    }
+    // Clicking pasteboard background outside the scene clears selection and crop mode.
+    if (event.button === 0 && event.target === event.currentTarget) {
+      setCropMode(false);
+      setAnchorMode(false);
+      onSelectLayer('');
+    }
+  }
+
+  function commitLayerPatch(layerId: string, patch: Partial<Layer>) {
+    if (!Object.keys(patch).length) return;
+    onCommand({ type: 'layer.patch', pageId: page.id, layerId, patch });
+  }
+
+  function startLayerBodyDrag(event: React.PointerEvent, targetLayer: Layer) {
+    if (event.button === 1 || handMode) {
+      startPan(event);
+      return;
+    }
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    viewportRef.current?.focus({ preventScroll: true });
+    onSelectLayer(targetLayer.id);
+
+    const track = page.objectTracks.find((item) => item.id === targetLayer.trackId);
+    if (track?.locked) {
+      showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
+      return;
+    }
+
+    if (playback.playing) playback.pause();
+
+    // In Crop Mode on the selected image, dragging inside the box pans the cropped source window.
+    if (cropMode && targetLayer.id === selectedLayerId && targetLayer.type === 'image') {
+      startCropHandleDrag(event, targetLayer, 'move');
+      return;
+    }
+
+    const startClientX = event.clientX;
+    const startClientY = event.clientY;
+    const startPagePt = pointerToPage(startClientX, startClientY);
+    const startFrame = computeLayerFrame(targetLayer, playback.time);
+    const snapTargets = collectSnapTargets(
+      page,
+      project.width,
+      project.height,
+      targetLayer.id,
+      playback.time,
+    );
+    const thresholdPage = 6 / Math.max(0.05, view.effectiveScale);
+    let moved = false;
+    let latestPatch: Partial<Layer> | null = null;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dist = Math.hypot(moveEvent.clientX - startClientX, moveEvent.clientY - startClientY);
+      if (!moved && dist < 2) return;
+      moved = true;
+
+      const currPagePt = pointerToPage(moveEvent.clientX, moveEvent.clientY);
+      let dx = currPagePt.x - startPagePt.x;
+      let dy = currPagePt.y - startPagePt.y;
+
+      if (moveEvent.shiftKey) {
+        if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+        else dx = 0;
+      }
+
+      if (snapEnabled && !moveEvent.altKey) {
+        const snapped = solvePositionSnap(
+          startFrame.aabb,
+          { x: dx, y: dy },
+          snapTargets,
+          thresholdPage,
+        );
+        dx = snapped.dx;
+        dy = snapped.dy;
+        setGuides(snapped.guides);
+      } else {
+        setGuides([]);
+      }
+
+      const nextAbsX = Math.round((targetLayer.x + startFrame.sampled.x + dx) * 100) / 100;
+      const nextAbsY = Math.round((targetLayer.y + startFrame.sampled.y + dy) * 100) / 100;
+      const patch = setPropertyValueAt(
+        targetLayer,
+        'position',
+        { x: nextAbsX, y: nextAbsY },
+        playback.time,
+      );
+      latestPatch = patch;
+      setDraft({ id: targetLayer.id, patch });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      setDraft(null);
+      setGuides([]);
+    };
+    const onUp = () => {
+      const patchToCommit = latestPatch;
+      cleanup();
+      if (moved && patchToCommit) commitLayerPatch(targetLayer.id, patchToCommit);
+    };
+    const onCancel = () => cleanup();
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+
+  function startResizeDrag(event: React.PointerEvent, handle: ResizeHandleId) {
+    if (event.button !== 0 || !selectedOriginal || !selectedFrame) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (isSelectedLocked) {
+      showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
+      return;
+    }
+    if (playback.playing) playback.pause();
+
+    const startLayer = selectedOriginal;
+    const isAnimatedScale = selectedFrame.sampled.hasScaleAnimation;
+    const startPagePt = pointerToPage(event.clientX, event.clientY);
+    const snapTargets = collectSnapTargets(
+      page,
+      project.width,
+      project.height,
+      startLayer.id,
+      playback.time,
+    );
+    const thresholdPage = 6 / Math.max(0.05, view.effectiveScale);
+    const isCorner = handle === 'nw' || handle === 'ne' || handle === 'se' || handle === 'sw';
+    let latestPatch: Partial<Layer> | null = null;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const currPagePt = pointerToPage(moveEvent.clientX, moveEvent.clientY);
+      if (isAnimatedScale) {
+        const patch = solveAnimatedScale(
+          startLayer,
+          playback.time,
+          handle,
+          startPagePt,
+          currPagePt,
+        );
+        latestPatch = patch;
+        setDraft({ id: startLayer.id, patch });
+        setGuides([]);
+      } else {
+        const keepAspect =
+          isCorner && (startLayer.type === 'image' ? !moveEvent.shiftKey : moveEvent.shiftKey);
+        const result = solveStaticResize(startLayer, playback.time, handle, currPagePt, {
+          keepAspect,
+          snapTargets: snapEnabled && !moveEvent.altKey ? snapTargets : undefined,
+          snapThresholdPage: snapEnabled && !moveEvent.altKey ? thresholdPage : 0,
+        });
+        latestPatch = result.patch;
+        setDraft({ id: startLayer.id, patch: result.patch });
+        setGuides(result.guides);
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      setDraft(null);
+      setGuides([]);
+    };
+    const onUp = () => {
+      const patchToCommit = latestPatch;
+      cleanup();
+      if (patchToCommit && !samePatch(patchToCommit, {}))
+        commitLayerPatch(startLayer.id, patchToCommit);
+    };
+    const onCancel = () => cleanup();
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+
+  function startRotationDrag(event: React.PointerEvent) {
+    if (event.button !== 0 || !selectedOriginal || !selectedFrame) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (isSelectedLocked) {
+      showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
+      return;
+    }
+    if (selectedOriginal.motion?.enabled === false) {
+      showFloatingNotice('运动效果已关闭，请在效果控件中启用', event.clientX, event.clientY);
+      return;
+    }
+    if (playback.playing) playback.pause();
+
+    const startLayer = selectedOriginal;
+    const startAngle = selectedFrame.sampled.angle;
+    const startPagePt = pointerToPage(event.clientX, event.clientY);
+    let latestPatch: Partial<Layer> | null = null;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const currPagePt = pointerToPage(moveEvent.clientX, moveEvent.clientY);
+      const { patch, angle } = solveRotationDrag(
+        startLayer,
+        playback.time,
+        startAngle,
+        startPagePt,
+        currPagePt,
+        moveEvent.shiftKey,
+      );
+      latestPatch = patch;
+      setDraft({ id: startLayer.id, patch });
+      const vpPt = pointerToViewport(moveEvent.clientX, moveEvent.clientY);
+      setReadout({ text: `${Math.round(angle * 10) / 10}°`, x: vpPt.x + 14, y: vpPt.y - 10 });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      setDraft(null);
+      setReadout(null);
+    };
+    const onUp = () => {
+      const patchToCommit = latestPatch;
+      cleanup();
+      if (patchToCommit) commitLayerPatch(startLayer.id, patchToCommit);
+    };
+    const onCancel = () => cleanup();
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+
+  function startPivotDrag(event: React.PointerEvent) {
+    if (event.button !== 0 || !selectedOriginal) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (isSelectedLocked) {
+      showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
+      return;
+    }
+    if (playback.playing) playback.pause();
+
+    const startLayer = selectedOriginal;
+    const thresholdPage = 6 / Math.max(0.05, view.effectiveScale);
+    let latestPatch: Partial<Layer> | null = null;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const currPagePt = pointerToPage(moveEvent.clientX, moveEvent.clientY);
+      const allowSnap = anchorMode && !moveEvent.altKey && snapEnabled;
+      const { patch, pivot } = solvePivotDrag(startLayer, playback.time, currPagePt, {
+        snapThresholdPage: allowSnap ? thresholdPage : 0,
+      });
+      latestPatch = patch;
+      setDraft({ id: startLayer.id, patch });
+      const vpPt = pointerToViewport(moveEvent.clientX, moveEvent.clientY);
+      setReadout({
+        text: `锚点 ${Math.round(pivot.x * 100)}%, ${Math.round(pivot.y * 100)}%`,
+        x: vpPt.x + 14,
+        y: vpPt.y - 10,
+      });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      setDraft(null);
+      setReadout(null);
+    };
+    const onUp = () => {
+      const patchToCommit = latestPatch;
+      cleanup();
+      if (patchToCommit) commitLayerPatch(startLayer.id, patchToCommit);
+    };
+    const onCancel = () => cleanup();
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+
+  function startCropHandleDrag(
+    event: React.PointerEvent,
+    targetLayer: Layer,
+    handle: CropHandleId,
+  ) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const track = page.objectTracks.find((item) => item.id === targetLayer.trackId);
+    if (track?.locked) {
+      showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
+      return;
+    }
+    if (playback.playing) playback.pause();
+
+    const startPagePt = pointerToPage(event.clientX, event.clientY);
+    let latestPatch: Partial<Layer> | null = null;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const currPagePt = pointerToPage(moveEvent.clientX, moveEvent.clientY);
+      const { patch } = solveCropDrag(targetLayer, playback.time, handle, startPagePt, currPagePt);
+      latestPatch = patch;
+      setDraft({ id: targetLayer.id, patch });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      setDraft(null);
+    };
+    const onUp = () => {
+      const patchToCommit = latestPatch;
+      cleanup();
+      if (patchToCommit) commitLayerPatch(targetLayer.id, patchToCommit);
+    };
+    const onCancel = () => cleanup();
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+
+  function startMotionNodeDrag(event: React.PointerEvent, keyPageAt: number) {
+    if (event.button !== 0 || !selectedOriginal) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (isSelectedLocked) {
+      showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
+      return;
+    }
+    if (playback.playing) playback.pause();
+
+    const startLayer = selectedOriginal;
+    const startClientX = event.clientX;
+    const startClientY = event.clientY;
+    const startPagePt = pointerToPage(startClientX, startClientY);
+    const keySampled = sampleLayerEffects(startLayer, keyPageAt);
+    const baseAbsX = startLayer.x + keySampled.x;
+    const baseAbsY = startLayer.y + keySampled.y;
+    let moved = false;
+    let latestPatch: Partial<Layer> | null = null;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (
+        !moved &&
+        Math.hypot(moveEvent.clientX - startClientX, moveEvent.clientY - startClientY) < 3
+      )
+        return;
+      moved = true;
+      const currPagePt = pointerToPage(moveEvent.clientX, moveEvent.clientY);
+      const nextX = Math.round((baseAbsX + (currPagePt.x - startPagePt.x)) * 100) / 100;
+      const nextY = Math.round((baseAbsY + (currPagePt.y - startPagePt.y)) * 100) / 100;
+      const patch = setPropertyValueAt(startLayer, 'position', { x: nextX, y: nextY }, keyPageAt);
+      latestPatch = patch;
+      setDraft({ id: startLayer.id, patch });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      setDraft(null);
+    };
+    const onUp = () => {
+      const patchToCommit = latestPatch;
+      cleanup();
+      if (!moved) {
+        playback.seek(keyPageAt);
+      } else if (patchToCommit) {
+        commitLayerPatch(startLayer.id, patchToCommit);
+      }
+    };
+    const onCancel = () => cleanup();
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+
+  function onCanvasKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (isTyping(event.target)) return;
+
+    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+      if (event.key === '0') {
+        event.preventDefault();
+        setFitZoom();
+        return;
+      }
+      if (event.key === '1') {
+        event.preventDefault();
+        setCustomZoom(1);
+        return;
+      }
+      if (event.key === '=' || event.key === '+') {
+        event.preventDefault();
+        setCustomZoom(stepZoomLevel(view.effectiveScale, 1));
+        return;
+      }
+      if (event.key === '-') {
+        event.preventDefault();
+        setCustomZoom(stepZoomLevel(view.effectiveScale, -1));
+        return;
+      }
+    }
+
+    if (event.key === 'Escape') {
+      if (cropMode) {
+        event.preventDefault();
+        setCropMode(false);
+        return;
+      }
+      if (anchorMode) {
+        event.preventDefault();
+        setAnchorMode(false);
+        return;
+      }
+      if (handMode) {
+        event.preventDefault();
+        setHandMode(false);
+        return;
+      }
+      if (selectedLayerId) {
+        event.preventDefault();
+        onSelectLayer('');
+      }
+      return;
+    }
+
+    if (event.key === 'Enter' && cropMode) {
+      event.preventDefault();
+      setCropMode(false);
+      return;
+    }
+
+    if (event.key === 'Home') {
+      event.preventDefault();
+      playback.seek(0);
+      return;
+    }
+    if (event.key === 'End') {
+      event.preventDefault();
+      playback.seek(playback.duration);
+      return;
+    }
+
+    const lower = event.key.toLowerCase();
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && lower === 'h') {
+      event.preventDefault();
+      setHandMode((prev) => {
+        if (!prev) {
+          setCropMode(false);
+          setAnchorMode(false);
+        }
+        return !prev;
+      });
+      return;
+    }
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && lower === 'a' && anchorEligible) {
+      event.preventDefault();
+      setAnchorMode((prev) => {
+        if (!prev) {
+          setCropMode(false);
+          setHandMode(false);
+        }
+        return !prev;
+      });
+      return;
+    }
+
+    if (
+      selectedOriginal &&
+      selectedVisible &&
+      (event.key === 'ArrowLeft' ||
+        event.key === 'ArrowRight' ||
+        event.key === 'ArrowUp' ||
+        event.key === 'ArrowDown')
+    ) {
+      event.preventDefault();
+      if (isSelectedLocked) {
+        showFloatingNotice('所在轨道已锁定');
+        return;
+      }
+      const stepPx = event.shiftKey ? 10 : 1;
+      const dx = event.key === 'ArrowLeft' ? -stepPx : event.key === 'ArrowRight' ? stepPx : 0;
+      const dy = event.key === 'ArrowUp' ? -stepPx : event.key === 'ArrowDown' ? stepPx : 0;
+      const sampled = sampleLayerEffects(selectedOriginal, playback.time);
+      const patch = setPropertyValueAt(
+        selectedOriginal,
+        'position',
+        { x: selectedOriginal.x + sampled.x + dx, y: selectedOriginal.y + sampled.y + dy },
+        playback.time,
+      );
+      commitLayerPatch(selectedOriginal.id, patch);
+    }
+  }
+
+  function stopShuttle() {
+    if (shuttleDelayRef.current) {
+      clearTimeout(shuttleDelayRef.current);
+      shuttleDelayRef.current = null;
+    }
+    if (shuttleIntervalRef.current) {
+      clearInterval(shuttleIntervalRef.current);
+      shuttleIntervalRef.current = null;
+    }
+  }
+
+  function startShuttle(event: React.PointerEvent<HTMLButtonElement>, direction: -1 | 1) {
+    if (event.button !== 0) return;
+    stopShuttle();
+    const delta = (event.shiftKey ? 0.1 : 1) * direction;
+    playback.step(delta);
+    shuttleDelayRef.current = setTimeout(() => {
+      shuttleIntervalRef.current = setInterval(() => {
+        playback.step(delta);
+      }, 120);
+    }, 350);
+  }
+
+  function onShuttleClick(event: React.MouseEvent<HTMLButtonElement>, direction: -1 | 1) {
+    // Pointer interactions already fired on pointerdown; handle keyboard Enter/Space here.
+    if (event.detail !== 0) return;
+    const delta = (event.shiftKey ? 0.1 : 1) * direction;
+    playback.step(delta);
+  }
+
+  const pageScreenW = project.width * view.effectiveScale;
+  const pageScreenH = project.height * view.effectiveScale;
+  const pasteboardPath = `M 0 0 H ${vpSize.width} V ${vpSize.height} H 0 Z M ${view.originX} ${view.originY} H ${view.originX + pageScreenW} V ${view.originY + pageScreenH} H ${view.originX} Z`;
+
+  // Compute screen-space overlay geometry for selected layer.
+  const screenCorners = selectedFrame
+    ? {
+        nw: pageToScreen(view, selectedFrame.corners.nw),
+        ne: pageToScreen(view, selectedFrame.corners.ne),
+        se: pageToScreen(view, selectedFrame.corners.se),
+        sw: pageToScreen(view, selectedFrame.corners.sw),
+      }
+    : null;
+
+  const screenHandles = selectedFrame
+    ? (Object.fromEntries(
+        HANDLE_IDS.map((id) => [id, pageToScreen(view, selectedFrame.handles[id])]),
+      ) as Record<ResizeHandleId, Point2D>)
+    : null;
+
+  const screenPivot = selectedFrame ? pageToScreen(view, selectedFrame.pivotPage) : null;
+  const screenRotate = selectedFrame
+    ? pageToScreen(view, computeRotationHandlePage(selectedFrame, view.effectiveScale, 24))
+    : null;
+
+  const activeBadge = cropMode
+    ? selectedFrame &&
+      (selectedFrame.sampled.hasPositionAnimation ||
+        selectedFrame.sampled.hasScaleAnimation ||
+        selectedFrame.sampled.hasRotationAnimation)
+      ? '动画图层调整裁剪窗 · Enter 完成'
+      : '裁剪模式 · Enter 完成'
+    : anchorMode
+      ? '锚点模式 · Esc 退出'
+      : selectedFrame?.sampled.hasScaleAnimation
+        ? '关键帧缩放'
+        : null;
+
+  // Crop ghost image metrics when cropping an image layer.
+  const cropGhost = useMemo(() => {
+    if (!cropMode || !selectedLayer || selectedLayer.type !== 'image' || !selectedFrame)
+      return null;
+    if (!selectedLayer.assetId || missing.includes(selectedLayer.assetId)) return null;
+    const effectiveCrop =
+      selectedLayer.crop && selectedLayer.crop.enabled !== false
+        ? selectedLayer.crop
+        : { x: 0, y: 0, width: 1, height: 1 };
+    const fullW = selectedLayer.width / effectiveCrop.width;
+    const fullH = selectedLayer.height / effectiveCrop.height;
+    const left = -effectiveCrop.x * fullW;
+    const top = -effectiveCrop.y * fullH;
+    const s = selectedFrame.sampled;
+    const parts: string[] = [];
+    if (s.x !== 0 || s.y !== 0) parts.push(`translate(${s.x}px, ${s.y}px)`);
+    if (s.angle !== 0) parts.push(`rotate(${s.angle}deg)`);
+    if (s.scaleX !== 1 || s.scaleY !== 1)
+      parts.push(s.scaleX === s.scaleY ? `scale(${s.scaleX})` : `scale(${s.scaleX}, ${s.scaleY})`);
+    return {
+      src: assetURL(project, selectedLayer.assetId),
+      layerStyle: {
+        position: 'absolute' as const,
+        left: selectedLayer.x,
+        top: selectedLayer.y,
+        width: selectedLayer.width,
+        height: selectedLayer.height,
+        transformOrigin: `${selectedLayer.pivot.x * 100}% ${selectedLayer.pivot.y * 100}%`,
+        transform: parts.length ? parts.join(' ') : undefined,
+      },
+      imgStyle: {
+        position: 'absolute' as const,
+        left,
+        top,
+        width: fullW,
+        height: fullH,
+        maxWidth: 'none',
+      },
+    };
+  }, [cropMode, selectedLayer, selectedFrame, missing, project]);
+
+  const zoomLabel = zoomMode === 'fit' ? '适配' : `${Math.round(view.effectiveScale * 100)}%`;
+  const pivotInteractive = anchorEligible && !cropMode && !handMode && (anchorMode || altHeld);
+
+  return (
+    <main
+      className="editor-canvas"
+      data-page-canvas="true"
+      data-timeline-host="true"
+      data-testid="page-canvas"
+      tabIndex={-1}
+      onKeyDown={onCanvasKeyDown}
+    >
+      {/* Top Canvas Toolbar */}
+      <div className="page-canvas-topbar" role="toolbar" aria-label="画布工具栏">
+        <div
+          className="canvas-caption"
+          title={`${page.name} · ${project.width} × ${project.height}`}
+        >
+          <span className="canvas-caption-title">{page.name}</span>
+          <span className="canvas-caption-size">
+            {project.width} × {project.height}
+          </span>
+        </div>
+
+        <div className="page-canvas-tools">
+          <button
+            type="button"
+            className="page-canvas-tool-btn"
+            aria-pressed={snapEnabled}
+            data-testid="canvas-toggle-snap"
+            title="智能对齐吸附（拖动时按住 Alt 可临时关闭）"
+            onClick={() => setSnapEnabled((v) => !v)}
+          >
+            <span aria-hidden="true">⌖</span>
+            <span className="page-canvas-tool-label">吸附</span>
+          </button>
+          <button
+            type="button"
+            className="page-canvas-tool-btn"
+            aria-pressed={showMotionPath}
+            data-testid="canvas-toggle-path"
+            title="显示位置关键帧运动轨迹"
+            onClick={() => setShowMotionPath((v) => !v)}
+          >
+            <span aria-hidden="true">〰</span>
+            <span className="page-canvas-tool-label">轨迹</span>
+          </button>
+          <button
+            type="button"
+            className="page-canvas-tool-btn"
+            aria-pressed={anchorMode}
+            disabled={!anchorEligible}
+            data-testid="canvas-toggle-anchor"
+            title="锚点模式（A 键，或普通模式下按住 Alt 拖锚点）"
+            onClick={() =>
+              setAnchorMode((prev) => {
+                if (!prev) {
+                  setCropMode(false);
+                  setHandMode(false);
+                }
+                return !prev;
+              })
+            }
+          >
+            <span aria-hidden="true">⊕</span>
+            <span className="page-canvas-tool-label">锚点</span>
+          </button>
+          <button
+            type="button"
+            className="page-canvas-tool-btn"
+            aria-pressed={cropMode}
+            disabled={!cropEligible}
+            data-testid="canvas-toggle-crop"
+            title="裁剪图片图层（也可双击图片进入）"
+            onClick={() =>
+              setCropMode((prev) => {
+                if (!prev) {
+                  setAnchorMode(false);
+                  setHandMode(false);
+                }
+                return !prev;
+              })
+            }
+          >
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              aria-hidden="true"
+            >
+              <path d="M3 1v8h8M1 3h8v8" />
+            </svg>
+            <span className="page-canvas-tool-label">裁剪</span>
+          </button>
+          <button
+            type="button"
+            className="page-canvas-tool-btn"
+            aria-pressed={handMode}
+            data-testid="canvas-toggle-hand"
+            title="抓手平移画布（H 键，或任意时候按鼠标中键拖动）"
+            onClick={() =>
+              setHandMode((prev) => {
+                if (!prev) {
+                  setCropMode(false);
+                  setAnchorMode(false);
+                }
+                return !prev;
+              })
+            }
+          >
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4.5 6V2.5a.75.75 0 0 1 1.5 0V5.5M6 5V1.8a.75.75 0 0 1 1.5 0V5.5M7.5 5.2V2.5a.75.75 0 0 1 1.5 0V7a3.5 3.5 0 0 1-3.5 3.5H5a2.8 2.8 0 0 1-2.5-1.5L1.5 6.8a.75.75 0 0 1 1.2-.9L4.5 7.2" />
+            </svg>
+            <span className="page-canvas-tool-label">抓手</span>
+          </button>
+
+          <div className="page-canvas-zoom">
+            <button
+              type="button"
+              className="page-canvas-zoom-step"
+              aria-label="缩小画布"
+              title="缩小画布（Ctrl+-）"
+              onClick={() => setCustomZoom(stepZoomLevel(view.effectiveScale, -1))}
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="page-canvas-zoom-trigger"
+              aria-label="画布缩放倍率"
+              aria-expanded={zoomMenuOpen}
+              data-testid="canvas-zoom-trigger"
+              title="切换缩放倍率（双击恢复适配）"
+              onClick={() => setZoomMenuOpen((v) => !v)}
+              onDoubleClick={setFitZoom}
+            >
+              <span>{zoomLabel}</span>
+              <span aria-hidden="true">▾</span>
+            </button>
+            <button
+              type="button"
+              className="page-canvas-zoom-step"
+              aria-label="放大画布"
+              title="放大画布（Ctrl++）"
+              onClick={() => setCustomZoom(stepZoomLevel(view.effectiveScale, 1))}
+            >
+              +
+            </button>
+            {zoomMenuOpen && (
+              <div className="page-canvas-zoom-menu" role="menu" aria-label="画布缩放菜单">
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={zoomMode === 'fit'}
+                  onClick={setFitZoom}
+                >
+                  适配画布 (Ctrl+0)
+                </button>
+                {[0.25, 0.5, 0.75, 1, 1.5, 2].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={
+                      zoomMode === 'custom' && Math.abs(view.effectiveScale - preset) < 0.01
+                    }
+                    onClick={() => setCustomZoom(preset)}
+                  >
+                    {Math.round(preset * 100)}%
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Flexible Canvas Viewport */}
+      <div
+        ref={viewportRef}
+        className={
+          'page-canvas-viewport page-stage' +
+          (handMode ? ' hand-mode' : '') +
+          (panning ? ' panning' : '')
+        }
+        data-testid="page-canvas-viewport"
+        tabIndex={0}
+        onWheel={onViewportWheel}
+        onPointerDown={onViewportPointerDown}
+      >
+        {/* Pure Scene rendered unclipped inside stage anchor (Option 2B) */}
+        <div
+          className="page-canvas-stage-anchor"
+          style={{ transform: `translate(${view.originX}px, ${view.originY}px)` }}
+        >
+          <Scene
+            project={project}
+            page={page}
+            missing={missing}
+            editing
+            clipToPage={false}
+            scaleOverride={view.effectiveScale}
+            selected={selectedLayerId}
+            elapsed={playback.time}
+            draft={draft}
+            onSelect={onSelectLayer}
+            onLayerPointerDown={startLayerBodyDrag}
+            onLayerDoubleClick={(event, targetLayer) => {
+              if (handMode) return;
+              if (targetLayer.type !== 'image') return;
+              const track = page.objectTracks.find((item) => item.id === targetLayer.trackId);
+              if (track?.locked) {
+                showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
+                return;
+              }
+              event.stopPropagation();
+              onSelectLayer(targetLayer.id);
+              setAnchorMode(false);
+              setCropMode(true);
+            }}
+            onBackgroundPointerDown={(event) => {
+              if (event.button === 1 || handMode) {
+                startPan(event);
+                return;
+              }
+              if (event.button === 0) {
+                setCropMode(false);
+                setAnchorMode(false);
+                onSelectLayer('');
+              }
+            }}
+          />
+        </div>
+
+        {/* Semi-transparent Pasteboard Dimming Mask (Option 2B) */}
+        <svg
+          className="page-canvas-pasteboard-mask"
+          aria-hidden="true"
+          width={vpSize.width}
+          height={vpSize.height}
+        >
+          <path d={pasteboardPath} fillRule="evenodd" className="page-canvas-pasteboard-shade" />
+          <rect
+            x={view.originX}
+            y={view.originY}
+            width={pageScreenW}
+            height={pageScreenH}
+            className="page-canvas-page-border"
+          />
+        </svg>
+
+        {/* Full-source dimmed ghost when cropping an image */}
+        {cropGhost && (
+          <div
+            className="page-canvas-crop-ghost"
+            style={{
+              transform: `translate(${view.originX}px, ${view.originY}px) scale(${view.effectiveScale})`,
+              transformOrigin: '0 0',
+              width: project.width,
+              height: project.height,
+            }}
+          >
+            <div style={cropGhost.layerStyle}>
+              <img src={cropGhost.src} alt="" draggable={false} style={cropGhost.imgStyle} />
+            </div>
+          </div>
+        )}
+
+        {/* Screen-Space Interactive Overlay (Guides, Motion Path, Selection Frame & Handles) */}
+        <div className="page-canvas-overlay" data-testid="page-canvas-overlay">
+          <svg
+            className="page-canvas-overlay-svg"
+            width={vpSize.width}
+            height={vpSize.height}
+            aria-hidden="true"
+          >
+            {/* Smart Snap Guides */}
+            {guides.map((guide, index) => {
+              if (guide.orientation === 'vertical') {
+                const p1 = pageToScreen(view, { x: guide.at, y: guide.from });
+                const p2 = pageToScreen(view, { x: guide.at, y: guide.to });
+                return (
+                  <line
+                    key={`v-${index}`}
+                    x1={p1.x}
+                    y1={p1.y}
+                    x2={p2.x}
+                    y2={p2.y}
+                    className="page-canvas-snap-line"
+                  />
+                );
+              }
+              const p1 = pageToScreen(view, { x: guide.from, y: guide.at });
+              const p2 = pageToScreen(view, { x: guide.to, y: guide.at });
+              return (
+                <line
+                  key={`h-${index}`}
+                  x1={p1.x}
+                  y1={p1.y}
+                  x2={p2.x}
+                  y2={p2.y}
+                  className="page-canvas-snap-line"
+                />
+              );
+            })}
+
+            {/* Motion Path Polyline & Speed Ticks */}
+            {motionPath &&
+              motionPath.segments.map((seg, segIdx) => {
+                const pts = seg.points
+                  .map((p) => {
+                    const s = pageToScreen(view, p);
+                    return `${s.x},${s.y}`;
+                  })
+                  .join(' ');
+                return (
+                  <g key={`seg-${segIdx}`}>
+                    <polyline
+                      points={pts}
+                      className={'page-canvas-motion-line' + (seg.hold ? ' hold' : '')}
+                    />
+                    {seg.ticks.map((tick, tickIdx) => {
+                      const s = pageToScreen(view, tick);
+                      return (
+                        <circle
+                          key={`t-${tickIdx}`}
+                          cx={s.x}
+                          cy={s.y}
+                          r={1.75}
+                          className="page-canvas-motion-tick"
+                        />
+                      );
+                    })}
+                  </g>
+                );
+              })}
+
+            {/* Selection / Crop Frame Polygon & Rotation Stem */}
+            {screenCorners && (
+              <polygon
+                points={`${screenCorners.nw.x},${screenCorners.nw.y} ${screenCorners.ne.x},${screenCorners.ne.y} ${screenCorners.se.x},${screenCorners.se.y} ${screenCorners.sw.x},${screenCorners.sw.y}`}
+                className={'page-canvas-selection-poly' + (cropMode ? ' crop-mode' : '')}
+              />
+            )}
+            {screenHandles && screenRotate && !cropMode && !handMode && (
+              <line
+                x1={screenHandles.n.x}
+                y1={screenHandles.n.y}
+                x2={screenRotate.x}
+                y2={screenRotate.y}
+                className="page-canvas-rotate-stem"
+              />
+            )}
+          </svg>
+
+          {/* Draggable Motion Path Keyframe Nodes */}
+          {motionPath &&
+            !handMode &&
+            motionPath.keyframes.map((node, index) => {
+              const pt = pageToScreen(view, node.point);
+              return (
+                <button
+                  key={`mp-${node.pageAt}-${index}`}
+                  type="button"
+                  className={'page-canvas-motion-node' + (node.active ? ' active' : '')}
+                  data-testid={`canvas-motion-node-${index}`}
+                  aria-label={`运动路径关键帧 ${node.pageAt.toFixed(2)} 秒`}
+                  title={`关键帧 ${formatTimecode(node.pageAt)}（单击跳转，拖动改位置）`}
+                  style={{ left: pt.x, top: pt.y }}
+                  onPointerDown={(event) => startMotionNodeDrag(event, node.pageAt)}
+                />
+              );
+            })}
+
+          {/* 8-Way Resize / Crop Handles */}
+          {screenHandles &&
+            selectedFrame &&
+            !handMode &&
+            HANDLE_IDS.map((id) => {
+              const pt = screenHandles[id];
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={'page-canvas-handle' + (cropMode ? ' crop-handle' : '')}
+                  data-testid={`canvas-handle-${id}`}
+                  aria-label={
+                    cropMode ? `裁剪手柄 ${id}` : id === 'se' ? '调整图层大小' : `缩放手柄 ${id}`
+                  }
+                  style={{
+                    left: pt.x,
+                    top: pt.y,
+                    cursor: cursorForHandle(id, selectedFrame.sampled.angle),
+                  }}
+                  onPointerDown={(event) => {
+                    if (cropMode && selectedOriginal) {
+                      startCropHandleDrag(event, selectedOriginal, id);
+                    } else {
+                      startResizeDrag(event, id);
+                    }
+                  }}
+                />
+              );
+            })}
+
+          {/* Rotation Handle */}
+          {screenRotate && !cropMode && !handMode && (
+            <button
+              type="button"
+              className="page-canvas-rotate-handle"
+              data-testid="canvas-rotate-handle"
+              aria-label="旋转图层"
+              title="拖动旋转（按住 Shift 吸附 15°）"
+              style={{ left: screenRotate.x, top: screenRotate.y }}
+              onPointerDown={startRotationDrag}
+            />
+          )}
+
+          {/* Pivot Indicator / Interactive Handle (Option 1A) */}
+          {screenPivot && !cropMode && !handMode && (
+            <div
+              className={'page-canvas-pivot' + (pivotInteractive ? ' interactive' : '')}
+              data-testid="canvas-pivot-handle"
+              role={pivotInteractive ? 'button' : undefined}
+              aria-label={pivotInteractive ? '拖动锚点' : undefined}
+              title={pivotInteractive ? '拖动调整锚点（保持画面位置不变）' : undefined}
+              style={{ left: screenPivot.x, top: screenPivot.y }}
+              onPointerDown={pivotInteractive ? startPivotDrag : undefined}
+            >
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+                <line x1="7" y1="0.5" x2="7" y2="13.5" stroke="currentColor" strokeWidth="1.2" />
+                <line x1="0.5" y1="7" x2="13.5" y2="7" stroke="currentColor" strokeWidth="1.2" />
+              </svg>
+            </div>
+          )}
+        </div>
+
+        {/* Mode Badge */}
+        {activeBadge && (
+          <div className="page-canvas-badge" data-testid="canvas-mode-badge">
+            {activeBadge}
+          </div>
+        )}
+
+        {/* Dragging Readout (Angle / Pivot) */}
+        {readout && (
+          <div className="page-canvas-readout" style={{ left: readout.x, top: readout.y }}>
+            {readout.text}
+          </div>
+        )}
+
+        {/* Near-Cursor Floating Notice (Locked Track / Bypassed Motion) */}
+        {notice && (
+          <div
+            className="page-canvas-notice"
+            role="status"
+            data-testid="canvas-notice"
+            style={{ left: notice.x, top: notice.y }}
+          >
+            {notice.text}
+          </div>
+        )}
+
+        {/* Selected Layer Off-Window / Hidden Pill */}
+        {offWindowReason && selectedLayer && (
+          <div className="page-canvas-offwindow" data-testid="canvas-offwindow-pill">
+            {offWindowReason === 'time' ? (
+              <>
+                <span>当前时刻此图层未显示</span>
+                <button type="button" onClick={() => playback.seek(selectedLayer.appearAt)}>
+                  跳到出现时刻
+                </button>
+              </>
+            ) : (
+              <span>当前图层或所属轨道已隐藏/停用</span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Mini-Timeline & Transport Bar */}
+      <div className="page-canvas-transport" data-testid="page-canvas-transport">
+        <div className="page-canvas-scrub-row">
+          <input
+            className="page-canvas-timecode"
+            aria-label="画布时间码"
+            data-testid="canvas-timecode"
+            title="单击输入时间码跳转"
+            value={clockDraft}
+            onChange={(event) => setClockDraft(event.currentTarget.value)}
+            onFocus={(event) => event.currentTarget.select()}
+            onBlur={() => setClockDraft(formatTimecode(playback.time))}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                const parsed = parseTimecode(clockDraft);
+                if (parsed !== null) playback.seek(parsed);
+                else setClockDraft(formatTimecode(playback.time));
+                event.currentTarget.blur();
+              } else if (event.key === 'Escape') {
+                setClockDraft(formatTimecode(playback.time));
+                event.currentTarget.blur();
+              }
+            }}
+          />
+
+          <div className="page-canvas-scrubber">
+            <input
+              type="range"
+              aria-label="紧凑播放头"
+              data-testid="canvas-scrubber"
+              min={0}
+              max={playback.duration}
+              step={0.001}
+              value={Math.min(playback.duration, playback.time)}
+              onChange={(event) => playback.seek(Number(event.currentTarget.value))}
+            />
+            {keyframeDots.map((at) => {
+              const pct = Math.max(
+                0,
+                Math.min(100, (at / Math.max(0.001, playback.duration)) * 100),
+              );
+              return (
+                <button
+                  key={at}
+                  type="button"
+                  className="page-canvas-kf-dot"
+                  aria-label={`跳到关键帧 ${formatTimecode(at)}`}
+                  title={`跳到关键帧 ${formatTimecode(at)}`}
+                  style={{ left: `${pct}%` }}
+                  onClick={() => playback.seek(at)}
+                />
+              );
+            })}
+          </div>
+
+          <span className="page-canvas-duration" data-testid="canvas-duration">
+            {formatTimecode(playback.duration)}
+          </span>
+        </div>
+
+        <div className="page-canvas-controls-row">
+          <div className="page-canvas-controls-left">
+            {selectedOriginal ? selectedOriginal.name : '拖动图层或按空格播放'}
+          </div>
+
+          <div className="page-canvas-controls-center" role="group" aria-label="画布播控">
+            <button
+              type="button"
+              className="page-canvas-transport-btn"
+              aria-label="跳到页首"
+              data-testid="canvas-jump-start"
+              title="跳到页首（Home）"
+              onClick={() => playback.seek(0)}
+            >
+              |◀
+            </button>
+            <button
+              type="button"
+              className="page-canvas-transport-btn"
+              aria-label="快退"
+              data-testid="canvas-step-back"
+              title="快退 1 秒（Shift 退 0.1 秒，长按连续穿梭）"
+              onPointerDown={(event) => startShuttle(event, -1)}
+              onPointerUp={stopShuttle}
+              onPointerCancel={stopShuttle}
+              onPointerLeave={stopShuttle}
+              onBlur={stopShuttle}
+              onClick={(event) => onShuttleClick(event, -1)}
+            >
+              ◀◀
+            </button>
+            <button
+              type="button"
+              className="page-canvas-transport-btn play-btn"
+              aria-label={playback.playing ? '暂停' : '播放'}
+              aria-pressed={playback.playing}
+              data-testid="canvas-play"
+              title={playback.playing ? '暂停（空格）' : '播放（空格）'}
+              onClick={playback.togglePlay}
+            >
+              {playback.playing ? '❚❚' : '▶'}
+            </button>
+            <button
+              type="button"
+              className="page-canvas-transport-btn"
+              aria-label="快进"
+              data-testid="canvas-step-forward"
+              title="快进 1 秒（Shift 进 0.1 秒，长按连续穿梭）"
+              onPointerDown={(event) => startShuttle(event, 1)}
+              onPointerUp={stopShuttle}
+              onPointerCancel={stopShuttle}
+              onPointerLeave={stopShuttle}
+              onBlur={stopShuttle}
+              onClick={(event) => onShuttleClick(event, 1)}
+            >
+              ▶▶
+            </button>
+            <button
+              type="button"
+              className="page-canvas-transport-btn"
+              aria-label="跳到页尾"
+              data-testid="canvas-jump-end"
+              title="跳到页尾（End）"
+              onClick={() => playback.seek(playback.duration)}
+            >
+              ▶|
+            </button>
+          </div>
+
+          <div className="page-canvas-controls-right">
+            <button
+              type="button"
+              className={'page-canvas-transport-btn' + (playback.rate === 2 ? ' rate-active' : '')}
+              aria-label="切换播放倍速"
+              aria-pressed={playback.rate === 2}
+              data-testid="canvas-rate"
+              title="切换 1× / 2× 播放倍速"
+              onClick={() => playback.setRate(playback.rate === 1 ? 2 : 1)}
+            >
+              {playback.rate}×
+            </button>
+            {detachedTimeline && (
+              <button
+                type="button"
+                className="page-canvas-transport-btn"
+                data-testid="canvas-dock-timeline"
+                onClick={onDockTimeline}
+              >
+                回停时间线
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+}

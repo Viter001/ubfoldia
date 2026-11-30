@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom';
 import { useTimelineWindow } from './useTimelineWindow';
 import { TimelineWindowContext } from './TimelineWindowControls';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { WorkspacePanelGroup } from './WorkspacePanelGroup';
 import { PageFrame } from './PageHFrame';
 import type { useWorkspaceLayout } from './useWorkspaceLayout';
@@ -13,12 +13,12 @@ import {
 } from './workspaceLayout';
 import type { ModuleDropTarget } from './moduleDrag';
 import type { Command, Layer, Page, Project } from '../core/project';
-import { sampleLayerEffects, setPropertyValueAt } from '../core/effects';
 import { AssetLibrary } from './AssetLibrary';
 import { EffectControlsPanel } from './EffectControlsPanel';
+import { PageCanvas } from './PageCanvas';
 import { PageInspector } from './PageInspector';
 import { PageTimeline } from './PageTimeline';
-import { Scene } from './Scene';
+import { usePagePlayback } from './usePagePlayback';
 
 /** Page editing workspace: library, canvas, property inspector and in-page timeline. */
 export function PageWorkspace({
@@ -72,7 +72,13 @@ export function PageWorkspace({
   importPercent?: number | null;
 }) {
   const tw = useTimelineWindow();
-  const [compactHost, setCompactHost] = useState<HTMLDivElement | null>(null);
+  const playback = usePagePlayback({
+    project,
+    page,
+    time,
+    onTime,
+    extraDocument: tw.popupDocument,
+  });
   const previousLayer = useRef(selectedLayerId);
   useEffect(() => {
     if (previousLayer.current !== selectedLayerId)
@@ -182,55 +188,18 @@ export function PageWorkspace({
       onModuleDrop={dropModule}
     />
   );
-  function moveLayer(layerId: string, patch: Partial<Layer>) {
-    const target = page.layers.find((item) => item.id === layerId);
-    // A paused canvas edit writes the current position keyframe when the layer
-    // has enabled position animation; otherwise the drag changes base position.
-    if (target && (patch.x !== undefined || patch.y !== undefined)) {
-      const sampled = sampleLayerEffects(target, time);
-      if (sampled.hasPositionAnimation) {
-        const { x: baseX = target.x, y: baseY = target.y, ...rest } = patch;
-        const nextX = target.x + sampled.x + (baseX - target.x);
-        const nextY = target.y + sampled.y + (baseY - target.y);
-        const motionPatch = setPropertyValueAt(target, 'position', { x: nextX, y: nextY }, time);
-        onCommand({
-          type: 'layer.patch',
-          pageId: page.id,
-          layerId,
-          patch: { ...rest, ...motionPatch },
-        });
-        return;
-      }
-    }
-    onCommand({ type: 'layer.patch', pageId: page.id, layerId, patch });
-  }
   const canvas = (
-    <main className="editor-canvas" data-timeline-host="true">
-      <div className="timeline-host">
-        <div className="page-stage">
-          <div className="canvas-caption">
-            <span>{page.name}</span>
-            <span>
-              {project.width} × {project.height}
-            </span>
-          </div>
-          <Scene
-            project={project}
-            page={page}
-            missing={missing}
-            editing
-            selected={selectedLayerId}
-            elapsed={time}
-            onSelect={onSelectLayer}
-            onMove={moveLayer}
-          />
-          <div className="canvas-hint">
-            播放头 {time.toFixed(2)} 秒 · 拖动图层定位 · 空格播放 · 下方时间线控制片段与关键帧
-          </div>
-        </div>
-      </div>
-      {tw.detached && <div ref={setCompactHost} />}
-    </main>
+    <PageCanvas
+      project={project}
+      page={page}
+      selectedLayerId={selectedLayerId}
+      missing={missing}
+      playback={playback}
+      detachedTimeline={tw.detached}
+      onDockTimeline={tw.dock}
+      onSelectLayer={onSelectLayer}
+      onCommand={onCommand}
+    />
   );
   const timeline = (
     <PageTimeline
@@ -247,10 +216,11 @@ export function PageWorkspace({
       onPlay={onPlay}
       onStop={onStop}
       onOpenEffects={openEffectsPanel}
+      playback={playback}
     />
   );
   return (
-    <TimelineWindowContext.Provider value={{ ...tw, compactHost }}>
+    <TimelineWindowContext.Provider value={tw}>
       <PageFrame
         detachedTimeline={tw.detached}
         layout={workspace.layout}

@@ -7,7 +7,9 @@ export function playTimelineSound(
   page: Page,
   from: number,
   report: (message: string) => void,
+  rate = 1,
 ) {
+  const playbackRate = Number.isFinite(rate) && rate > 0 ? rate : 1;
   const timers: ReturnType<typeof setTimeout>[] = [];
   const voices: HTMLAudioElement[] = [];
   let stopped = false;
@@ -59,6 +61,7 @@ export function playTimelineSound(
       voices.push(sound);
       sound.loop = clip.loop;
       sound.volume = clip.volume;
+      sound.playbackRate = playbackRate;
       const assetLength = asset.duration && asset.duration > 0 ? asset.duration : 0;
       if (offset > 0)
         sound.currentTime = clip.loop && assetLength > 0 ? offset % assetLength : offset;
@@ -72,12 +75,12 @@ export function playTimelineSound(
             () => {
               sound.pause();
             },
-            Math.max(0, (end - start) * 1000 + 20),
+            Math.max(0, ((end - start) * 1000) / playbackRate + 20),
           ),
         );
     };
     if (start <= from) fire();
-    else timers.push(setTimeout(fire, (start - from) * 1000));
+    else timers.push(setTimeout(fire, ((start - from) * 1000) / playbackRate));
   }
   return () => {
     stopped = true;

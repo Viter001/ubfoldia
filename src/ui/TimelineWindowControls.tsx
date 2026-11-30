@@ -1,58 +1,19 @@
 import { createContext, useContext } from 'react';
-import { createPortal } from 'react-dom';
+
 export const TimelineWindowContext = createContext<{
-  compactHost: HTMLElement | null;
   detached: boolean;
+  popupDocument: Document | null;
   detach: () => void;
   dock: () => void;
 } | null>(null);
 
-export function TimelineWindowControls({
-  time,
-  duration,
-  playing,
-  toggle,
-  seek,
-}: {
-  time: number;
-  duration: number;
-  playing: boolean;
-  toggle: () => void;
-  seek: (time: number) => void;
-}) {
+/** Dock button shown inside the detached timeline child window. */
+export function TimelineWindowControls() {
   const windowState = useContext(TimelineWindowContext);
-  if (!windowState) return null;
-  const { detached, compactHost, dock } = windowState;
+  if (!windowState || !windowState.detached) return null;
   return (
-    <>
-      {detached && (
-        <button type="button" onClick={dock}>
-          回停时间线
-        </button>
-      )}
-      {detached &&
-        compactHost &&
-        createPortal(
-          <div className="compact-timeline" aria-label="紧凑时间线">
-            <button type="button" aria-label={playing ? '暂停' : '播放'} onClick={toggle}>
-              {playing ? '❚❚' : '▶'}
-            </button>
-            <output>{time.toFixed(3)} 秒</output>
-            <input
-              aria-label="紧凑播放头"
-              type="range"
-              min="0"
-              max={duration}
-              step="0.001"
-              value={time}
-              onChange={(e) => seek(Number(e.currentTarget.value))}
-            />
-            <button type="button" onClick={dock}>
-              回停时间线
-            </button>
-          </div>,
-          compactHost,
-        )}
-    </>
+    <button type="button" onClick={windowState.dock}>
+      回停时间线
+    </button>
   );
 }

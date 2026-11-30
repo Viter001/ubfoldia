@@ -89,5 +89,6 @@ export function useTimelineWindow() {
     },
     [popup],
   );
-  return { host, setSlot, detached: !!popup, detach, dock };
+  const popupDocument = popup && !popup.closed ? popup.document : null;
+  return { host, setSlot, detached: !!popup, popupDocument, detach, dock };
 }

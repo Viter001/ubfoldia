@@ -29,7 +29,7 @@ import {
   planClipboardPaste,
 } from '../core/timeline-clipboard';
 import type { TimelineClipboard } from '../core/timeline-clipboard';
-import { playTimelineSound } from './timeline-sound';
+import { usePagePlayback, type PagePlayback } from './usePagePlayback';
 import { TimelineWaveform } from './TimelineWaveform';
 import { uniformShift } from './timeline-move';
 import { assetURL } from './api';
@@ -45,12 +45,10 @@ import {
   RANGE_BAR_HEIGHT,
   roundTime,
   RULER_HEIGHT,
-  timelineExtent,
   trackLabel,
 } from './timeline-scale';
 import {
   computeClipGesturePreview,
-  isPlaybackSpace,
   isTyping,
   type Draft,
   type Gesture,
@@ -84,6 +82,8 @@ export type PageTimelineProps = {
   onPlay?: (assetId: string) => void;
   onStop?: () => void;
   onOpenEffects?: () => void;
+  /** Shared page playback clock from PageWorkspace (falls back locally when omitted). */
+  playback?: PagePlayback;
 };
 
 export function PageTimeline({
@@ -97,8 +97,20 @@ export function PageTimeline({
   onSelectLayer,
   onCommand,
   onOpenEffects,
+  playback: externalPlayback,
 }: PageTimelineProps) {
-  const duration = useMemo(() => timelineExtent(project, page), [project.assets, page]);
+  const timelineWindow = useContext(TimelineWindowContext);
+  const fallbackPlayback = usePagePlayback({
+    project,
+    page,
+    time,
+    onTime,
+    extraDocument: timelineWindow?.popupDocument ?? null,
+    enabled: !externalPlayback,
+  });
+  const playback = externalPlayback ?? fallbackPlayback;
+  const duration = playback.duration;
+  const playing = playback.playing;
   const audioAssets = useMemo(
     () => project.assets.filter((asset) => asset.kind === 'audio'),
     [project.assets],
@@ -107,9 +119,6 @@ export function PageTimeline({
   const [rangeExtent, setRangeExtent] = useState(0);
   const editingEnd = Math.max(300, duration, rangeExtent, view.end, time);
   const [width, setWidth] = useState(640);
-  const [playing, setPlaying] = useState(false);
-  const timelineWindow = useContext(TimelineWindowContext);
-  const timelineDetached = Boolean(timelineWindow?.detached);
   const [selection, setSelection] = useState<TimelineSelection>(
     selectedLayerId ? { kind: 'layer', id: selectedLayerId } : null,
   );
@@ -256,7 +265,7 @@ export function PageTimeline({
     setPendingDelete(null);
     showNotice(null);
     setView({ start: 0, end: 300 });
-    setPlaying(false);
+    playback.pause();
     setSelection(null);
     setDraft(null);
     setObjectScroll(0);
@@ -306,39 +315,11 @@ export function PageTimeline({
   useEffect(() => setClockDraft(formatTimecode(time)), [time]);
 
   useEffect(() => {
-    if (!playing) return;
-    const from = time >= duration ? 0 : time;
-    const stopSound = playTimelineSound(project, page, from, setNotice);
-    const started = performance.now();
-    let frame = 0;
-    const tick = (now: number) => {
-      const next = Math.min(duration, from + (now - started) / 1000);
-      onTime(next);
-      if (next >= duration - 0.0001) {
-        setPlaying(false);
-        return;
-      }
-      frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => {
-      cancelAnimationFrame(frame);
-      stopSound();
-    };
-    // The playhead at press time is the clock origin; later moves must not restart it.
+    if (!playback.audioNotice) return;
+    setNotice(playback.audioNotice);
+    playback.clearAudioNotice();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, duration]);
-
-  useEffect(() => {
-    if (!playing) return;
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      setPlaying(false);
-    };
-    window.addEventListener('keydown', onEscape);
-    return () => window.removeEventListener('keydown', onEscape);
-  }, [playing]);
+  }, [playback.audioNotice]);
 
   function clampScroll(kind: TrackFamily, value: number) {
     const rows = kind === 'object' ? page.objectTracks.length : page.audioTracks.length;
@@ -349,9 +330,8 @@ export function PageTimeline({
   }
 
   function seek(next: number) {
-    setPlaying(false);
     const position = clamp(roundMilliseconds(next), 0, PAGE_TIME_LIMIT);
-    onTime(position);
+    playback.seek(position);
     if (position > view.end)
       setView((current) =>
         position > current.end
@@ -372,38 +352,8 @@ export function PageTimeline({
   }
 
   function togglePlay() {
-    if (playing) {
-      setPlaying(false);
-      return;
-    }
-    if (time >= duration) onTime(0);
-    setPlaying(true);
+    playback.togglePlay();
   }
-
-  // The panel lives in the main window or in the detached window, and the canvas
-  // sits outside it: listen on both documents so one Space press toggles playback
-  // wherever focus is. `isPlaybackSpace` keeps Space native elsewhere.
-  const togglePlayRef = useRef(togglePlay);
-  useEffect(() => {
-    togglePlayRef.current = togglePlay;
-  });
-  useEffect(() => {
-    const section = rootRef.current;
-    const documents = new Set<Document>();
-    if (typeof document !== 'undefined') documents.add(document);
-    if (section?.ownerDocument) documents.add(section.ownerDocument);
-    const handle = (event: KeyboardEvent) => {
-      const doc = event.currentTarget as Document;
-      if (!isPlaybackSpace(event, doc)) return;
-      // One press, one toggle: holding Space must not strobe playback, and the
-      // page must not scroll while it is held.
-      event.preventDefault();
-      if (event.repeat) return;
-      togglePlayRef.current();
-    };
-    documents.forEach((doc) => doc.addEventListener('keydown', handle));
-    return () => documents.forEach((doc) => doc.removeEventListener('keydown', handle));
-  }, [timelineDetached]);
 
   /**
    * A horizontal drag on the clock browses time; typing stays the precise entry.
@@ -669,11 +619,6 @@ export function PageTimeline({
       onCommand({ type: 'marker.add', pageId: page.id, at: time });
       return;
     }
-    if (isPlaybackSpace(event.nativeEvent, event.currentTarget.ownerDocument)) {
-      event.preventDefault();
-      if (!event.repeat) togglePlay();
-      return;
-    }
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       const direction = event.key === 'ArrowRight' ? 1 : -1;
       if (event.altKey) {
@@ -850,7 +795,7 @@ export function PageTimeline({
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    setPlaying(false);
+    playback.pause();
     function locked(message: string) {
       const el = event.currentTarget;
       held.current = true;
@@ -1329,13 +1274,7 @@ export function PageTimeline({
                 >
                   <span aria-hidden="true">⚙</span>
                 </button>
-                <TimelineWindowControls
-                  time={time}
-                  duration={duration}
-                  playing={playing}
-                  toggle={() => setPlaying((value) => !value)}
-                  seek={seek}
-                />
+                <TimelineWindowControls />
               </div>
             </div>
             <TimelineTrackHeads
@@ -1374,7 +1313,10 @@ export function PageTimeline({
               rangeRef={rangeRef}
               setView={setView}
               setRangeExtent={setRangeExtent}
-              setPlaying={setPlaying}
+              setPlaying={(next) => {
+                if (!next) playback.pause();
+                else if (!playback.playing) playback.togglePlay();
+              }}
               onTime={onTime}
             />
 
