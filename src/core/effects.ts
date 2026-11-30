@@ -1,4 +1,5 @@
 import type {
+  CubicBezier,
   KeyframeEasing,
   Layer,
   Motion,
@@ -43,7 +44,7 @@ export type SampledLayerEffects = {
 };
 
 type AnyKeyframe = RotationKeyframe | TranslationKeyframe | ScaleKeyframe | OpacityKeyframe;
-type EasedKeyframe = { at: number; easing?: KeyframeEasing };
+type EasedKeyframe = { at: number; easing?: KeyframeEasing; bezier?: CubicBezier };
 type PropertyValue = { x: number; y: number } | { x: number; y?: number } | number;
 
 const MAX_KEYFRAMES = 64;
@@ -69,10 +70,139 @@ function roundPercent(value: number): number {
 }
 
 /**
- * Five PR easing presets. `t` is clamped to [0, 1]; omitted easing is linear.
- * Hold keeps the previous frame until the next key is reached.
+ * Non-degenerate handle presets that mirror the analytic easings. `linear` keeps
+ * both handles at 1/3 and 2/3 so a freshly expanded segment is grabbable right
+ * away, and no preset degenerates to a 0/0 tangent. `hold` is a step and has no
+ * handle at all.
  */
-export function evaluateEasing(easing: KeyframeEasing | undefined, t: number): number {
+export const PRESET_BEZIER: Record<Exclude<KeyframeEasing, 'hold' | 'bezier'>, CubicBezier> = {
+  linear: [1 / 3, 1 / 3, 2 / 3, 2 / 3],
+  'ease-in': [0.67, 0, 0.8, 0.4],
+  'ease-out': [0.2, 0.6, 0.33, 1],
+  'ease-in-out': [0.42, 0, 0.58, 1],
+};
+
+/** Residual the bezier solver must reach, i.e. `|Bx(u) - t| <= 1e-6`. */
+const BEZIER_EPSILON = 1e-6;
+/** Clamp applied to every evaluated tangent so readouts stay finite. */
+const BEZIER_DERIVATIVE_LIMIT = 50;
+/** Newton-Raphson steps before falling back to bisection. */
+const BEZIER_NEWTON_STEPS = 8;
+/** Bisection halvings that always run; more only while the residual is too big. */
+const BEZIER_BISECTION_STEPS = 20;
+const BEZIER_BISECTION_MAX_STEPS = 64;
+const BEZIER_STEP = 0.0001;
+
+function normalizeBezier(bezier: CubicBezier): CubicBezier {
+  return [
+    clamp(finiteNumber(bezier[0]), 0, 1),
+    clamp(finiteNumber(bezier[1]), -2, 3),
+    clamp(finiteNumber(bezier[2]), 0, 1),
+    clamp(finiteNumber(bezier[3]), -2, 3),
+  ];
+}
+
+/** One axis of a cubic bezier whose endpoints are pinned to 0 and 1. */
+function bezierAxis(u: number, first: number, second: number): number {
+  const inverse = 1 - u;
+  return 3 * inverse * inverse * u * first + 3 * inverse * u * u * second + u * u * u;
+}
+
+/** First derivative of {@link bezierAxis}. */
+function bezierAxisSlope(u: number, first: number, second: number): number {
+  const inverse = 1 - u;
+  return (
+    3 * inverse * inverse * first + 6 * inverse * u * (second - first) + 3 * u * u * (1 - second)
+  );
+}
+
+/**
+ * Solves `Bx(u) = progress`. Eight Newton-Raphson steps handle the common case;
+ * a tiny or out-of-range slope (and any step that leaves [0, 1]) degrades to
+ * bisection, which always runs the documented 20 halvings and keeps going only
+ * while the residual is still above 1e-6. Bisection is monotonic because
+ * `x1, x2 ∈ [0, 1]`, so `Bx` never decreases.
+ */
+function solveBezierProgress(bezier: CubicBezier, progress: number): number {
+  const x1 = bezier[0];
+  const x2 = bezier[2];
+  let u = progress;
+  for (let step = 0; step < BEZIER_NEWTON_STEPS; step += 1) {
+    const error = bezierAxis(u, x1, x2) - progress;
+    if (Math.abs(error) <= BEZIER_EPSILON) return clamp(u, 0, 1);
+    const slope = bezierAxisSlope(u, x1, x2);
+    if (!Number.isFinite(slope) || Math.abs(slope) < BEZIER_EPSILON) break;
+    const next = u - error / slope;
+    if (!Number.isFinite(next) || next <= 0 || next >= 1) break;
+    u = next;
+  }
+  let low = 0;
+  let high = 1;
+  u = progress;
+  for (let step = 0; step < BEZIER_BISECTION_MAX_STEPS; step += 1) {
+    u = (low + high) / 2;
+    const error = bezierAxis(u, x1, x2) - progress;
+    if (Math.abs(error) <= BEZIER_EPSILON) return u;
+    if (error < 0) low = u;
+    else high = u;
+    if (step + 1 >= BEZIER_BISECTION_STEPS && high - low <= 1e-12) break;
+  }
+  return u;
+}
+
+/**
+ * Evaluates the normalized cubic bezier `[x1, y1, x2, y2]` at time `t`.
+ * Control points are clamped to the schema ranges; the output may leave [0, 1]
+ * when a handle overshoots.
+ */
+export function evaluateCubicBezier(bezier: CubicBezier, t: number): number {
+  const progress = clamp(finiteNumber(t), 0, 1);
+  if (progress <= 0) return 0;
+  if (progress >= 1) return 1;
+  const points = normalizeBezier(bezier);
+  const u = solveBezierProgress(points, progress);
+  return bezierAxis(u, points[1], points[3]);
+}
+
+/**
+ * Normalized progress derivative `dBy/dBx` of a bezier easing. Hand-written
+ * control points such as `[0, 0, 1, 1]` would divide by ~0 at the endpoints, so
+ * those two positions use the analytic limit instead and never dip to zero.
+ */
+function bezierProgressDerivative(bezier: CubicBezier, progress: number): number {
+  const points = normalizeBezier(bezier);
+  const x1 = points[0];
+  const y1 = points[1];
+  const x2 = points[2];
+  const y2 = points[3];
+  const u = clamp(solveBezierProgress(points, progress), 0, 1);
+  let slope: number;
+  if (u <= BEZIER_EPSILON && x1 <= BEZIER_STEP) {
+    slope = y1 > BEZIER_STEP ? BEZIER_DERIVATIVE_LIMIT : y2 / Math.max(BEZIER_STEP, x2);
+  } else if (1 - u <= BEZIER_EPSILON && 1 - x2 <= BEZIER_STEP) {
+    slope =
+      1 - y2 > BEZIER_STEP ? BEZIER_DERIVATIVE_LIMIT : (1 - y1) / Math.max(BEZIER_STEP, 1 - x1);
+  } else {
+    slope = bezierAxisSlope(u, y1, y2) / Math.max(1e-3, bezierAxisSlope(u, x1, x2));
+  }
+  return clamp(
+    Number.isFinite(slope) ? slope : 0,
+    -BEZIER_DERIVATIVE_LIMIT,
+    BEZIER_DERIVATIVE_LIMIT,
+  );
+}
+
+/**
+ * Five PR easing presets plus the custom `bezier` easing. `t` is clamped to
+ * [0, 1]; omitted easing is linear. Hold keeps the previous frame until the next
+ * key is reached. The preset formulas are bit-for-bit the first-version ones so
+ * existing projects keep sampling identically.
+ */
+export function evaluateEasing(
+  easing: KeyframeEasing | undefined,
+  t: number,
+  bezier?: CubicBezier,
+): number {
   const progress = clamp(finiteNumber(t), 0, 1);
   switch (easing) {
     case 'ease-in':
@@ -83,8 +213,37 @@ export function evaluateEasing(easing: KeyframeEasing | undefined, t: number): n
       return progress < 0.5 ? 4 * progress * progress * progress : 1 - (-2 * progress + 2) ** 3 / 2;
     case 'hold':
       return progress < 1 ? 0 : 1;
+    case 'bezier':
+      // A missing handle set falls back to ease-in-out, matching the design doc.
+      return evaluateCubicBezier(bezier ?? PRESET_BEZIER['ease-in-out'], progress);
     default:
       return progress;
+  }
+}
+
+/**
+ * Normalized derivative `dp/dt` of an easing, used by the speed graph. The
+ * analytic presets are exact; `bezier` differentiates the solved curve.
+ */
+export function evaluateEasingDerivative(
+  easing: KeyframeEasing | undefined,
+  t: number,
+  bezier?: CubicBezier,
+): number {
+  const progress = clamp(finiteNumber(t), 0, 1);
+  switch (easing) {
+    case 'ease-in':
+      return 3 * progress * progress;
+    case 'ease-out':
+      return 3 * (1 - progress) * (1 - progress);
+    case 'ease-in-out':
+      return progress < 0.5 ? 12 * progress * progress : 12 * (1 - progress) * (1 - progress);
+    case 'hold':
+      return 0;
+    case 'bezier':
+      return bezierProgressDerivative(bezier ?? PRESET_BEZIER['ease-in-out'], progress);
+    default:
+      return 1;
   }
 }
 
@@ -108,7 +267,7 @@ function sampleKeyframeTrack<K extends EasedKeyframe, V>(
     const left = keys[index - 1];
     const span = right.at - left.at;
     const progress = span > 0 ? (at - left.at) / span : 1;
-    return mix(read(left), read(right), evaluateEasing(left.easing, progress));
+    return mix(read(left), read(right), evaluateEasing(left.easing, progress, left.bezier));
   }
   return read(last);
 }
@@ -211,6 +370,14 @@ export function sampleLayerEffects(layer: Layer, elapsed: number): SampledLayerE
   const fadeEnabled = layer.effect.type === 'fade' && layer.effect.enabled !== false;
   const fadeAlpha = fadeEnabled ? clamp(clipLocal / layer.effect.duration, 0, 1) : 1;
   const cropEnabled = layer.type === 'image' && !!layer.crop && layer.crop.enabled !== false;
+
+  // Overshooting handles may push a sampled value outside its legal domain. The
+  // clamp happens once, here, so the canvas, the panel inputs and the curve
+  // editor all read the exact same number.
+  scaleX = clamp(scaleX, SCALE_MIN, SCALE_MAX);
+  scaleY = clamp(scaleY, SCALE_MIN, SCALE_MAX);
+  angle = clamp(angle, -ANGLE_LIMIT, ANGLE_LIMIT);
+  opacity = clamp(opacity, 0, 1);
 
   return {
     x,
@@ -732,7 +899,12 @@ export function setKeyframesEasing(
       const pageAt = propertyKeyframePageTime(layer, property, key.at);
       if (!selected.has(toMilliseconds(pageAt))) return { ...key };
       trackChanged = true;
-      return { ...key, easing };
+      if (easing === 'bezier') return { ...key, easing };
+      // A preset has no handles; dropping the old control points keeps the JSON
+      // clean and prevents a later switch from resurrecting stale geometry.
+      const next = { ...key, easing };
+      delete next.bezier;
+      return next;
     });
     if (!trackChanged) continue;
     if (property === 'opacity') {
@@ -754,6 +926,132 @@ export function setKeyframesEasing(
   if (motionChanged && motion) patch.motion = motion;
   if (opacityChanged && opacity) patch.opacity = opacity;
   return patch;
+}
+
+/** Rounds a handle value to four decimals and normalizes `-0`. */
+function roundBezierValue(value: number): number {
+  const rounded = Math.round(value * 10_000) / 10_000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/** Clamps handles to the schema ranges and rounds them to four decimals. */
+function normalizeBezierHandle(bezier: CubicBezier): CubicBezier {
+  return [
+    roundBezierValue(clamp(finiteNumber(bezier[0]), 0, 1)),
+    roundBezierValue(clamp(finiteNumber(bezier[1]), -2, 3)),
+    roundBezierValue(clamp(finiteNumber(bezier[2]), 0, 1)),
+    roundBezierValue(clamp(finiteNumber(bezier[3]), -2, 3)),
+  ];
+}
+
+/** Rebuilds one property track and returns the matching layer patch. */
+function patchPropertyTrack(
+  layer: Layer,
+  property: AnimatableProperty,
+  keys: readonly AnyKeyframe[],
+): Partial<Layer> {
+  if (property === 'opacity') {
+    return {
+      opacity: { ...(layer.opacity ?? { value: 1 }), keyframes: keys as OpacityKeyframe[] },
+    };
+  }
+  const motion = layer.motion ?? defaultMotion();
+  if (property === 'position') {
+    return { motion: { ...motion, translate: keys as TranslationKeyframe[] } };
+  }
+  if (property === 'rotation') {
+    return { motion: { ...motion, rotation: keys as RotationKeyframe[] } };
+  }
+  return { motion: { ...motion, scale: keys as ScaleKeyframe[] } };
+}
+
+/**
+ * Turns one keyframe into a custom bezier key: `easing: 'bezier'` plus the
+ * clamped handle tuple. A time with no keyframe answers with an empty patch.
+ */
+export function setKeyframeBezier(
+  layer: Layer,
+  property: AnimatableProperty,
+  pageAt: number,
+  bezier: CubicBezier,
+): Partial<Layer> {
+  const target = toMilliseconds(clampPropertyPageTime(layer, property, pageAt));
+  const next = normalizeBezierHandle(bezier);
+  let changed = false;
+  const updated = propertyKeyframes(layer, property).map((key) => {
+    if (toMilliseconds(propertyKeyframePageTime(layer, property, key.at)) !== target) {
+      return { ...key };
+    }
+    changed = true;
+    return { ...key, easing: 'bezier' as KeyframeEasing, bezier: next };
+  });
+  if (!changed) return {};
+  return patchPropertyTrack(layer, property, updated);
+}
+
+/**
+ * Moves one keyframe in time and rewrites its primary value in a single patch —
+ * the numeric graph's drag commit. `position` frames only move: their stored
+ * offset stays because the absolute coordinate belongs to the layer.
+ */
+export function setKeyframeValueAndTime(
+  layer: Layer,
+  property: AnimatableProperty,
+  oldPageAt: number,
+  nextPageAt: number,
+  nextValue: number,
+): Partial<Layer> {
+  const keys = propertyKeyframes(layer, property);
+  const target = toMilliseconds(clampPropertyPageTime(layer, property, oldPageAt));
+  const index = keys.findIndex(
+    (key) => toMilliseconds(propertyKeyframePageTime(layer, property, key.at)) === target,
+  );
+  if (index < 0) return {};
+
+  const { minimum, maximum } = propertyPageRange(layer, property);
+  const previous = index > 0 ? propertyKeyframePageTime(layer, property, keys[index - 1].at) : null;
+  const upcoming =
+    index + 1 < keys.length ? propertyKeyframePageTime(layer, property, keys[index + 1].at) : null;
+  const low = Math.max(minimum, previous === null ? minimum : previous + MILLISECOND);
+  const high = Math.min(maximum, upcoming === null ? maximum : upcoming - MILLISECOND);
+  // Neighbours one millisecond apart leave no free slot; keep the frame in place
+  // rather than swallowing a neighbouring key.
+  const pageAt =
+    low > high
+      ? propertyKeyframePageTime(layer, property, keys[index].at)
+      : roundMilliseconds(clamp(finiteNumber(nextPageAt, minimum), low, high));
+  const localAt = propertyLocalTime(layer, property, pageAt);
+
+  const moved = { ...keys[index], at: localAt } as AnyKeyframe;
+  if (property === 'scale') {
+    const percent = clamp(finiteNumber(nextValue, 1), SCALE_MIN * 100, SCALE_MAX * 100);
+    (moved as ScaleKeyframe).value = roundPercent(percent / 100);
+  } else if (property === 'rotation') {
+    (moved as RotationKeyframe).angle = roundPercent(
+      clamp(finiteNumber(nextValue), -ANGLE_LIMIT, ANGLE_LIMIT),
+    );
+  } else if (property === 'opacity') {
+    (moved as OpacityKeyframe).value = roundPercent(clamp(finiteNumber(nextValue) / 100, 0, 1));
+  }
+
+  const kept = new Map<number, AnyKeyframe>();
+  for (let position = 0; position < keys.length; position += 1) {
+    if (position !== index) kept.set(toMilliseconds(keys[position].at), { ...keys[position] });
+  }
+  kept.set(toMilliseconds(localAt), moved);
+  const sorted = [...kept.values()].sort((left, right) => left.at - right.at);
+
+  if (property === 'opacity') {
+    return {
+      opacity: { ...(layer.opacity ?? { value: 1 }), keyframes: sorted as OpacityKeyframe[] },
+    };
+  }
+  // Graph drags may push a frame past the current motion window; extend it.
+  const motion: Motion = { ...motionWithDuration(layer, localAt) };
+  if (property === 'position') motion.translate = sorted as TranslationKeyframe[];
+  else if (property === 'rotation') motion.rotation = sorted as RotationKeyframe[];
+  else motion.scale = sorted as ScaleKeyframe[];
+  return { motion };
 }
 
 /** Deletes every selected keyframe in one patch. */
@@ -937,4 +1235,381 @@ export function listLayerKeyframeTimes(layer: Layer): number[] {
     for (const key of opacity.keyframes ?? []) add(layer.appearAt + key.at);
   }
   return [...unique.values()].sort((left, right) => left - right);
+}
+
+/** Curve editor graph modes: absolute values or PR-style speeds. */
+export type CurveGraphMode = 'value' | 'speed';
+/** One sampled point along a property segment. */
+export type PropertyCurvePoint = { pageAt: number; value: number; secondaryValue?: number };
+/**
+ * One `[k_i, k_i+1]` segment. Segments are stored separately so a speed jump at
+ * a keyframe never draws a fake diagonal line between two graph curves.
+ */
+export type PropertyCurveSegment = {
+  index: number;
+  startPageAt: number;
+  endPageAt: number;
+  easing: KeyframeEasing;
+  /** `null` for `hold`; otherwise the stored pair or its `PRESET_BEZIER` baseline. */
+  bezier: CubicBezier | null;
+  /** `|ΔV| / Δt` of the segment, used by the speed graph and handle math. */
+  averageSpeed: number;
+  startSpeed: number;
+  endSpeed: number;
+  points: PropertyCurvePoint[];
+};
+/** One keyframe node; speed mode parks every node on the bottom axis. */
+export type PropertyCurveNode = {
+  index: number;
+  pageAt: number;
+  localAt: number;
+  value: number;
+  secondaryValue?: number;
+  easing: KeyframeEasing;
+  bezier?: CubicBezier;
+};
+/** Everything the curve editor needs for one property row. */
+export type PropertyCurveData = {
+  property: AnimatableProperty;
+  mode: CurveGraphMode;
+  unit: string;
+  minY: number;
+  maxY: number;
+  nodes: PropertyCurveNode[];
+  segments: PropertyCurveSegment[];
+};
+/** Live readout shown in the curve editor's left column. */
+export type PropertyReadout = { value: number; secondaryValue?: number; unit: string };
+
+type CurveChannelValues = { primary: number; secondary?: number };
+
+/**
+ * Display values of one keyframe: absolute canvas pixels for `position`, percent
+ * for `scale`/`opacity` and degrees for `rotation`, matching the panel inputs.
+ */
+function curveChannelValues(
+  layer: Layer,
+  property: AnimatableProperty,
+  key: AnyKeyframe,
+): CurveChannelValues {
+  if (property === 'position') {
+    const translation = key as TranslationKeyframe;
+    return { primary: layer.x + translation.x, secondary: layer.y + translation.y };
+  }
+  if (property === 'scale') {
+    const scale = key as ScaleKeyframe;
+    const primary = scale.value * 100;
+    if (layer.motion?.uniformScale !== false) return { primary };
+    return { primary, secondary: (scale.valueY ?? scale.value) * 100 };
+  }
+  if (property === 'rotation') return { primary: (key as RotationKeyframe).angle };
+  return { primary: (key as OpacityKeyframe).value * 100 };
+}
+
+function clampCurveChannel(property: AnimatableProperty, channel: number): number {
+  if (property === 'scale') return clamp(channel, SCALE_MIN * 100, SCALE_MAX * 100);
+  if (property === 'rotation') return clamp(channel, -ANGLE_LIMIT, ANGLE_LIMIT);
+  if (property === 'opacity') return clamp(channel, 0, 100);
+  return channel;
+}
+
+function curveUnit(property: AnimatableProperty, mode: CurveGraphMode): string {
+  const base = property === 'position' ? 'px' : property === 'rotation' ? '°' : '%';
+  return mode === 'speed' ? `${base}/s` : base;
+}
+
+/** Distance travelled by one segment in display units (px, % or °). */
+function curveSegmentDistance(
+  property: AnimatableProperty,
+  deltaPrimary: number,
+  deltaSecondary: number | null,
+): number {
+  if (property === 'position') return Math.hypot(deltaPrimary, deltaSecondary ?? 0);
+  if (property === 'scale' && deltaSecondary !== null) {
+    return Math.hypot(deltaPrimary, deltaSecondary);
+  }
+  return Math.abs(deltaPrimary);
+}
+
+/** Handles a segment exposes: `null` for hold, the stored pair, else the preset. */
+function curveSegmentBezier(
+  easing: KeyframeEasing,
+  bezier: CubicBezier | undefined,
+): CubicBezier | null {
+  if (easing === 'hold') return null;
+  if (easing === 'bezier') return bezier ?? PRESET_BEZIER['ease-in-out'];
+  return PRESET_BEZIER[easing];
+}
+
+function curveNodeReadout(
+  layer: Layer,
+  property: AnimatableProperty,
+  key: AnyKeyframe,
+  mode: CurveGraphMode,
+  unit: string,
+): PropertyReadout {
+  const readout: PropertyReadout = { value: 0, unit };
+  if (mode === 'speed') return readout;
+  const values = curveChannelValues(layer, property, key);
+  readout.value = clampCurveChannel(property, values.primary);
+  if (values.secondary !== undefined) {
+    readout.secondaryValue = clampCurveChannel(property, values.secondary);
+  }
+  return readout;
+}
+
+function curveSegmentReadout(
+  layer: Layer,
+  property: AnimatableProperty,
+  left: AnyKeyframe,
+  right: AnyKeyframe,
+  localAt: number,
+  mode: CurveGraphMode,
+  unit: string,
+): PropertyReadout {
+  const from = curveChannelValues(layer, property, left);
+  const to = curveChannelValues(layer, property, right);
+  const easing = left.easing ?? 'linear';
+  const bezier = curveSegmentBezier(easing, left.bezier);
+  const span = Math.max(0, right.at - left.at);
+  const progress = span > 0 ? clamp((localAt - left.at) / span, 0, 1) : 1;
+  const eased = evaluateEasing(easing, progress, bezier ?? undefined);
+  const deltaPrimary = to.primary - from.primary;
+  const rawPrimary = from.primary + deltaPrimary * eased;
+  const readout: PropertyReadout = { value: 0, unit };
+  if (mode === 'speed') {
+    const deltaSecondary =
+      from.secondary === undefined || to.secondary === undefined
+        ? null
+        : to.secondary - from.secondary;
+    const distance = curveSegmentDistance(property, deltaPrimary, deltaSecondary);
+    const derivative = Math.abs(evaluateEasingDerivative(easing, progress, bezier ?? undefined));
+    let speed = span > 0 ? (Math.abs(distance) / span) * derivative : 0;
+    // An overshooting opacity curve sits on a clamped plateau there: no motion.
+    if (property === 'opacity' && (rawPrimary < 0 || rawPrimary > 100)) speed = 0;
+    readout.value = speed;
+    return readout;
+  }
+  readout.value = clampCurveChannel(property, rawPrimary);
+  if (from.secondary !== undefined && to.secondary !== undefined) {
+    readout.secondaryValue = clampCurveChannel(
+      property,
+      from.secondary + (to.secondary - from.secondary) * eased,
+    );
+  }
+  return readout;
+}
+
+/** Readout when a row has no animation at all: the static canvas value. */
+function staticPropertyReadout(
+  layer: Layer,
+  property: AnimatableProperty,
+  sample: SampledLayerEffects,
+  mode: CurveGraphMode,
+  unit: string,
+): PropertyReadout {
+  if (mode === 'speed') return { value: 0, unit };
+  if (property === 'position') {
+    return { value: layer.x + sample.x, secondaryValue: layer.y + sample.y, unit };
+  }
+  if (property === 'scale') {
+    const readout: PropertyReadout = { value: sample.scaleX * 100, unit };
+    if (layer.motion?.uniformScale === false) readout.secondaryValue = sample.scaleY * 100;
+    return readout;
+  }
+  if (property === 'rotation') return { value: sample.angle, unit };
+  return { value: sample.opacity * 100, unit };
+}
+
+/**
+ * Samples one property row for the curve editor. `value` mode reports the
+ * clamped absolute value in panel units; `speed` mode reports the instantaneous
+ * `|ΔV| / Δt * |dp/dt|` in units per second and parks every node on the bottom
+ * axis, exactly like Premiere's speed graph.
+ */
+export function samplePropertyCurve(
+  layer: Layer,
+  property: AnimatableProperty,
+  mode: CurveGraphMode,
+  samplesPerSegment = 24,
+): PropertyCurveData {
+  const keys = propertyKeyframes(layer, property);
+  const steps = Math.max(1, Math.round(finiteNumber(samplesPerSegment, 24)));
+  const nodes: PropertyCurveNode[] = keys.map((key, index) => {
+    const values = curveChannelValues(layer, property, key);
+    const node: PropertyCurveNode = {
+      index,
+      pageAt: propertyKeyframePageTime(layer, property, key.at),
+      localAt: key.at,
+      value: mode === 'speed' ? 0 : clampCurveChannel(property, values.primary),
+      easing: key.easing ?? 'linear',
+    };
+    if (mode === 'value' && values.secondary !== undefined) {
+      node.secondaryValue = clampCurveChannel(property, values.secondary);
+    }
+    if (key.bezier) node.bezier = [...key.bezier] as CubicBezier;
+    return node;
+  });
+
+  const segments: PropertyCurveSegment[] = [];
+  for (let index = 0; index + 1 < keys.length; index += 1) {
+    const left = keys[index];
+    const right = keys[index + 1];
+    const easing = left.easing ?? 'linear';
+    const bezier = curveSegmentBezier(easing, left.bezier);
+    const from = curveChannelValues(layer, property, left);
+    const to = curveChannelValues(layer, property, right);
+    const deltaPrimary = to.primary - from.primary;
+    const deltaSecondary =
+      from.secondary === undefined || to.secondary === undefined
+        ? null
+        : to.secondary - from.secondary;
+    const span = Math.max(0, right.at - left.at);
+    const averageSpeed =
+      span > 0 ? Math.abs(curveSegmentDistance(property, deltaPrimary, deltaSecondary)) / span : 0;
+    const startPageAt = propertyKeyframePageTime(layer, property, left.at);
+    const endPageAt = propertyKeyframePageTime(layer, property, right.at);
+    let startSpeed = 0;
+    let endSpeed = 0;
+    const points: PropertyCurvePoint[] = [];
+    for (let step = 0; step <= steps; step += 1) {
+      const progress = step / steps;
+      const eased = evaluateEasing(easing, progress, bezier ?? undefined);
+      const derivative = Math.abs(evaluateEasingDerivative(easing, progress, bezier ?? undefined));
+      const rawPrimary = from.primary + deltaPrimary * eased;
+      let speed = averageSpeed * derivative;
+      if (property === 'opacity' && (rawPrimary < 0 || rawPrimary > 100)) speed = 0;
+      if (step === 0) startSpeed = speed;
+      if (step === steps) endSpeed = speed;
+      const point: PropertyCurvePoint = {
+        pageAt: roundMilliseconds(startPageAt + (endPageAt - startPageAt) * progress),
+        value: mode === 'speed' ? speed : clampCurveChannel(property, rawPrimary),
+      };
+      if (mode === 'value' && deltaSecondary !== null) {
+        point.secondaryValue = clampCurveChannel(
+          property,
+          (from.secondary ?? 0) + deltaSecondary * eased,
+        );
+      }
+      points.push(point);
+    }
+    segments.push({
+      index,
+      startPageAt,
+      endPageAt,
+      easing,
+      bezier: bezier === null ? null : ([...bezier] as CubicBezier),
+      averageSpeed,
+      startSpeed,
+      endSpeed,
+      points,
+    });
+  }
+
+  let minY = 0;
+  let maxY = 100;
+  if (mode === 'speed') {
+    let peak = 0;
+    for (const segment of segments) {
+      peak = Math.max(peak, segment.startSpeed, segment.endSpeed);
+      for (const point of segment.points) peak = Math.max(peak, point.value);
+    }
+    // Always keep a 100 unit floor so a fully static row still has a readable axis.
+    maxY = Math.max(100, peak * 1.15);
+  } else {
+    let dataMin = Number.POSITIVE_INFINITY;
+    let dataMax = Number.NEGATIVE_INFINITY;
+    const consider = (value: number) => {
+      if (!Number.isFinite(value)) return;
+      dataMin = Math.min(dataMin, value);
+      dataMax = Math.max(dataMax, value);
+    };
+    for (const node of nodes) {
+      consider(node.value);
+      if (node.secondaryValue !== undefined) consider(node.secondaryValue);
+    }
+    for (const segment of segments) {
+      for (const point of segment.points) {
+        consider(point.value);
+        if (point.secondaryValue !== undefined) consider(point.secondaryValue);
+      }
+    }
+    const overshoot =
+      property === 'opacity' &&
+      segments.some(
+        (segment) =>
+          segment.bezier !== null &&
+          (segment.bezier[1] < 0 ||
+            segment.bezier[1] > 1 ||
+            segment.bezier[3] < 0 ||
+            segment.bezier[3] > 1),
+      );
+    if (property === 'opacity' && !overshoot) {
+      // Percent opacity keeps the familiar 0..100 ruler unless a handle overshoots.
+      minY = 0;
+      maxY = 100;
+    } else {
+      if (!Number.isFinite(dataMin) || !Number.isFinite(dataMax)) {
+        dataMin = 0;
+        dataMax = 0;
+      }
+      if (property === 'opacity') {
+        dataMin = Math.min(0, dataMin);
+        dataMax = Math.max(100, dataMax);
+      }
+      if (dataMax - dataMin <= 1e-9) {
+        // A flat row expands around its value instead of collapsing to a line.
+        const span =
+          property === 'position'
+            ? 100
+            : property === 'scale'
+              ? 25
+              : property === 'rotation'
+                ? 45
+                : 0;
+        if (span > 0) {
+          minY = dataMin - span;
+          maxY = dataMax + span;
+        }
+      } else {
+        const padding = (dataMax - dataMin) * 0.12;
+        minY = dataMin - padding;
+        maxY = dataMax + padding;
+      }
+    }
+  }
+
+  return { property, mode, unit: curveUnit(property, mode), minY, maxY, nodes, segments };
+}
+
+/**
+ * Instantaneous readout at the playhead, sharing the curve's clamping so the
+ * left column, the graph and the panel inputs never disagree.
+ */
+export function samplePropertyReadoutAt(
+  layer: Layer,
+  property: AnimatableProperty,
+  pageTime: number,
+  mode: CurveGraphMode,
+): PropertyReadout {
+  const unit = curveUnit(property, mode);
+  const pageAt = clampPropertyPageTime(layer, property, pageTime);
+  const keys = propertyKeyframes(layer, property);
+  if (!propertyEnabled(layer, property) || keys.length === 0) {
+    return staticPropertyReadout(layer, property, sampleLayerEffects(layer, pageAt), mode, unit);
+  }
+  const localAt = propertyLocalTime(layer, property, pageAt);
+  const first = keys[0];
+  const last = keys[keys.length - 1];
+  // Outside the track the value is held, so both modes read the edge frame.
+  if (localAt < first.at) return curveNodeReadout(layer, property, first, mode, unit);
+  if (localAt >= last.at) return curveNodeReadout(layer, property, last, mode, unit);
+  for (let index = 0; index + 1 < keys.length; index += 1) {
+    const left = keys[index];
+    const right = keys[index + 1];
+    if (localAt < right.at) {
+      return curveSegmentReadout(layer, property, left, right, localAt, mode, unit);
+    }
+  }
+  return curveNodeReadout(layer, property, last, mode, unit);
 }

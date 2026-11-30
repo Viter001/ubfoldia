@@ -62,13 +62,33 @@ const crop = z
   })
   .strict();
 /** Keyframe easing preset; omitted keys are linear. */
-export type KeyframeEasing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'hold';
-export const keyframeEasing = z.enum(['linear', 'ease-in', 'ease-out', 'ease-in-out', 'hold']);
+export type KeyframeEasing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'hold' | 'bezier';
+/**
+ * Normalized cubic-bezier control points `[x1, y1, x2, y2]`; the curve always
+ * starts at (0, 0) and ends at (1, 1). `x` stays inside [0, 1] so time never
+ * runs backwards, while `y` may leave [0, 1] for anticipation/overshoot.
+ */
+export type CubicBezier = [number, number, number, number];
+export const keyframeEasing = z.enum([
+  'linear',
+  'ease-in',
+  'ease-out',
+  'ease-in-out',
+  'hold',
+  'bezier',
+]);
+const cubicBezier = z.tuple([
+  number.min(0).max(1),
+  number.min(-2).max(3),
+  number.min(0).max(1),
+  number.min(-2).max(3),
+]);
 const rotationKeyframe = z
   .object({
     at: number.min(0).max(PAGE_TIME_LIMIT),
     angle: number.min(-3600).max(3600),
     easing: keyframeEasing.optional(),
+    bezier: cubicBezier.optional(),
   })
   .strict();
 const translationKeyframe = z
@@ -77,6 +97,7 @@ const translationKeyframe = z
     x: number.min(-20000).max(20000),
     y: number.min(-20000).max(20000),
     easing: keyframeEasing.optional(),
+    bezier: cubicBezier.optional(),
   })
   .strict();
 const scaleKeyframe = z
@@ -85,6 +106,7 @@ const scaleKeyframe = z
     value: number.min(0.01).max(100),
     valueY: number.min(0.01).max(100).optional(),
     easing: keyframeEasing.optional(),
+    bezier: cubicBezier.optional(),
   })
   .strict();
 const opacityKeyframe = z
@@ -92,6 +114,7 @@ const opacityKeyframe = z
     at: number.min(0).max(PAGE_TIME_LIMIT),
     value: number.min(0).max(1),
     easing: keyframeEasing.optional(),
+    bezier: cubicBezier.optional(),
   })
   .strict();
 const opacity = z

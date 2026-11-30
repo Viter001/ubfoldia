@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   validateProject,
   type Asset,
+  type CubicBezier,
   type Layer,
   type Motion,
   type Page,
@@ -13,14 +14,21 @@ import {
   cropToEdges,
   deleteKeyframes,
   edgesToCrop,
+  evaluateCubicBezier,
   evaluateEasing,
+  evaluateEasingDerivative,
   findAdjacentKeyframe,
   listLayerKeyframeTimes,
   moveKeyframes,
   normalizeLegacyMotionDelay,
+  PRESET_BEZIER,
   resetEffectGroup,
   resetEffectProperty,
   sampleLayerEffects,
+  samplePropertyCurve,
+  samplePropertyReadoutAt,
+  setKeyframeBezier,
+  setKeyframeValueAndTime,
   setKeyframesEasing,
   setPropertyValueAt,
   toggleKeyframeAt,
@@ -764,4 +772,500 @@ test('schema still rejects out-of-range motion keyframes', () => {
       ]),
     /KEYFRAME_OUT_OF_RANGE/,
   );
+});
+
+test('evaluateCubicBezier clamps time and reproduces the linear preset exactly', () => {
+  const linear = PRESET_BEZIER.linear;
+  for (let step = 0; step <= 20; step += 1) {
+    const t = step / 20;
+    assert.ok(Math.abs(evaluateCubicBezier(linear, t) - t) <= 1e-12);
+  }
+  assert.equal(evaluateCubicBezier(linear, 0), 0);
+  assert.equal(evaluateCubicBezier(linear, 1), 1);
+  assert.equal(evaluateCubicBezier(linear, -3), 0);
+  assert.equal(evaluateCubicBezier(linear, 4), 1);
+  assert.equal(evaluateCubicBezier(linear, Number.NaN), 0);
+  // CSS ease-in-out reference value at the first quarter.
+  const easeInOut = evaluateCubicBezier(PRESET_BEZIER['ease-in-out'], 0.25);
+  assert.ok(Math.abs(easeInOut - 0.1291619005687877) <= 1e-9);
+  assert.deepEqual(PRESET_BEZIER['ease-in'], [0.67, 0, 0.8, 0.4]);
+  assert.deepEqual(PRESET_BEZIER['ease-out'], [0.2, 0.6, 0.33, 1]);
+});
+
+test('evaluateCubicBezier converges on extreme control points', () => {
+  const axis = (first: number, second: number, u: number) => {
+    const inverse = 1 - u;
+    return 3 * inverse * inverse * u * first + 3 * inverse * u * u * second + u ** 3;
+  };
+  const reference = (bezier: CubicBezier, t: number) => {
+    let low = 0;
+    let high = 1;
+    for (let step = 0; step < 80; step += 1) {
+      const middle = (low + high) / 2;
+      if (axis(bezier[0], bezier[2], middle) < t) low = middle;
+      else high = middle;
+    }
+    const u = (low + high) / 2;
+    return axis(bezier[1], bezier[3], u);
+  };
+  const extremes: CubicBezier[] = [
+    [1, 3, 0, -2],
+    [0, 3, 1, -2],
+    [0.001, 2, 0.999, -1],
+    [1, -2, 0, 3],
+  ];
+  for (const bezier of extremes) {
+    for (let step = 0; step <= 20; step += 1) {
+      const t = step / 20;
+      const diff = Math.abs(evaluateCubicBezier(bezier, t) - reference(bezier, t));
+      assert.ok(diff <= 1e-5, `${bezier.join(',')} @ ${t} drifted ${diff}`);
+    }
+  }
+  // Overshooting handles really do leave the 0..1 band.
+  const sweep = (bezier: CubicBezier) =>
+    Array.from({ length: 101 }, (_, step) => evaluateCubicBezier(bezier, step / 100));
+  assert.ok(Math.max(...sweep([0.2, 3, 0.8, 1])) > 1.05);
+  assert.ok(Math.min(...sweep([0.2, 0, 0.8, -2])) < -0.05);
+});
+
+test('bezier easing plugs into evaluateEasing without moving the presets', () => {
+  const samples = [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1];
+  const handle: CubicBezier = [0.1, 2, 0.9, -1];
+  for (const easing of ['linear', 'ease-in', 'ease-out', 'ease-in-out', 'hold'] as const) {
+    assert.deepEqual(
+      samples.map((t) => evaluateEasing(easing, t, handle)),
+      samples.map((t) => evaluateEasing(easing, t)),
+    );
+  }
+  const custom: CubicBezier = [0.25, 0.1, 0.25, 1];
+  assert.equal(evaluateEasing('bezier', 0.4, custom), evaluateCubicBezier(custom, 0.4));
+  assert.equal(
+    evaluateEasing('bezier', 0.4),
+    evaluateCubicBezier(PRESET_BEZIER['ease-in-out'], 0.4),
+  );
+  assert.equal(evaluateEasing('bezier', -1, custom), 0);
+  assert.equal(evaluateEasing('bezier', 2, custom), 1);
+
+  const sweepTrack = (bezier: CubicBezier) => {
+    const layer = makeLayer({
+      motion: makeMotion({
+        duration: 2,
+        translate: [
+          { at: 0, x: 0, y: 0, easing: 'bezier', bezier },
+          { at: 2, x: 100, y: 0 },
+        ],
+      }),
+    });
+    return Array.from({ length: 101 }, (_, step) => sampleLayerEffects(layer, (step / 100) * 2).x);
+  };
+  assert.ok(Math.max(...sweepTrack([0.2, 3, 0.8, 1])) > 100);
+  assert.ok(Math.min(...sweepTrack([0.2, 0, 0.8, -2])) < 0);
+});
+
+test('evaluateEasingDerivative mirrors the presets and protects bezier endpoints', () => {
+  assert.equal(evaluateEasingDerivative(undefined, 0.3), 1);
+  assert.equal(evaluateEasingDerivative('linear', 0.3), 1);
+  assert.equal(evaluateEasingDerivative('hold', 0.3), 0);
+  assert.equal(evaluateEasingDerivative('ease-in', 0.5), 0.75);
+  assert.equal(evaluateEasingDerivative('ease-out', 0.5), 0.75);
+  assert.equal(evaluateEasingDerivative('ease-in-out', 0.25), 0.75);
+  assert.equal(evaluateEasingDerivative('ease-in-out', 0.75), 0.75);
+  assert.equal(evaluateEasingDerivative('ease-in-out', 0), 0);
+
+  const easeOut: CubicBezier = PRESET_BEZIER['ease-out'];
+  assert.ok(Math.abs(evaluateEasingDerivative('bezier', 0, easeOut) - 3) <= 1e-6);
+  assert.ok(Math.abs(evaluateEasingDerivative('bezier', 1, easeOut)) <= 1e-6);
+
+  // Hand-written [0, 0, 1, 1] handles must not report a fake zero at the ends.
+  assert.ok(evaluateEasingDerivative('bezier', 0, [0, 0, 1, 1]) >= 0.5);
+  assert.ok(evaluateEasingDerivative('bezier', 1, [0, 0, 1, 1]) >= 0.5);
+  assert.ok(Math.abs(evaluateEasingDerivative('bezier', 0.5, [0, 0, 1, 1]) - 1) <= 1e-6);
+
+  const steep: CubicBezier = [0, 3, 1, 3];
+  for (const t of [0, 0.05, 0.5, 0.95, 1]) {
+    const slope = evaluateEasingDerivative('bezier', t, steep);
+    assert.ok(slope >= -50 && slope <= 50);
+  }
+  assert.equal(
+    evaluateEasingDerivative('bezier', Number.NaN),
+    evaluateEasingDerivative('bezier', 0),
+  );
+});
+
+test('sampleLayerEffects clamps overshoot into the legal value domain', () => {
+  const layer = makeLayer({
+    motion: makeMotion({
+      duration: 2,
+      translate: [
+        { at: 0, x: 0, y: 0, easing: 'bezier', bezier: [0.3, -2, 0.7, 3] },
+        { at: 2, x: 100, y: 0 },
+      ],
+      rotation: [
+        { at: 0, angle: -3600, easing: 'bezier', bezier: [0.4, 3, 0.6, -2] },
+        { at: 2, angle: 3600 },
+      ],
+      scale: [
+        { at: 0, value: 1, easing: 'bezier', bezier: [0.3, 3, 0.7, -2] },
+        { at: 2, value: 100 },
+      ],
+    }),
+    opacity: {
+      value: 1,
+      keyframes: [
+        { at: 0, value: 1, easing: 'bezier', bezier: [0.3, -2, 0.7, 3] },
+        { at: 2, value: 0 },
+      ],
+    },
+  });
+  let hitFloor = false;
+  let hitCeiling = false;
+  let scalePeak = false;
+  for (let step = 0; step <= 200; step += 1) {
+    const sample = sampleLayerEffects(layer, (step / 200) * 2);
+    assert.ok(sample.opacity >= 0 && sample.opacity <= 1);
+    assert.ok(sample.scaleX >= 0.01 && sample.scaleX <= 100);
+    assert.ok(sample.scaleY >= 0.01 && sample.scaleY <= 100);
+    assert.ok(sample.angle >= -3600 && sample.angle <= 3600);
+    if (sample.opacity === 0) hitFloor = true;
+    if (sample.opacity === 1) hitCeiling = true;
+    if (sample.scaleX === 100) scalePeak = true;
+  }
+  assert.ok(hitFloor && hitCeiling && scalePeak);
+});
+
+test('samplePropertyCurve splits segments and parks speed nodes on the axis', () => {
+  const layer = makeLayer({
+    motion: makeMotion({
+      duration: 4,
+      translate: [
+        { at: 0, x: 0, y: 0, easing: 'linear' },
+        { at: 1, x: 30, y: 40, easing: 'hold' },
+        { at: 3, x: 30, y: 40, easing: 'ease-in-out' },
+        { at: 4, x: 30, y: 140 },
+      ],
+    }),
+  });
+  const speed = samplePropertyCurve(layer, 'position', 'speed', 4);
+  assert.equal(speed.property, 'position');
+  assert.equal(speed.mode, 'speed');
+  assert.equal(speed.unit, 'px/s');
+  assert.equal(speed.minY, 0);
+  assert.equal(speed.nodes.length, 4);
+  assert.ok(speed.nodes.every((node) => node.value === 0));
+  assert.equal(speed.segments.length, 3);
+  assert.deepEqual(
+    speed.segments.map((segment) => segment.index),
+    [0, 1, 2],
+  );
+  assert.deepEqual(
+    speed.segments.map((segment) => [segment.startPageAt, segment.endPageAt]),
+    [
+      [0, 1],
+      [1, 3],
+      [3, 4],
+    ],
+  );
+  // 50 px over 1 s with linear easing: a flat 50 px/s plateau.
+  assert.equal(speed.segments[0].averageSpeed, 50);
+  assert.equal(speed.segments[0].points.length, 5);
+  assert.ok(speed.segments[0].points.every((point) => Math.abs(point.value - 50) <= 1e-9));
+  assert.deepEqual(speed.segments[0].bezier, PRESET_BEZIER.linear);
+  // Hold steps never expose handles.
+  assert.equal(speed.segments[1].easing, 'hold');
+  assert.equal(speed.segments[1].bezier, null);
+  assert.equal(speed.segments[1].averageSpeed, 0);
+  assert.equal(speed.segments[1].startSpeed, 0);
+  // 100 px over 1 s with ease-in-out: the mid tangent is three times the average.
+  assert.equal(speed.segments[2].averageSpeed, 100);
+  assert.equal(speed.segments[2].startSpeed, 0);
+  assert.equal(speed.segments[2].endSpeed, 0);
+  assert.ok(Math.abs(speed.segments[2].points[2].value - 300) <= 1e-9);
+  assert.ok(Math.abs(speed.maxY - 345) <= 1e-9);
+});
+
+test('samplePropertyCurve value mode reports absolute canvas coordinates', () => {
+  const layer = makeLayer({
+    x: 100,
+    y: 200,
+    motion: makeMotion({
+      duration: 2,
+      translate: [
+        { at: 0, x: 0, y: 0 },
+        { at: 2, x: 60, y: -40 },
+      ],
+    }),
+  });
+  const curve = samplePropertyCurve(layer, 'position', 'value', 2);
+  assert.equal(curve.unit, 'px');
+  assert.deepEqual(
+    curve.nodes.map((node) => [node.value, node.secondaryValue]),
+    [
+      [100, 200],
+      [160, 160],
+    ],
+  );
+  assert.deepEqual(
+    curve.segments[0].points.map((point) => [point.value, point.secondaryValue]),
+    [
+      [100, 200],
+      [130, 180],
+      [160, 160],
+    ],
+  );
+  assert.deepEqual(samplePropertyReadoutAt(layer, 'position', 1, 'value'), {
+    value: 130,
+    secondaryValue: 180,
+    unit: 'px',
+  });
+  const speed = samplePropertyReadoutAt(layer, 'position', 1, 'speed');
+  assert.ok(Math.abs(speed.value - Math.hypot(60, 40) / 2) <= 1e-9);
+  assert.equal(speed.unit, 'px/s');
+});
+
+test('samplePropertyCurve keeps opacity on the 0..100 ruler and clamps overshoot', () => {
+  const flat = makeLayer({
+    opacity: {
+      value: 1,
+      keyframes: [
+        { at: 0, value: 1 },
+        { at: 2, value: 0.5 },
+      ],
+    },
+  });
+  const plain = samplePropertyCurve(flat, 'opacity', 'value', 4);
+  assert.equal(plain.unit, '%');
+  assert.deepEqual([plain.minY, plain.maxY], [0, 100]);
+  assert.ok(plain.segments[0].points.every((point) => point.value >= 0 && point.value <= 100));
+
+  const overshoot = makeLayer({
+    opacity: {
+      value: 1,
+      keyframes: [
+        { at: 0, value: 1, easing: 'bezier', bezier: [0.3, -2, 0.7, 3] },
+        { at: 2, value: 0 },
+      ],
+    },
+  });
+  const expanded = samplePropertyCurve(overshoot, 'opacity', 'value', 8);
+  assert.ok(expanded.minY < 0);
+  assert.ok(expanded.maxY > 100);
+  assert.ok(expanded.segments[0].points.every((point) => point.value >= 0));
+  assert.ok(expanded.segments[0].points.every((point) => point.value <= 100));
+  const speed = samplePropertyCurve(overshoot, 'opacity', 'speed', 8);
+  assert.ok(speed.segments[0].points.some((point) => point.value === 0));
+  assert.ok(speed.segments[0].points.every((point) => point.value >= 0));
+  assert.equal(speed.minY, 0);
+});
+
+test('samplePropertyCurve clamps scale and rotation to the schema domain', () => {
+  const layer = makeLayer({
+    motion: makeMotion({
+      duration: 2,
+      scale: [
+        { at: 0, value: 1, easing: 'bezier', bezier: [0.3, 3, 0.7, 1] },
+        { at: 2, value: 100 },
+      ],
+      rotation: [
+        { at: 0, angle: -3600, easing: 'bezier', bezier: [0.3, 3, 0.7, 1] },
+        { at: 2, angle: 3600 },
+      ],
+    }),
+  });
+  const scale = samplePropertyCurve(layer, 'scale', 'value', 12);
+  assert.ok(scale.segments[0].points.every((point) => point.value >= 1));
+  assert.ok(scale.segments[0].points.every((point) => point.value <= 10000));
+  assert.ok(scale.segments[0].points.some((point) => point.value === 10000));
+  const rotation = samplePropertyCurve(layer, 'rotation', 'value', 12);
+  assert.equal(rotation.unit, '°');
+  assert.ok(rotation.segments[0].points.every((point) => point.value >= -3600));
+  assert.ok(rotation.segments[0].points.every((point) => point.value <= 3600));
+  assert.ok(rotation.segments[0].points.some((point) => point.value === 3600));
+});
+
+test('samplePropertyCurve exposes the second scale channel only when non-uniform', () => {
+  const scaleKeys = [
+    { at: 0, value: 1 },
+    { at: 2, value: 2, valueY: 4 },
+  ];
+  const uniform = makeLayer({ motion: makeMotion({ duration: 2, scale: scaleKeys }) });
+  const single = samplePropertyCurve(uniform, 'scale', 'value', 2);
+  assert.equal(single.unit, '%');
+  assert.deepEqual(
+    single.nodes.map((node) => node.value),
+    [100, 200],
+  );
+  assert.ok(single.nodes.every((node) => node.secondaryValue === undefined));
+  assert.ok(single.segments[0].points.every((point) => point.secondaryValue === undefined));
+
+  const nonUniform = makeLayer({
+    motion: makeMotion({ duration: 2, uniformScale: false, scale: scaleKeys }),
+  });
+  const dual = samplePropertyCurve(nonUniform, 'scale', 'value', 2);
+  assert.deepEqual(
+    dual.nodes.map((node) => node.secondaryValue),
+    [100, 400],
+  );
+  assert.deepEqual(samplePropertyReadoutAt(nonUniform, 'scale', 1, 'value'), {
+    value: 150,
+    secondaryValue: 250,
+    unit: '%',
+  });
+  const speed = samplePropertyReadoutAt(nonUniform, 'scale', 1, 'speed');
+  assert.ok(Math.abs(speed.value - Math.hypot(100, 300) / 2) <= 1e-9);
+  assert.equal(speed.unit, '%/s');
+});
+
+test('hold segments expose no handles and the value track is held outside the keys', () => {
+  const layer = makeLayer({
+    motion: makeMotion({
+      duration: 4,
+      translate: [
+        { at: 1, x: 0, y: 0, easing: 'hold' },
+        { at: 3, x: 80, y: 0 },
+      ],
+    }),
+  });
+  const curve = samplePropertyCurve(layer, 'position', 'value', 4);
+  assert.equal(curve.segments[0].easing, 'hold');
+  assert.equal(curve.segments[0].bezier, null);
+  assert.equal(curve.segments[0].startPageAt, 1);
+  assert.equal(curve.segments[0].endPageAt, 3);
+  assert.ok(curve.segments[0].points.slice(0, -1).every((point) => point.value === 100));
+  assert.equal(curve.segments[0].points.at(-1)!.value, 180);
+  assert.deepEqual(samplePropertyReadoutAt(layer, 'position', 0.5, 'value'), {
+    value: 100,
+    secondaryValue: 200,
+    unit: 'px',
+  });
+  assert.deepEqual(samplePropertyReadoutAt(layer, 'position', 3.5, 'value'), {
+    value: 180,
+    secondaryValue: 200,
+    unit: 'px',
+  });
+  assert.deepEqual(samplePropertyReadoutAt(layer, 'position', 3.5, 'speed'), {
+    value: 0,
+    unit: 'px/s',
+  });
+});
+
+test('setKeyframeBezier clamps handles and leaves other frames alone', () => {
+  const layer = makeLayer({
+    motion: makeMotion({
+      translate: [
+        { at: 1, x: 0, y: 0 },
+        { at: 3, x: 40, y: 20, easing: 'ease-out' },
+      ],
+    }),
+  });
+  const patch = setKeyframeBezier(layer, 'position', 1, [0.25, -5, 3, 9.87654]);
+  assert.deepEqual(patch.motion!.translate![0], {
+    at: 1,
+    x: 0,
+    y: 0,
+    easing: 'bezier',
+    bezier: [0.25, -2, 1, 3],
+  });
+  assert.deepEqual(patch.motion!.translate![1], { at: 3, x: 40, y: 20, easing: 'ease-out' });
+  assert.deepEqual(setKeyframeBezier(layer, 'position', 2, [0.3, 0.3, 0.7, 0.7]), {});
+
+  const rounded = setKeyframeBezier(layer, 'position', 1, [0.123456, 0.5, 0.9, 1]);
+  assert.deepEqual(rounded.motion!.translate![0].bezier, [0.1235, 0.5, 0.9, 1]);
+});
+
+test('setKeyframesEasing clears stale bezier handles when a preset is picked', () => {
+  const layer = makeLayer({
+    motion: makeMotion({
+      translate: [{ at: 1, x: 0, y: 0, easing: 'bezier', bezier: [0.2, 0, 0.8, 1] }],
+    }),
+  });
+  const preset = setKeyframesEasing(layer, [{ property: 'position', at: 1 }], 'ease-in-out');
+  assert.equal(preset.motion!.translate![0].easing, 'ease-in-out');
+  assert.equal('bezier' in preset.motion!.translate![0], false);
+
+  const kept = setKeyframesEasing(layer, [{ property: 'position', at: 1 }], 'bezier');
+  assert.deepEqual(kept.motion!.translate![0].bezier, [0.2, 0, 0.8, 1]);
+});
+
+test('setKeyframeValueAndTime clamps time between neighbours and converts units', () => {
+  const opacityLayer = makeLayer({
+    opacity: {
+      value: 1,
+      keyframes: [
+        { at: 0, value: 1 },
+        { at: 2, value: 0.5 },
+        { at: 3, value: 0 },
+      ],
+    },
+  });
+  assert.deepEqual(setKeyframeValueAndTime(opacityLayer, 'opacity', 2, 10, 25).opacity!.keyframes, [
+    { at: 0, value: 1 },
+    { at: 2.999, value: 0.25 },
+    { at: 3, value: 0 },
+  ]);
+  assert.deepEqual(setKeyframeValueAndTime(opacityLayer, 'opacity', 2, -4, 40).opacity!.keyframes, [
+    { at: 0, value: 1 },
+    { at: 0.001, value: 0.4 },
+    { at: 3, value: 0 },
+  ]);
+  assert.deepEqual(setKeyframeValueAndTime(opacityLayer, 'opacity', 2, 2, 250).opacity!.keyframes, [
+    { at: 0, value: 1 },
+    { at: 2, value: 1 },
+    { at: 3, value: 0 },
+  ]);
+
+  const scaleLayer = makeLayer({
+    motion: makeMotion({
+      duration: 2,
+      uniformScale: false,
+      scale: [
+        { at: 0, value: 1, valueY: 2 },
+        { at: 2, value: 2, valueY: 3 },
+      ],
+    }),
+  });
+  const scaled = setKeyframeValueAndTime(scaleLayer, 'scale', 2, 4, 150);
+  assert.equal(scaled.motion!.duration, 4);
+  assert.deepEqual(scaled.motion!.scale![1], { at: 4, value: 1.5, valueY: 3 });
+
+  const positionLayer = makeLayer({
+    motion: makeMotion({
+      duration: 2,
+      translate: [
+        { at: 0, x: 0, y: 0 },
+        { at: 2, x: 40, y: 20 },
+      ],
+    }),
+  });
+  const movedPosition = setKeyframeValueAndTime(positionLayer, 'position', 2, 1.5, 999);
+  assert.deepEqual(movedPosition.motion!.translate![1], { at: 1.5, x: 40, y: 20 });
+  assert.equal(movedPosition.motion!.duration, 2);
+  assert.equal(setKeyframeValueAndTime(positionLayer, 'position', 1.25, 1.5, 0).motion, undefined);
+
+  const rotationLayer = makeLayer({
+    motion: makeMotion({
+      duration: 2,
+      rotation: [
+        { at: 0, angle: 0 },
+        { at: 2, angle: 45 },
+      ],
+    }),
+  });
+  assert.equal(
+    setKeyframeValueAndTime(rotationLayer, 'rotation', 2, 2, 4000).motion!.rotation![1].angle,
+    3600,
+  );
+
+  // A legacy clip shorter than its motion window leaves no legal slot: hold still.
+  const legacy = makeLayer({
+    duration: 1,
+    motion: makeMotion({
+      duration: 5,
+      translate: [
+        { at: 1, x: 0, y: 0 },
+        { at: 2, x: 10, y: 0 },
+        { at: 4, x: 20, y: 0 },
+      ],
+    }),
+  });
+  assert.equal(setKeyframeValueAndTime(legacy, 'position', 2, 3, 0).motion!.translate![1].at, 2);
 });
