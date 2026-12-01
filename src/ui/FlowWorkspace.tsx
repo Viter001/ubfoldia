@@ -501,7 +501,13 @@ export function FlowWorkspace({
     const card =
       target && typeof target.closest === 'function' ? target.closest('.react-flow__node') : null;
     const id = card?.getAttribute('data-id');
-    if (!id || !event.key.startsWith('Arrow') || isShortcutInput(target)) return;
+    if (
+      !id ||
+      !event.key.startsWith('Arrow') ||
+      isShortcutInput(target) ||
+      hasWorkbenchModal(target?.ownerDocument)
+    )
+      return;
     // Take the arrow keys in the capture phase so the registry is the only
     // path: a matched chord moves the card once, and unregistered chords do
     // nothing instead of a second, unpersisted React Flow nudge.
@@ -518,8 +524,6 @@ export function FlowWorkspace({
     };
     const delta = directions[event.key];
     if (!delta) return;
-    event.preventDefault();
-    event.stopPropagation();
     const selected = new Set(selectedPageIds.includes(id) ? selectedPageIds : [id]);
     const current = (flowRef.current?.getNodes() ?? nodes).map((node) =>
       selected.has(node.id)

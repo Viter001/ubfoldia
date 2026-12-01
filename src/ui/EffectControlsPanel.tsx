@@ -1060,13 +1060,6 @@ export function EffectControlsPanel({
   }
 
   function onPanelKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
-    const target = event.target as HTMLElement | null;
-    if (
-      target &&
-      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-    ) {
-      return;
-    }
     // Local cancel (menu → confirm → keyframe selection) is mutually exclusive
     // with the mode-level page.stop; it declines when nothing is open/selected.
     runShortcutSteps(event, [

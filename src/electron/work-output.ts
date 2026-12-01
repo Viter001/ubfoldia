@@ -467,8 +467,8 @@ export class WorkOutputService {
       if (!(await this.io.writableDirectory(directory)))
         throw Error('没有写入导出目录的权限，请选择其他位置');
       const entries = await this.io.readdir(directory);
-      if (!entries.length) {
-        const parent = dirname(directory);
+      const parent = dirname(directory);
+      if (!entries.length && !samePath(parent, directory)) {
         if (!(await this.io.writableDirectory(parent)))
           throw Error('无法在导出目录的上级目录创建临时文件，请选择其他位置');
         return { destination: directory, issues: [] as WorkIssue[] };

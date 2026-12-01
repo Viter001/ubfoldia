@@ -924,6 +924,13 @@ function eventPrevented(event: ShortcutEventLike | null | undefined): boolean {
   return event.nativeEvent ? eventPrevented(event.nativeEvent) : false;
 }
 
+function canRunInInput(binding: string): boolean {
+  if (binding.startsWith('Ctrl+') || binding.startsWith('Alt+') || binding.includes('+Alt+'))
+    return true;
+  const main = binding.slice(binding.lastIndexOf('+') + 1);
+  return functionKey(main) !== null;
+}
+
 /**
  * True only when the action is currently bound to this key event, the event
  * has not been consumed, and the focused target may receive the command.
@@ -939,7 +946,7 @@ export function matchesShortcut(id: string, event: ShortcutEventLike): boolean {
   if (!getBindings(id).includes(key)) return false;
   const target = event.target ?? event.nativeEvent?.target;
   if (key === 'Space' && ownsNativeSpace(target)) return false;
-  if (!action.allowInInput && isShortcutInput(target)) return false;
+  if ((!action.allowInInput || !canRunInInput(key)) && isShortcutInput(target)) return false;
   return true;
 }
 

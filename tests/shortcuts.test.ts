@@ -606,3 +606,34 @@ test('snapshot identity and subscriptions change only on effective changes', asy
   assert.equal(mod.applyBindings('canvas.hand', ['M']), true);
   assert.equal(calls, 2);
 });
+
+test('allowInInput shortcuts only pierce inputs when bound to Ctrl, Alt or function keys', async () => {
+  const mod = await loadShortcutModule(memoryStorage());
+  const input = { tagName: 'INPUT' } as unknown as EventTarget;
+  const div = { tagName: 'DIV' } as unknown as EventTarget;
+
+  // Default Ctrl+S works inside an input.
+  assert.equal(
+    mod.matchesShortcut('global.save', { key: 's', ctrlKey: true, target: input }),
+    true,
+  );
+
+  // Rebound to a bare letter: works outside inputs, never hijacks typing inside inputs.
+  assert.equal(mod.applyBindings('global.save', ['S']), true);
+  assert.equal(mod.matchesShortcut('global.save', { key: 's', target: div }), true);
+  assert.equal(mod.matchesShortcut('global.save', { key: 's', target: input }), false);
+
+  // Rebound to Shift+letter: still suppressed inside inputs.
+  assert.equal(mod.applyBindings('global.save', ['Shift+S']), true);
+  assert.equal(
+    mod.matchesShortcut('global.save', { key: 'S', shiftKey: true, target: input }),
+    false,
+  );
+
+  // Rebound to Alt+S or F2: allowed inside inputs.
+  assert.equal(mod.applyBindings('global.save', ['Alt+S']), true);
+  assert.equal(mod.matchesShortcut('global.save', { key: 's', altKey: true, target: input }), true);
+
+  assert.equal(mod.applyBindings('global.save', ['F2']), true);
+  assert.equal(mod.matchesShortcut('global.save', { key: 'F2', target: input }), true);
+});

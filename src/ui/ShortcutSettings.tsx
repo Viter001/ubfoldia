@@ -116,6 +116,14 @@ export function ShortcutSettings() {
     return words.some((word) => word.toLowerCase().replace(/\s/g, '').includes(needle));
   });
   const groups = [...new Set(visible.map((action) => action.group))];
+  const hasOverrides = shortcuts.some((item) => {
+    if (!item.editable) return false;
+    const keys = getBindings(item.id);
+    return (
+      keys.length !== item.defaults.length ||
+      keys.some((key, index) => key !== item.defaults[index])
+    );
+  });
   const owners = conflict ? shortcuts.filter((action) => conflict.owners.includes(action.id)) : [];
   const protectedOwner = owners.some((action) => !action.editable);
   const recording = capture?.kind === 'record' ? capture : null;
@@ -160,6 +168,7 @@ export function ShortcutSettings() {
         <button
           type="button"
           className="shortcut-reset"
+          disabled={!hasOverrides}
           onClick={() => {
             resetAllShortcuts();
             clearSearch();

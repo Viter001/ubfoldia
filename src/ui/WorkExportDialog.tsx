@@ -74,7 +74,12 @@ export function WorkExportDialog({
       try {
         setResult(await request('work-export', { token, saveFirst }));
       } catch (err) {
-        setReport(await request('work-preview'));
+        setPicked(false);
+        try {
+          setReport(await request('work-preview'));
+        } catch {
+          setReport(undefined);
+        }
         throw err;
       }
     });
