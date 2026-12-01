@@ -138,6 +138,16 @@ export type ImportProgress = {
  * agree on the wire shape without relying on `any`.
  */
 export type StudioRequests = {
+  'work-preview': { payload: void; result: import('./work-export').WorkReport };
+  'work-target': {
+    payload: { format: import('./work-export').WorkFormat };
+    result: import('./work-export').WorkReport | null;
+  };
+  'work-export': {
+    payload: { token: string; saveFirst: boolean };
+    result: import('./work-export').WorkResult;
+  };
+  'work-reveal': { payload: void; result: void };
   state: { payload: void; result: State };
   new: { payload: NewProjectInput; result: State | null };
   open: { payload: void; result: State | null };

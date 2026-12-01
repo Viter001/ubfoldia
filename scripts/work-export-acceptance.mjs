@@ -1,0 +1,238 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cp, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { join, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { chromium } from 'playwright';
+import { launchProject } from './lib/electron-harness.mjs';
+
+const run = resolve('.agent/runs/work-export', String(Date.now()));
+const source = join(run, 'author');
+const directory = join(run, '交付');
+const archive = join(run, '故事.zip');
+const extracted = join(run, '解压作品');
+await mkdir(directory, { recursive: true });
+await writeFile(join(directory, '保留.txt'), '原有资料');
+await cp('examples/林间来信', source, { recursive: true });
+const projectFile = join(source, 'project.json');
+const fixture = JSON.parse(await readFile(projectFile, 'utf8'));
+const first = fixture.pages[0];
+const privateName = '仅作者可见的草稿';
+fixture.pages.push({
+  ...fixture.pages.at(-1),
+  id: 'draft-only',
+  name: privateName,
+  layers: [],
+  exits: [],
+  objectTracks: [],
+  audioTracks: [],
+  audioClips: [],
+  markers: [],
+  music: null,
+  voice: null,
+});
+fixture.assets[0].relativePath = 'author-location/photo.png';
+first.exits.push({ id: 'unconnected', label: '未定路线', target: null });
+await writeFile(projectFile, JSON.stringify(fixture));
+const session = await launchProject(run, source);
+const editor = session.page;
+const menu = async () => {
+  await editor.getByRole('button', { name: '文件', exact: true }).click();
+  await editor.getByRole('menuitem', { name: '导出作品…' }).click();
+  await editor.getByRole('dialog', { name: '导出作品' }).waitFor();
+};
+const button = (name) => editor.getByRole('button', { name, exact: true });
+async function pick(path) {
+  await session.app.evaluate(({ dialog }, chosen) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [chosen] });
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: chosen });
+  }, path);
+}
+let webDir;
+try {
+  await menu();
+  await editor.getByRole('dialog').getByText(new RegExp(privateName)).waitFor();
+  await pick(source);
+  await button('选择导出位置…').click();
+  await editor.getByText('阻断', { exact: true }).first().waitFor();
+  assert.equal(await button('确认导出').count(), 0);
+  await button('取消').click();
+  const media = join(source, fixture.assets[0].path);
+  await rename(media, media + '.hold');
+  await menu();
+  await editor.getByText('阻断', { exact: true }).first().waitFor();
+  assert.equal(await button('选择导出位置…').isDisabled(), true);
+  await button('取消').click();
+  await rename(media + '.hold', media);
+  const node = editor.locator('.react-flow__node[data-id="' + first.id + '"]');
+  await node.click();
+  await node.press('ArrowDown');
+  const before = await readFile(projectFile, 'utf8');
+  await menu();
+  await pick(directory);
+  await button('选择导出位置…').click();
+  await button('仅按当前状态导出').waitFor();
+  await editor.screenshot({ path: join(run, 'preflight.png') });
+  await button('仅按当前状态导出').click();
+  await editor.getByRole('heading', { name: '作品已导出' }).waitFor();
+  webDir = await editor.locator('.export-path').innerText();
+  assert.equal(await readFile(projectFile, 'utf8'), before);
+  assert.equal(await editor.locator('.save-status').count(), 1);
+  assert.equal(await readFile(join(directory, '保留.txt'), 'utf8'), '原有资料');
+  await button('关闭').click();
+  await menu();
+  await editor.getByRole('radio', { name: /网页压缩包/ }).check();
+  await pick(archive);
+  await button('选择导出位置…').click();
+  await button('先保存再导出').click();
+  await editor.getByRole('heading', { name: '作品已导出' }).waitFor();
+  assert.notEqual(await readFile(projectFile, 'utf8'), before);
+  await editor.locator('.save-status').waitFor({ state: 'detached' });
+  assert.equal(await editor.locator('.export-path').innerText(), archive);
+  await button('关闭').click();
+  const noStart = await editor.evaluate(() =>
+    window.studio.invoke('command', { type: 'start.set', pageId: null }),
+  );
+  assert.equal(noStart.ok, true);
+  await menu();
+  await editor
+    .getByRole('dialog')
+    .getByText(/未设置起点页/)
+    .waitFor();
+  assert.equal(await button('选择导出位置…').isDisabled(), true);
+} finally {
+  await session.close();
+}
+await mkdir(extracted);
+execFileSync('tar', ['-xf', archive, '-C', extracted]);
+const standalone = join(run, '离线作品');
+await cp(webDir, standalone, { recursive: true });
+const book = JSON.parse(await readFile(join(standalone, 'book.json'), 'utf8'));
+assert.equal(book.pages.length, 5);
+assert.equal(book.assets.length, 7);
+assert.deepEqual(
+  (await readdir(join(standalone, 'assets'))).sort(),
+  book.assets.map((a) => a.path.slice(7)).sort(),
+);
+for (const file of ['book.json', 'book-data.js', 'manifest.json']) {
+  const text = await readFile(join(standalone, file), 'utf8');
+  assert.doesNotMatch(
+    text,
+    /book-asset:|relativePath|"markers"|"position"\s*:|"groupId"|"locked"|author-location|仅作者可见的草稿/,
+  );
+}
+assert.equal(JSON.parse(await readFile(join(extracted, 'manifest.json'), 'utf8')).formatVersion, 1);
+assert.match(await readFile(join(extracted, 'LICENSES.txt'), 'utf8'), /MIT License/);
+await rename(source, source + '-已移走');
+const mime = {
+  html: 'text/html; charset=utf-8',
+  js: 'application/javascript',
+  css: 'text/css',
+  png: 'image/png',
+  wav: 'audio/wav',
+};
+const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://localhost');
+    const name = decodeURIComponent(url.pathname).slice(1) || 'index.html';
+    const path = resolve(extracted, name);
+    if (!path.startsWith(extracted + sep)) throw Error();
+    const data = await readFile(path);
+    res
+      .writeHead(200, { 'Content-Type': mime[name.split('.').pop()] || 'application/octet-stream' })
+      .end(data);
+  } catch {
+    res.writeHead(404).end();
+  }
+});
+await new Promise((ok, reject) => {
+  server.once('error', reject);
+  server.listen(0, '127.0.0.1', ok);
+});
+let browser;
+try {
+  browser = await chromium.launch({
+    channel: process.env.WORK_BROWSER_CHANNEL || 'msedge',
+    args: ['--autoplay-policy=user-gesture-required'],
+  });
+  for (const [protocol, url, viewport] of [
+    ['file', pathToFileURL(join(standalone, 'index.html')).href, { width: 1200, height: 700 }],
+    ['http', 'http://127.0.0.1:' + server.address().port + '/', { width: 390, height: 844 }],
+  ]) {
+    const context = await browser.newContext({ viewport, offline: protocol === 'file' });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (m) => {
+      if (m.type() === 'error') errors.push(m.text());
+    });
+    page.on('response', (r) => {
+      if (r.status() >= 400) errors.push(r.status() + ' ' + r.url());
+    });
+    page.on('request', (r) => {
+      if (/^https?:/.test(r.url()) && !r.url().startsWith('http://127.0.0.1:'))
+        errors.push(r.url());
+    });
+    await page.addInitScript(() => {
+      window.testAudio = [];
+      window.Audio = new Proxy(window.Audio, {
+        construct(target, args) {
+          const audio = Reflect.construct(target, args);
+          window.testAudio.push(audio);
+          return audio;
+        },
+      });
+    });
+    await page.goto(url);
+    await page.getByRole('button', { name: '开始阅读' }).click();
+    await page.waitForFunction(
+      () =>
+        window.testAudio.length === 2 &&
+        window.testAudio.every((a) => !a.paused && a.currentTime > 0),
+    );
+    await page.getByRole('button', { name: '静音', exact: true }).click();
+    assert.ok(await page.evaluate(() => window.testAudio.every((a) => a.muted)));
+    await page.getByRole('button', { name: '取消静音' }).click();
+    assert.ok(await page.getByRole('button', { name: /未定路线/ }).isDisabled());
+    await page.screenshot({ path: join(run, protocol + '-reader.png') });
+    for (const label of [
+      '展开信笺',
+      '追随萤火',
+      '回到岔路口',
+      '走向山谷',
+      '继续前行',
+      '从头开始',
+    ]) {
+      await page.waitForFunction(() =>
+        Array.from(document.querySelectorAll('.player-scene img')).some(
+          (i) => i.complete && i.naturalWidth > 0,
+        ),
+      );
+      const fit = await page.evaluate(() => {
+        const s = document.querySelector('.scene').getBoundingClientRect(),
+          f = document.querySelector('footer').getBoundingClientRect();
+        return [
+          s.width / s.height,
+          s.bottom <= f.top + 1,
+          document.documentElement.scrollWidth <= innerWidth,
+        ];
+      });
+      assert.ok(
+        Math.abs(fit[0] - book.width / book.height) < 0.005 && fit[1] && fit[2],
+        JSON.stringify(fit),
+      );
+      await page.getByRole('button', { name: label, exact: true }).click();
+    }
+    await page.getByRole('button', { name: '展开信笺', exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+} finally {
+  await browser?.close();
+  await new Promise((ok) => server.close(ok));
+}
+console.log(
+  'PASS Electron 目录/ZIP，分级预检与保存，独立 Edge file/HTTP 全路径、真实音频和视口。',
+  run,
+);

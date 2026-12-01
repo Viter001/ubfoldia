@@ -6,6 +6,7 @@ import {
   protocol,
   net as electronNet,
   MessageChannelMain,
+  shell,
 } from 'electron';
 import { join, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -22,6 +23,7 @@ import { RecentProjectsService } from './recent-store';
 import { AgentService } from './agent';
 import { StudioRouter } from './router';
 import { registerStudioIpc } from './ipc';
+import { WorkOutputService } from './work-output';
 import { agentPipePath, startAgentTransport, writeAgentEndpoint } from './agent-server';
 import { migrateLegacyUserData } from './migration';
 import type { ImportProgress, State } from '../shared/studio';
@@ -205,12 +207,40 @@ else {
         const result = await dialog.showOpenDialog(win, options);
         return result.canceled ? null : result.filePaths;
       };
+      // 导出目标只来自 native dialog；渲染进程只能提交令牌与保存选项。
+      const work = new WorkOutputService({
+        session,
+        appVersion: app.getVersion(),
+        playerDir: join(__dirname, '../dist/player'),
+        dialogs: {
+          pickExportDirectory: async () =>
+            (
+              await pick({
+                title: '选择作品导出位置',
+                properties: ['openDirectory', 'createDirectory'],
+              })
+            )?.[0] ?? null,
+          pickExportFile: async (suggestedName) => {
+            const result = await dialog.showSaveDialog(win, {
+              title: '导出网页压缩包',
+              defaultPath: join(app.getPath('documents'), suggestedName + '.zip'),
+              filters: [{ name: '网页压缩包', extensions: ['zip'] }],
+            });
+            return result.canceled ? null : result.filePath || null;
+          },
+        },
+        reveal: async (directory) => {
+          const error = await shell.openPath(directory);
+          if (error) throw Error('无法打开所在文件夹：' + error);
+        },
+      });
       const router = new StudioRouter({
         session,
         recent,
         assets,
         agent,
         leave,
+        work,
         publish,
         progress: sendImportProgress,
         dialogs: {

@@ -11,6 +11,10 @@ export const FLUSH_ACTIONS = new Set([
   'recent-open',
   'cleanup-assets-preview',
   'cleanup-assets',
+  // 导出前必须提交当前聚焦输入框中的未落盘修改：预检、目标预检与导出。
+  'work-preview',
+  'work-target',
+  'work-export',
 ]);
 
 /** Import actions open a native picker, so they must not stack behind one another. */

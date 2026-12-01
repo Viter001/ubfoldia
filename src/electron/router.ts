@@ -16,6 +16,7 @@ import type { AssetService } from './assets';
 import { canonicalRecentPath } from './recent-projects';
 import type { RecentProjectsService } from './recent-store';
 import type { ProjectSession } from './session';
+import type { WorkOutputService } from './work-output';
 
 export type StudioDialogs = {
   pickNewProjectDirectory(): Promise<string | null>;
@@ -37,6 +38,11 @@ export type StudioRouterDeps = {
   agent: Pick<AgentService, 'reset'>;
   leave: LeaveGate;
   dialogs: StudioDialogs;
+  /**
+   * 导出落盘服务。可选是为了让只关心其他动作的既有路由测试保持精简；
+   * 未注入时导出动作会以 UNSUPPORTED_EXPORT 明确失败，而不是静默成功。
+   */
+  work?: Pick<WorkOutputService, 'preview' | 'chooseTarget' | 'exportWork' | 'revealLast'>;
   /**
    * Builds a complete state snapshot; broadcasts it unless the caller returns
    * the same snapshot through its own response.
@@ -187,6 +193,21 @@ export class StudioRouter {
         if (dir) this.deps.session.approveRoot(await realpath(dir));
         return this.finish();
       }
+      case 'work-preview':
+        return this.workOutput().preview();
+      case 'work-target':
+        return this.workOutput().chooseTarget(payload);
+      case 'work-export': {
+        const dirtyBefore = this.deps.session.dirty();
+        try {
+          return await this.workOutput().exportWork(payload);
+        } finally {
+          // “先保存再导出” may already have saved even if writing the package fails.
+          if (dirtyBefore !== this.deps.session.dirty()) await this.deps.publish();
+        }
+      }
+      case 'work-reveal':
+        return this.workOutput().revealLast();
       default:
         throw Error('未知操作');
     }
@@ -220,6 +241,11 @@ export class StudioRouter {
           (error instanceof Error ? error.message : String(error)),
       );
     }
+  }
+
+  private workOutput() {
+    if (!this.deps.work) throw Error('UNSUPPORTED_EXPORT');
+    return this.deps.work;
   }
 
   private async finish(): Promise<State> {

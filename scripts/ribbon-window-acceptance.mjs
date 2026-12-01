@@ -165,7 +165,7 @@ try {
     `workspace-toolbar 单行高度应约 38px，实际 ${toolbarHeight}px`,
   );
 
-  // File menu exposes 新建 / 打开 / 保存 and closes with Escape.
+  // File menu includes the work export entry after Save and closes with Escape.
   const fileTrigger = page.getByRole('button', { name: '文件', exact: true });
   await fileTrigger.click();
   const fileMenu = page.getByRole('menu', { name: '文件菜单', exact: true });
@@ -177,7 +177,7 @@ try {
         .replace(/\s+/g, ' ')
         .trim(),
     ),
-    ['新建', '打开', '保存'],
+    ['新建', '打开', '保存', '导出作品…'],
   );
   await page.keyboard.press('Escape');
   assert.equal(await fileMenu.count(), 0);

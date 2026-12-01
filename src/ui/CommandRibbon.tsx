@@ -22,6 +22,7 @@ export type CommandRibbonProps = {
   onNew: () => void;
   onOpen: () => void;
   onSave: () => void;
+  onExport?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onAddPage: () => void;
@@ -60,6 +61,7 @@ export function CommandRibbon({
   onNew,
   onOpen,
   onSave,
+  onExport,
   onUndo,
   onRedo,
   onAddPage,
@@ -175,6 +177,18 @@ export function CommandRibbon({
                     <span>保存</span>
                   </span>
                   <kbd aria-hidden="true">{hints.keys('global.save')}</kbd>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="toolbar-dropdown-item"
+                  disabled={!onExport || !project}
+                  onClick={() => onExport && runFileAction(onExport)}
+                >
+                  <span className="toolbar-dropdown-label">
+                    <Icon name="arrow-up-right" size={13} />
+                    <span>导出作品…</span>
+                  </span>
                 </button>
               </div>
             )}

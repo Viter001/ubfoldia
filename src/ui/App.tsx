@@ -24,6 +24,7 @@ import { PageWorkspace } from './PageWorkspace';
 import { NewProjectDialog } from './NewProjectDialog';
 import { DeletePageDialog } from './DeletePageDialog';
 import { CleanupAssetsDialog } from './CleanupAssetsDialog';
+import { WorkExportDialog } from './WorkExportDialog';
 import { initialInteraction, interactionReducer } from './interaction';
 import { useStudioSession } from './useStudioSession';
 import { useLeaveDialog } from './useLeaveDialog';
@@ -78,6 +79,7 @@ export function App() {
   const [deleting, setDeleting] = useState(false);
   const [cleanupPreview, setCleanupPreview] = useState<CleanupAssetsPreview | null>(null);
   const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const flowRef = useRef<FlowInstance | null>(null);
   // Owned above the conditionally rendered canvas so pan/zoom and the one-shot
   // fit survive page-workspace and preview round trips.
@@ -474,6 +476,7 @@ export function App() {
             onNew={openNew}
             onOpen={openProject}
             onSave={() => void invoke('save')}
+            onExport={() => setExportOpen(true)}
             onUndo={() => void invoke('undo')}
             onRedo={() => void invoke('redo')}
             onAddPage={addPage}
@@ -576,6 +579,17 @@ export function App() {
           onConfirm={async () => {
             await invoke('command', { type: 'page.delete', pageId: page.id });
             setDeleting(false);
+          }}
+        />
+      )}
+      {exportOpen && project && (
+        <WorkExportDialog
+          key={project.id}
+          project={project}
+          onClose={() => setExportOpen(false)}
+          onLocate={(id) => {
+            setExportOpen(false);
+            dispatch({ type: 'edit-page', pageId: id });
           }}
         />
       )}
