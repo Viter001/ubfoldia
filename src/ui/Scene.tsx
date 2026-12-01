@@ -1,3 +1,4 @@
+import { useShortcutHints } from './useShortcutHints';
 import React, { useEffect, useRef, useState } from 'react';
 import type { Project, Page, Layer } from '../core/project';
 import { sampleLayerEffects } from '../core/effects';
@@ -259,6 +260,7 @@ export function Player({
   onClose: () => void;
   missing?: string[];
 }) {
+  const hints = useShortcutHints();
   const [pageId, setPageId] = useState(startId),
     [entry, setEntry] = useState(0),
     [nextId, setNextId] = useState<string | null>(null),
@@ -393,7 +395,9 @@ export function Player({
           <strong>{snapshot.name}</strong>
           <span className="muted"> / {page.name}</span>
         </div>
-        <button onClick={onClose}>退出预览 Esc</button>
+        <button {...hints.button('preview.exit', '退出预览')} onClick={onClose}>
+          退出预览 {hints.keys('preview.exit')}
+        </button>
       </header>
       {currentRevision !== snapshot.revision && (
         <div className="notice">工程已更新，重新预览后生效</div>

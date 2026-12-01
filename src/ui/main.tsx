@@ -8,6 +8,7 @@ import './timeline-window.css';
 import './page-frame.css';
 import './effects.css';
 import './page-canvas.css';
+import './shortcut-settings.css';
 
 applyTheme(loadTheme());
 createRoot(document.getElementById('root')!).render(

@@ -45,39 +45,7 @@ export type Gesture = {
   preview: Draft;
 };
 
-export function isTyping(target: EventTarget | null) {
-  const element = target as HTMLElement | null;
-  return Boolean(
-    element &&
-    (element.tagName === 'INPUT' ||
-      element.tagName === 'TEXTAREA' ||
-      element.tagName === 'SELECT' ||
-      element.isContentEditable),
-  );
-}
-
-/**
- * Space plays or pauses the page timeline. It is a document-level shortcut, so
- * it must keep native space semantics on form controls, buttons, menus and
- * dialogs — including dialogs that only share the backdrop class.
- */
-export function isPlaybackSpace(event: KeyboardEvent, doc: Document) {
-  if (event.key !== ' ' && event.key !== 'Spacebar') return false;
-  if (event.defaultPrevented || event.isComposing) return false;
-  if (event.ctrlKey || event.metaKey || event.altKey) return false;
-  const target = event.target as Element | null;
-  const element = target && typeof target.closest === 'function' ? (target as HTMLElement) : null;
-  if (element) {
-    if (isTyping(element)) return false;
-    if (
-      element.closest(
-        'button, [role="button"]:not(.timeline-clip), a[href], summary, [role="menu"], [role="menubar"], [role="listbox"], [role="dialog"], [role="alertdialog"], [aria-modal="true"]',
-      )
-    )
-      return false;
-  }
-  return !doc.querySelector('.modal-backdrop');
-}
+export { isShortcutInput as isTyping } from './shortcuts';
 
 export function collectSnapCandidates(
   page: Page,

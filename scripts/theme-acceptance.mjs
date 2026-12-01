@@ -56,7 +56,8 @@ try {
   const dialog = page.getByRole('dialog', { name: '设置' });
   await dialog.waitFor();
   assert.equal(await page.locator('.theme-option').count(), 8);
-  assert.equal(await dialog.getByRole('tab').count(), 5);
+  assert.equal(await dialog.getByRole('tab').count(), 6);
+  await dialog.getByRole('tab', { name: /快捷键/ }).waitFor();
   await dialog.getByRole('tab', { name: /关于/ }).click();
   const manifest = JSON.parse(await readFile('package.json', 'utf8'));
   assert.equal(await app.evaluate(({ app }) => app.getVersion()), manifest.version);

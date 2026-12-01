@@ -1,3 +1,4 @@
+import { useShortcutHints } from './useShortcutHints';
 import { TimelineWindowContext, TimelineWindowControls } from './TimelineWindowControls';
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -30,6 +31,7 @@ import {
 } from '../core/timeline-clipboard';
 import type { TimelineClipboard } from '../core/timeline-clipboard';
 import { usePagePlayback, type PagePlayback } from './usePagePlayback';
+import { hasWorkbenchModal, runShortcutSteps } from './shortcut-routing';
 import { TimelineWaveform } from './TimelineWaveform';
 import { uniformShift } from './timeline-move';
 import { assetURL } from './api';
@@ -115,6 +117,7 @@ export function PageTimeline({
     () => project.assets.filter((asset) => asset.kind === 'audio'),
     [project.assets],
   );
+  const hints = useShortcutHints();
   const [view, setView] = useState({ start: 0, end: 300 });
   const [rangeExtent, setRangeExtent] = useState(0);
   const editingEnd = Math.max(300, duration, rangeExtent, view.end, time);
@@ -594,56 +597,79 @@ export function PageTimeline({
 
   function onTimelineKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
     if (isTyping(event.target)) return;
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
-      const payload = captureClipboard(page, project.id, expandGroups(selectedRefs));
-      if (payload) {
-        event.preventDefault();
-        setClipboard(payload);
-      }
-      return;
-    }
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'x') {
-      if (selectedRefs.length) {
-        event.preventDefault();
-        deleteSelection(expandGroups(selectedRefs), true);
-      }
-      return;
-    }
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') {
-      event.preventDefault();
-      pasteAt(time);
-      return;
-    }
-    if (event.key.toLowerCase() === 'm' && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      event.preventDefault();
-      onCommand({ type: 'marker.add', pageId: page.id, at: time });
-      return;
-    }
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      const direction = event.key === 'ArrowRight' ? 1 : -1;
-      if (event.altKey) {
-        event.preventDefault();
-        nudgeSelection(direction * (event.shiftKey ? 1 : 0.1));
-        return;
-      }
-      event.preventDefault();
-      seek(time + direction * (event.shiftKey ? 1 : 0.1));
-      return;
-    }
-    if (event.key === 'Home') {
-      event.preventDefault();
-      seek(0);
-      return;
-    }
-    if (event.key === 'End') {
-      event.preventDefault();
-      seek(duration);
-      return;
-    }
-    if (event.key === 'Delete' || event.key === 'Backspace') {
-      event.preventDefault();
-      deleteSelection();
-    }
+    // The native track dialog and the marker editor own the keyboard while
+    // they are open; the mode-level transport must not answer underneath.
+    if (hasWorkbenchModal(event.currentTarget.ownerDocument)) return;
+    const direction = event.key === 'ArrowRight' ? 1 : -1;
+    const step = event.shiftKey ? 1 : 0.1;
+    runShortcutSteps(event, [
+      {
+        id: 'timeline.copy',
+        run: () => {
+          const payload = captureClipboard(page, project.id, expandGroups(selectedRefs));
+          if (!payload) return false;
+          setClipboard(payload);
+          return true;
+        },
+      },
+      {
+        id: 'timeline.cut',
+        run: () => {
+          if (!selectedRefs.length) return false;
+          deleteSelection(expandGroups(selectedRefs), true);
+          return true;
+        },
+      },
+      {
+        id: 'timeline.paste',
+        run: () => {
+          pasteAt(time);
+          return true;
+        },
+      },
+      {
+        id: 'timeline.marker',
+        run: () => {
+          onCommand({ type: 'marker.add', pageId: page.id, at: time });
+          return true;
+        },
+      },
+      {
+        id: 'timeline.nudge',
+        run: () => {
+          nudgeSelection(direction * step);
+          return true;
+        },
+      },
+      {
+        id: 'timeline.step',
+        run: () => {
+          seek(time + direction * step);
+          return true;
+        },
+      },
+      {
+        id: 'timeline.home',
+        run: () => {
+          seek(0);
+          return true;
+        },
+      },
+      {
+        id: 'timeline.end',
+        run: () => {
+          seek(duration);
+          return true;
+        },
+      },
+      {
+        id: 'timeline.delete',
+        run: () => {
+          deleteSelection();
+          return true;
+        },
+      },
+    ]);
   }
 
   function beginDivider(event: ReactPointerEvent<HTMLDivElement>) {
@@ -1220,7 +1246,7 @@ export function PageTimeline({
                   className="timeline-play"
                   aria-label={playing ? '暂停' : '播放'}
                   aria-pressed={playing}
-                  title={playing ? '暂停（空格）' : '播放（空格）'}
+                  {...hints.button('page.play', playing ? '暂停' : '播放')}
                   data-testid="timeline-play"
                   onClick={togglePlay}
                 >
@@ -1247,7 +1273,7 @@ export function PageTimeline({
                 <button
                   type="button"
                   aria-label="添加页面标记"
-                  title="标记（M）"
+                  {...hints.button('timeline.marker', '标记')}
                   data-testid="timeline-add-marker"
                   onClick={() => onCommand({ type: 'marker.add', pageId: page.id, at: time })}
                 >

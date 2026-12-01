@@ -3,6 +3,7 @@ import type { Command, Layer, Page, Project } from '../core/project';
 import type { CommandGroup, WorkspaceMode } from './interaction';
 import { Icon } from './Icons';
 import { PreviewMenu } from './PreviewMenu';
+import { useShortcutHints } from './useShortcutHints';
 import { ThemeMenu } from './ThemeMenu';
 import type { ThemeId } from './themes';
 import { PageFrameControls } from './PageFrameControls';
@@ -77,6 +78,7 @@ export function CommandRibbon({
   theme,
   onTheme,
 }: CommandRibbonProps) {
+  const hints = useShortcutHints();
   const [openMenu, setOpenMenu] = useState<ToolbarMenu>(null);
   const menusRef = useRef<HTMLDivElement>(null);
   const fileTriggerRef = useRef<HTMLButtonElement>(null);
@@ -139,37 +141,40 @@ export function CommandRibbon({
                   role="menuitem"
                   className="toolbar-dropdown-item"
                   onClick={() => runFileAction(onNew)}
+                  {...hints.button('global.new', '新建工程')}
                 >
                   <span className="toolbar-dropdown-label">
                     <Icon name="plus" size={13} />
                     <span>新建</span>
                   </span>
+                  <kbd aria-hidden="true">{hints.keys('global.new')}</kbd>
                 </button>
                 <button
                   type="button"
                   role="menuitem"
                   className="toolbar-dropdown-item"
                   onClick={() => runFileAction(onOpen)}
+                  {...hints.button('global.open', '打开工程')}
                 >
                   <span className="toolbar-dropdown-label">
                     <Icon name="folder" size={13} />
                     <span>打开</span>
                   </span>
+                  <kbd aria-hidden="true">{hints.keys('global.open')}</kbd>
                 </button>
                 <div className="toolbar-dropdown-sep" role="separator" />
                 <button
                   type="button"
                   role="menuitem"
                   className="toolbar-dropdown-item"
-                  title="Ctrl+S"
-                  aria-keyshortcuts="Control+S"
+                  {...hints.button('global.save', '保存工程')}
                   onClick={() => runFileAction(onSave)}
                 >
                   <span className="toolbar-dropdown-label">
                     <Icon name="save" size={13} />
                     <span>保存</span>
                   </span>
-                  <kbd aria-hidden="true">Ctrl+S</kbd>
+                  <kbd aria-hidden="true">{hints.keys('global.save')}</kbd>
                 </button>
               </div>
             )}
@@ -211,7 +216,7 @@ export function CommandRibbon({
             className="toolbar-btn icon-only"
             disabled={!canUndo}
             aria-label="撤销"
-            title="撤销 (Ctrl+Z)"
+            {...hints.button('global.undo', '撤销')}
             onClick={onUndo}
           >
             <Icon name="undo" size={14} />
@@ -221,7 +226,7 @@ export function CommandRibbon({
             className="toolbar-btn icon-only"
             disabled={!canRedo}
             aria-label="重做"
-            title="重做 (Ctrl+Shift+Z)"
+            {...hints.button('global.redo', '重做')}
             onClick={onRedo}
           >
             <Icon name="redo" size={14} />

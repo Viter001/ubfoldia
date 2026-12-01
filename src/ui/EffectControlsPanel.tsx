@@ -38,6 +38,7 @@ import {
   type KeyframeSelectionItem,
 } from '../core/effects';
 import { EffectCurveEditor } from './EffectCurveEditor';
+import { runShortcutSteps } from './shortcut-routing';
 import { layerClipEnd, roundMilliseconds, sameMillisecond } from '../core/timeline-model';
 import { DEFAULT_PIVOT } from '../core/timeline';
 import { imageMissing } from './media';
@@ -1066,38 +1067,62 @@ export function EffectControlsPanel({
     ) {
       return;
     }
-    if (event.key === 'Escape') {
-      if (contextMenu) setContextMenu(null);
-      else if (confirmOff) setConfirmOff(null);
-      else if (selectedKeys.length) setSelectedKeys([]);
-      return;
-    }
-    if (!layer || !selectedKeys.length) return;
-    if (event.key === 'Delete' || event.key === 'Backspace') {
-      event.preventDefault();
-      patchLayer(deleteKeyframes(layer, selectedKeys));
-      setSelectedKeys([]);
-    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      event.preventDefault();
-      const step = event.shiftKey ? 0.1 : 0.01;
-      const delta = event.key === 'ArrowRight' ? step : -step;
-      const patch = moveKeyframes(layer, selectedKeys, delta);
-      if (Object.keys(patch).length > 0) {
-        patchLayer(patch);
-        setSelectedKeys(
-          selectedKeys.map((item) => ({
-            property: item.property,
-            at: roundMilliseconds(
-              clamp(
-                item.at + delta,
-                layer.appearAt + (item.property === 'opacity' ? 0 : (layer.motion?.delay ?? 0)),
-                layer.duration === null ? PAGE_TIME_LIMIT : layer.appearAt + layer.duration,
-              ),
-            ),
-          })),
-        );
-      }
-    }
+    // Local cancel (menu → confirm → keyframe selection) is mutually exclusive
+    // with the mode-level page.stop; it declines when nothing is open/selected.
+    runShortcutSteps(event, [
+      {
+        id: 'effects.cancel',
+        run: () => {
+          if (contextMenu) {
+            setContextMenu(null);
+            return true;
+          }
+          if (confirmOff) {
+            setConfirmOff(null);
+            return true;
+          }
+          if (selectedKeys.length) {
+            setSelectedKeys([]);
+            return true;
+          }
+          return false;
+        },
+      },
+      {
+        id: 'effects.delete',
+        run: () => {
+          if (!layer || !selectedKeys.length) return false;
+          patchLayer(deleteKeyframes(layer, selectedKeys));
+          setSelectedKeys([]);
+          return true;
+        },
+      },
+      {
+        id: 'effects.move',
+        run: () => {
+          if (!layer || !selectedKeys.length) return false;
+          const step = event.shiftKey ? 0.1 : 0.01;
+          const delta = event.key === 'ArrowRight' ? step : -step;
+          const patch = moveKeyframes(layer, selectedKeys, delta);
+          if (Object.keys(patch).length > 0) {
+            patchLayer(patch);
+            setSelectedKeys(
+              selectedKeys.map((item) => ({
+                property: item.property,
+                at: roundMilliseconds(
+                  clamp(
+                    item.at + delta,
+                    layer.appearAt + (item.property === 'opacity' ? 0 : (layer.motion?.delay ?? 0)),
+                    layer.duration === null ? PAGE_TIME_LIMIT : layer.appearAt + layer.duration,
+                  ),
+                ),
+              })),
+            );
+          }
+          return true;
+        },
+      },
+    ]);
   }
 
   function renderLane(property: AnimatableProperty) {

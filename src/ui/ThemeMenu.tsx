@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { version as appVersion } from '../../package.json';
 import { Icon } from './Icons';
 import { THEMES, type ThemeId } from './themes';
+import { ShortcutSettings } from './ShortcutSettings';
 
 const SETTINGS_SECTIONS = [
   { id: 'appearance', label: '外观', note: '主题与显示', future: false },
+  { id: 'shortcuts', label: '快捷键', note: '查找与改键', future: false },
   { id: 'editing', label: '编辑', note: '吸附与工具', future: true },
   { id: 'playback', label: '播放', note: '预览与音频', future: true },
   { id: 'agent', label: 'Agent', note: '连接与目录', future: true },
@@ -13,7 +15,6 @@ const SETTINGS_SECTIONS = [
 
 type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
 
-/** Standalone settings shell. Theme is the first implemented section. */
 export function ThemeMenu({
   theme,
   onTheme,
@@ -37,7 +38,7 @@ export function ThemeMenu({
     if (!open) return;
     setSection('appearance');
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
       close(true);
     };
@@ -69,7 +70,7 @@ export function ThemeMenu({
         aria-label="设置"
         aria-expanded={open}
         aria-haspopup="dialog"
-        title="工作台设置与主题"
+        title="工作台设置"
         onClick={() => setOpen(true)}
       >
         <Icon name="settings" size={14} />
@@ -79,7 +80,9 @@ export function ThemeMenu({
         <div ref={backdropRef} className="settings-backdrop">
           <div
             ref={dialogRef}
-            className="settings-dialog"
+            className={
+              'settings-dialog' + (section === 'shortcuts' ? ' settings-dialog-shortcuts' : '')
+            }
             role="dialog"
             aria-modal="true"
             aria-labelledby="settings-title"
@@ -175,6 +178,8 @@ export function ThemeMenu({
                     </div>
                     <p className="settings-footnote">主题会继续扩充；其他设置分类也已预留入口。</p>
                   </>
+                ) : section === 'shortcuts' ? (
+                  <ShortcutSettings />
                 ) : section === 'about' ? (
                   <section aria-label="应用版本">
                     <h3>未视之视 · Ubfoldia</h3>
@@ -187,7 +192,7 @@ export function ThemeMenu({
                     <p>
                       设置窗口框架已接入，这里暂时不放置未实现的开关。后续会把这一类设置集中到同一分类，而不是继续散落在功能区。
                     </p>
-                    <small>当前可用：外观 → 编辑器主题。</small>
+                    <small>可在左侧选择外观或快捷键。</small>
                   </div>
                 )}
               </section>

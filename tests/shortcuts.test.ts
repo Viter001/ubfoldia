@@ -199,7 +199,10 @@ test('normalizeKey canonicalizes modifiers, letters, digits and space', async ()
     null,
   );
   assert.equal(mod.normalizeKey({ key: 'z', code: 'KeyZ', ctrlKey: true, keyCode: 229 }), null);
-  assert.equal(mod.normalizeKey({ key: 'Process', code: 'KeyH' }), 'H');
+  assert.equal(mod.normalizeKey({ key: 'Process', code: 'KeyH' }), null);
+  assert.equal(mod.normalizeKey({ key: 'Dead', code: 'KeyH' }), null);
+  assert.equal(mod.normalizeKey({ key: 'Unidentified', code: 'KeyH' }), 'H');
+  assert.equal(mod.normalizeKey({ key: '+', code: 'Equal', shiftKey: true }), 'Shift+=');
   assert.equal(mod.normalizeKey({ key: '中' }), null);
   assert.equal(mod.normalizeKey(null), null);
 });
@@ -305,6 +308,12 @@ test('matchesShortcut honours modifiers, Meta, IME, inputs and defaultPrevented'
   assert.equal(mod.matchesShortcut('global.undo', { key: 'z', ctrlKey: true }), true);
   assert.equal(mod.matchesShortcut('global.redo', { key: 'z', ctrlKey: true }), false);
   assert.equal(mod.matchesShortcut('page.play', { key: ' ', code: 'Space' }), true);
+  const nestedButtonTarget = { closest: () => buttonTarget } as unknown as EventTarget;
+  assert.equal(mod.matchesShortcut('page.play', { key: ' ', target: nestedButtonTarget }), false);
+  assert.equal(mod.applyBindings('canvas.hand', ['Space'], true), true);
+  assert.equal(mod.matchesShortcut('canvas.hand', { key: ' ', target: nestedButtonTarget }), false);
+  assert.equal(mod.matchesShortcut('canvas.hand', { key: ' ', target: inputTarget }), false);
+  mod.resetAllShortcuts();
   assert.equal(
     mod.matchesShortcut('canvas.zoomIn', {
       key: '+',

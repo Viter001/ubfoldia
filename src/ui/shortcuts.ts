@@ -90,7 +90,7 @@ const DEFINITIONS: readonly ShortcutAction[] = [
     id: 'global.new',
     group: GROUP_GLOBAL,
     label: '新建工程',
-    condition: '无模态弹窗且非预览',
+    condition: '工作台中未打开模态弹窗、未进入预览，且未输入文本。',
     scope: 'global',
     editable: true,
     defaults: ['Ctrl+N'],
@@ -100,7 +100,7 @@ const DEFINITIONS: readonly ShortcutAction[] = [
     id: 'global.open',
     group: GROUP_GLOBAL,
     label: '打开工程',
-    condition: '无模态弹窗且非预览',
+    condition: '工作台中未打开模态弹窗、未进入预览，且未输入文本。',
     scope: 'global',
     editable: true,
     defaults: ['Ctrl+O'],
@@ -802,6 +802,7 @@ function canonicalMainKey(value: string): string | null {
 }
 
 function keyFromEvent(key: string, code: string): string | null {
+  if (key === 'Process' || key === 'Dead') return null;
   if (code === 'Space' || key === ' ' || key === 'Spacebar' || key === 'Space') return 'Space';
 
   const named = NAMED_KEYS.get(key.toLowerCase()) ?? (NAMED_CODES.has(code) ? code : null);
@@ -858,7 +859,7 @@ function canonicalBinding(value: string): string | null {
   }
   const main = canonicalMainKey(rest);
   if (!main) return null;
-  return formatBinding(ctrl, alt, shift, main);
+  return formatBinding(ctrl, alt, main === '=' && ctrl && !alt ? false : shift, main);
 }
 
 function composing(event: ShortcutEventLike | null | undefined): boolean {
@@ -891,7 +892,7 @@ export function normalizeKey(event: ShortcutEventLike | null | undefined): strin
   let shift = source.shiftKey === true;
   if (source.shiftKey === undefined && /^[A-Z]$/.test(key)) shift = true;
   // Ctrl+= must also answer Ctrl++ on layouts where plus needs Shift.
-  if (main === '=') shift = false;
+  if (main === '=' && ctrl && !alt) shift = false;
   return formatBinding(ctrl, alt, shift, main);
 }
 
@@ -904,6 +905,17 @@ export function isBindable(binding: string): boolean {
   if (main === 'Escape' || main === 'Tab') return false;
   if (main === 'F4' && canonical.split('+').includes('Alt')) return false;
   return !RESERVED_BINDINGS.has(canonical);
+}
+
+// Timeline clips use role=button for selection and deliberately share the playback shortcut.
+export function ownsNativeSpace(target: EventTarget | null | undefined): boolean {
+  const element = target as Element | null;
+  return Boolean(
+    isShortcutInput(target) ||
+    element?.closest?.(
+      'button, [role="button"]:not(.timeline-clip), a[href], summary, [role="menu"], [role="menubar"], [role="listbox"], [role="dialog"], [role="alertdialog"], [aria-modal="true"]',
+    ),
+  );
 }
 
 function eventPrevented(event: ShortcutEventLike | null | undefined): boolean {
@@ -925,11 +937,9 @@ export function matchesShortcut(id: string, event: ShortcutEventLike): boolean {
   const key = normalizeKey(event);
   if (!key) return false;
   if (!getBindings(id).includes(key)) return false;
-  if (!action.allowInInput) {
-    const target = event.target ?? null;
-    const nativeTarget = event.nativeEvent?.target ?? null;
-    if (isShortcutInput(target) || isShortcutInput(nativeTarget)) return false;
-  }
+  const target = event.target ?? event.nativeEvent?.target;
+  if (key === 'Space' && ownsNativeSpace(target)) return false;
+  if (!action.allowInInput && isShortcutInput(target)) return false;
   return true;
 }
 

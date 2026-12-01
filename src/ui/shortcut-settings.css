@@ -1,0 +1,124 @@
+.settings-dialog.settings-dialog-shortcuts {
+  width: min(1080px, calc(100vw - 32px));
+}
+.shortcut-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.shortcut-toolbar,
+.shortcut-message,
+.shortcut-slots {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.shortcut-toolbar input {
+  min-width: 140px;
+  flex: 1 1 170px;
+}
+.shortcut-toolbar button,
+.shortcut-message button,
+.shortcut-restore {
+  font-size: 12px;
+}
+.shortcut-reset {
+  margin-inline-start: auto;
+}
+.shortcut-toolbar [aria-pressed='true'],
+.shortcut-key[aria-pressed='true'],
+.shortcut-settings .matched {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.shortcut-message {
+  color: var(--text);
+  background: var(--accent-soft);
+  padding: 7px 10px;
+  border-inline-start: 2px solid var(--accent);
+  font-size: 12px;
+}
+.shortcut-message span {
+  flex: 1 1 200px;
+}
+.shortcut-scroll {
+  overflow: auto;
+  max-height: min(57vh, 540px);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.shortcut-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.shortcut-table col:nth-child(1) {
+  width: 22%;
+}
+.shortcut-table col:nth-child(2) {
+  width: 28%;
+}
+.shortcut-table col:nth-child(4) {
+  width: 78px;
+}
+.shortcut-table th,
+.shortcut-table td {
+  padding: 7px 9px;
+  text-align: left;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--border);
+}
+.shortcut-table th[scope='row'] {
+  font-weight: 500;
+}
+.shortcut-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11px;
+}
+.shortcut-group th {
+  color: var(--text);
+  background: var(--raised);
+}
+.shortcut-key,
+.shortcut-slots kbd {
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.shortcut-key {
+  padding: 2px 7px;
+}
+.shortcut-restore {
+  padding: 2px 4px;
+}
+.shortcut-condition,
+.shortcut-table small,
+.shortcut-empty {
+  color: var(--muted);
+}
+.shortcut-empty {
+  margin: 20px 10px;
+  text-align: center;
+}
+@media (max-width: 700px) {
+  .shortcut-table th,
+  .shortcut-table td {
+    padding: 5px;
+  }
+  .shortcut-table col:nth-child(4) {
+    width: 52px;
+  }
+  .shortcut-scroll {
+    max-height: 44vh;
+  }
+}

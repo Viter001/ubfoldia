@@ -1,3 +1,4 @@
+import { hasWorkbenchModal } from './shortcut-routing';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -27,6 +28,7 @@ import {
   createEdgeClassifier,
 } from './edge-direction';
 import { rememberViewport, type FlowViewStore } from './flow-view';
+import { isShortcutInput, matchesShortcut } from './shortcuts';
 import {
   FLOW_ARRANGE_GAP,
   FLOW_ARRANGE_START_Y,
@@ -492,16 +494,21 @@ export function FlowWorkspace({
   }
 
   function moveByKey(event: React.KeyboardEvent<HTMLElement>) {
-    const target = event.target as HTMLElement;
-    const id = target.dataset.id;
-    if (
-      !id ||
-      !target.classList.contains('react-flow__node') ||
-      event.altKey ||
-      event.metaKey ||
-      event.ctrlKey
-    )
-      return;
+    // React Flow 12 also nudges a focused, selected node on plain arrow keys.
+    // Matching the registry here in the capture phase keeps one press to one
+    // move: a rebound (or missing) binding wins instead of doubling the step.
+    const target = event.target as HTMLElement | null;
+    const card =
+      target && typeof target.closest === 'function' ? target.closest('.react-flow__node') : null;
+    const id = card?.getAttribute('data-id');
+    if (!id || !event.key.startsWith('Arrow') || isShortcutInput(target)) return;
+    // Take the arrow keys in the capture phase so the registry is the only
+    // path: a matched chord moves the card once, and unregistered chords do
+    // nothing instead of a second, unpersisted React Flow nudge.
+    const matched = matchesShortcut('flow.move', event);
+    event.preventDefault();
+    event.stopPropagation();
+    if (!matched) return;
     const step = event.shiftKey ? 20 : 5;
     const directions: Record<string, [number, number]> = {
       ArrowLeft: [-FLOW_COLUMN_STEP_X, 0],

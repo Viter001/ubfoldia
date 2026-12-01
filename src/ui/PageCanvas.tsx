@@ -1,3 +1,4 @@
+import { useShortcutHints } from './useShortcutHints';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Command, Layer, Page, Project } from '../core/project';
 import { listLayerKeyframeTimes, sampleLayerEffects, setPropertyValueAt } from '../core/effects';
@@ -25,6 +26,7 @@ import {
 } from '../core/canvas-geometry';
 import { assetURL } from './api';
 import { Scene } from './Scene';
+import { runShortcutSteps } from './shortcut-routing';
 import { isTyping } from './timeline-gestures';
 import { formatTimecode, parseTimecode } from './timeline-scale';
 import { PLAYBACK_RATES, type PagePlayback } from './usePagePlayback';
@@ -88,6 +90,7 @@ export function PageCanvas({
   onSelectLayer,
   onCommand,
 }: PageCanvasProps) {
+  const hints = useShortcutHints();
   const viewportRef = useRef<HTMLDivElement>(null);
   const [vpSize, setVpSize] = useState({ width: 720, height: 420 });
   const [zoomMode, setZoomMode] = useState<'fit' | 'custom'>('fit');
@@ -753,119 +756,131 @@ export function PageCanvas({
 
   function onCanvasKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     if (isTyping(event.target)) return;
-
-    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
-      if (event.key === '0') {
-        event.preventDefault();
-        setFitZoom();
-        return;
-      }
-      if (event.key === '1') {
-        event.preventDefault();
-        setCustomZoom(1);
-        return;
-      }
-      if (event.key === '=' || event.key === '+') {
-        event.preventDefault();
-        setCustomZoom(stepZoomLevel(view.effectiveScale, 1));
-        return;
-      }
-      if (event.key === '-') {
-        event.preventDefault();
-        setCustomZoom(stepZoomLevel(view.effectiveScale, -1));
-        return;
-      }
-    }
-
-    if (event.key === 'Escape') {
-      if (cropMode) {
-        event.preventDefault();
-        setCropMode(false);
-        return;
-      }
-      if (anchorMode) {
-        event.preventDefault();
-        setAnchorMode(false);
-        return;
-      }
-      if (handMode) {
-        event.preventDefault();
-        setHandMode(false);
-        return;
-      }
-      if (selectedLayerId) {
-        event.preventDefault();
-        onSelectLayer('');
-      }
-      return;
-    }
-
-    if (event.key === 'Enter' && cropMode) {
-      event.preventDefault();
-      setCropMode(false);
-      return;
-    }
-
-    if (event.key === 'Home') {
-      event.preventDefault();
-      playback.seek(0);
-      return;
-    }
-    if (event.key === 'End') {
-      event.preventDefault();
-      playback.seek(playback.duration);
-      return;
-    }
-
-    const lower = event.key.toLowerCase();
-    if (!event.ctrlKey && !event.metaKey && !event.altKey && lower === 'h') {
-      event.preventDefault();
-      setHandMode((prev) => {
-        if (!prev) {
+    // Panel-local cancel runs before the mode-level page.stop: when there is
+    // nothing left to cancel, the step declines instead of consuming Escape.
+    runShortcutSteps(event, [
+      {
+        id: 'canvas.cancel',
+        run: () => {
+          if (cropMode) {
+            setCropMode(false);
+            return true;
+          }
+          if (anchorMode) {
+            setAnchorMode(false);
+            return true;
+          }
+          if (handMode) {
+            setHandMode(false);
+            return true;
+          }
+          if (selectedLayerId) {
+            onSelectLayer('');
+            return true;
+          }
+          return false;
+        },
+      },
+      {
+        id: 'canvas.cropConfirm',
+        run: () => {
+          if (!cropMode) return false;
           setCropMode(false);
-          setAnchorMode(false);
-        }
-        return !prev;
-      });
-      return;
-    }
-    if (!event.ctrlKey && !event.metaKey && !event.altKey && lower === 'a' && anchorEligible) {
-      event.preventDefault();
-      setAnchorMode((prev) => {
-        if (!prev) {
-          setCropMode(false);
-          setHandMode(false);
-        }
-        return !prev;
-      });
-      return;
-    }
-
-    if (
-      selectedOriginal &&
-      selectedVisible &&
-      (event.key === 'ArrowLeft' ||
-        event.key === 'ArrowRight' ||
-        event.key === 'ArrowUp' ||
-        event.key === 'ArrowDown')
-    ) {
-      event.preventDefault();
-      if (isSelectedLocked) {
-        showFloatingNotice('所在轨道已锁定');
-        return;
-      }
-      const stepPx = event.shiftKey ? 10 : 1;
-      const dx = event.key === 'ArrowLeft' ? -stepPx : event.key === 'ArrowRight' ? stepPx : 0;
-      const dy = event.key === 'ArrowUp' ? -stepPx : event.key === 'ArrowDown' ? stepPx : 0;
-      const sampled = sampleLayerEffects(selectedOriginal, playback.time);
-      const patch = setPropertyValueAt(
-        selectedOriginal,
-        'position',
-        { x: selectedOriginal.x + sampled.x + dx, y: selectedOriginal.y + sampled.y + dy },
-        playback.time,
-      );
-      commitLayerPatch(selectedOriginal.id, patch);
-    }
+          return true;
+        },
+      },
+      {
+        id: 'canvas.fit',
+        run: () => {
+          setFitZoom();
+          return true;
+        },
+      },
+      {
+        id: 'canvas.actual',
+        run: () => {
+          setCustomZoom(1);
+          return true;
+        },
+      },
+      {
+        id: 'canvas.zoomIn',
+        run: () => {
+          setCustomZoom(stepZoomLevel(view.effectiveScale, 1));
+          return true;
+        },
+      },
+      {
+        id: 'canvas.zoomOut',
+        run: () => {
+          setCustomZoom(stepZoomLevel(view.effectiveScale, -1));
+          return true;
+        },
+      },
+      {
+        id: 'canvas.home',
+        run: () => {
+          playback.seek(0);
+          return true;
+        },
+      },
+      {
+        id: 'canvas.end',
+        run: () => {
+          playback.seek(playback.duration);
+          return true;
+        },
+      },
+      {
+        id: 'canvas.hand',
+        run: () => {
+          setHandMode((prev) => {
+            if (!prev) {
+              setCropMode(false);
+              setAnchorMode(false);
+            }
+            return !prev;
+          });
+          return true;
+        },
+      },
+      {
+        id: 'canvas.pivot',
+        run: () => {
+          if (!anchorEligible) return false;
+          setAnchorMode((prev) => {
+            if (!prev) {
+              setCropMode(false);
+              setHandMode(false);
+            }
+            return !prev;
+          });
+          return true;
+        },
+      },
+      {
+        id: 'canvas.move',
+        run: () => {
+          if (!selectedOriginal || !selectedVisible) return false;
+          if (isSelectedLocked) {
+            showFloatingNotice('所在轨道已锁定');
+            return true;
+          }
+          const stepPx = event.shiftKey ? 10 : 1;
+          const dx = event.key === 'ArrowLeft' ? -stepPx : event.key === 'ArrowRight' ? stepPx : 0;
+          const dy = event.key === 'ArrowUp' ? -stepPx : event.key === 'ArrowDown' ? stepPx : 0;
+          const sampled = sampleLayerEffects(selectedOriginal, playback.time);
+          const patch = setPropertyValueAt(
+            selectedOriginal,
+            'position',
+            { x: selectedOriginal.x + sampled.x + dx, y: selectedOriginal.y + sampled.y + dy },
+            playback.time,
+          );
+          commitLayerPatch(selectedOriginal.id, patch);
+          return true;
+        },
+      },
+    ]);
   }
 
   function stopShuttle() {
@@ -969,10 +984,10 @@ export function PageCanvas({
       (selectedFrame.sampled.hasPositionAnimation ||
         selectedFrame.sampled.hasScaleAnimation ||
         selectedFrame.sampled.hasRotationAnimation)
-      ? '动画图层调整裁剪窗 · Enter 完成'
-      : '裁剪模式 · Enter 完成'
+      ? '动画图层调整裁剪窗 · ' + hints.keys('canvas.cropConfirm') + ' 完成'
+      : '裁剪模式 · ' + hints.keys('canvas.cropConfirm') + ' 完成'
     : anchorMode
-      ? '锚点模式 · Esc 退出'
+      ? '锚点模式 · ' + hints.keys('canvas.cancel') + ' 退出'
       : selectedFrame?.sampled.hasScaleAnimation
         ? '关键帧缩放'
         : null;
@@ -1020,6 +1035,9 @@ export function PageCanvas({
 
   const zoomLabel = zoomMode === 'fit' ? '适配' : `${Math.round(view.effectiveScale * 100)}%`;
   const pivotInteractive = anchorEligible && !cropMode && !handMode && (anchorMode || altHeld);
+  // The empty-selection hint derives from the live binding so a remap updates it.
+  const playHint = hints.keys('page.play');
+  const idleHint = playHint ? '拖动图层或按 ' + playHint + ' 播放' : '拖动图层以安排出场';
 
   return (
     <main
@@ -1071,7 +1089,7 @@ export function PageCanvas({
             aria-pressed={anchorMode}
             disabled={!anchorEligible}
             data-testid="canvas-toggle-anchor"
-            title="锚点模式（A 键，或普通模式下按住 Alt 拖锚点）"
+            {...hints.button('canvas.pivot', '锚点模式 · 普通模式下按住 Alt 拖锚点')}
             onClick={() =>
               setAnchorMode((prev) => {
                 if (!prev) {
@@ -1120,7 +1138,7 @@ export function PageCanvas({
             className="page-canvas-tool-btn"
             aria-pressed={handMode}
             data-testid="canvas-toggle-hand"
-            title="抓手平移画布（H 键，或任意时候按鼠标中键拖动）"
+            {...hints.button('canvas.hand', '抓手平移画布 · 也可用鼠标中键拖动')}
             onClick={() =>
               setHandMode((prev) => {
                 if (!prev) {
@@ -1152,7 +1170,7 @@ export function PageCanvas({
               type="button"
               className="page-canvas-zoom-step"
               aria-label="缩小画布"
-              title="缩小画布（Ctrl+-）"
+              {...hints.button('canvas.zoomOut', '缩小画布')}
               onClick={() => setCustomZoom(stepZoomLevel(view.effectiveScale, -1))}
             >
               −
@@ -1174,7 +1192,7 @@ export function PageCanvas({
               type="button"
               className="page-canvas-zoom-step"
               aria-label="放大画布"
-              title="放大画布（Ctrl++）"
+              {...hints.button('canvas.zoomIn', '放大画布')}
               onClick={() => setCustomZoom(stepZoomLevel(view.effectiveScale, 1))}
             >
               +
@@ -1186,8 +1204,9 @@ export function PageCanvas({
                   role="menuitemradio"
                   aria-checked={zoomMode === 'fit'}
                   onClick={setFitZoom}
+                  {...hints.button('canvas.fit', '适配画布')}
                 >
-                  适配画布 (Ctrl+0)
+                  {hints.button('canvas.fit', '适配画布').title}
                 </button>
                 {[0.25, 0.5, 0.75, 1, 1.5, 2].map((preset) => (
                   <button
@@ -1198,6 +1217,7 @@ export function PageCanvas({
                       zoomMode === 'custom' && Math.abs(view.effectiveScale - preset) < 0.01
                     }
                     onClick={() => setCustomZoom(preset)}
+                    {...(preset === 1 ? hints.button('canvas.actual', '缩放到 100%') : {})}
                   >
                     {Math.round(preset * 100)}%
                   </button>
@@ -1609,7 +1629,7 @@ export function PageCanvas({
 
         <div className="page-canvas-controls-row">
           <div className="page-canvas-controls-left">
-            {selectedOriginal ? selectedOriginal.name : '拖动图层或按空格播放'}
+            {selectedOriginal ? selectedOriginal.name : idleHint}
           </div>
 
           <div className="page-canvas-controls-center" role="group" aria-label="画布播控">
@@ -1618,7 +1638,7 @@ export function PageCanvas({
               className="page-canvas-transport-btn"
               aria-label="跳到页首"
               data-testid="canvas-jump-start"
-              title="跳到页首（Home）"
+              {...hints.button('canvas.home', '跳到页首')}
               onClick={() => playback.seek(0)}
             >
               |◀
@@ -1644,7 +1664,7 @@ export function PageCanvas({
               aria-label={playback.playing ? '暂停' : '播放'}
               aria-pressed={playback.playing}
               data-testid="canvas-play"
-              title={playback.playing ? '暂停（空格）' : '播放（空格）'}
+              {...hints.button('page.play', playback.playing ? '暂停' : '播放')}
               onClick={playback.togglePlay}
             >
               {playback.playing ? '❚❚' : '▶'}
@@ -1669,7 +1689,7 @@ export function PageCanvas({
               className="page-canvas-transport-btn"
               aria-label="跳到页尾"
               data-testid="canvas-jump-end"
-              title="跳到页尾（End）"
+              {...hints.button('canvas.end', '跳到页尾')}
               onClick={() => playback.seek(playback.duration)}
             >
               ▶|

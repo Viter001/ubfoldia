@@ -43,6 +43,7 @@ export function PageWorkspace({
   importBusy,
   importHint,
   importPercent,
+  onGlobalKey,
 }: {
   project: Project;
   page: Page;
@@ -70,8 +71,15 @@ export function PageWorkspace({
   importBusy?: boolean;
   importHint?: string;
   importPercent?: number | null;
+  onGlobalKey?: (event: KeyboardEvent) => void;
 }) {
   const tw = useTimelineWindow();
+  useEffect(() => {
+    const child = tw.popupDocument?.defaultView;
+    if (!child || !onGlobalKey) return;
+    child.addEventListener('keydown', onGlobalKey);
+    return () => child.removeEventListener('keydown', onGlobalKey);
+  }, [tw.popupDocument, onGlobalKey]);
   const playback = usePagePlayback({
     project,
     page,

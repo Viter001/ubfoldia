@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Page, Project } from '../core/project';
 import { PAGE_TIME_LIMIT } from '../core/project';
 import { roundMilliseconds } from '../core/timeline-model';
-import { isPlaybackSpace } from './timeline-gestures';
+import { hasWorkbenchModal } from './shortcut-routing';
+import { matchesShortcut } from './shortcuts';
 import { clamp, timelineExtent } from './timeline-scale';
 import { playTimelineSound } from './timeline-sound';
 
@@ -143,12 +144,16 @@ export function usePagePlayback({
     if (extraDocument) documents.add(extraDocument);
     const onKeyDown = (event: KeyboardEvent) => {
       const doc = event.currentTarget as Document;
-      if (event.key === 'Escape' && playingRef.current) {
+      // Dialogs, settings and in-panel confirmations suspend the transport too.
+      if (hasWorkbenchModal(doc)) return;
+      // Mode-level stop answers Escape only while playing; local panel cancels
+      // run first (React handlers) and leave Escape untouched for this layer.
+      if (playingRef.current && matchesShortcut('page.stop', event)) {
         event.preventDefault();
         setPlaying(false);
         return;
       }
-      if (!isPlaybackSpace(event, doc)) return;
+      if (!matchesShortcut('page.play', event)) return;
       event.preventDefault();
       if (event.repeat) return;
       toggleRef.current();

@@ -29,6 +29,7 @@ import { useStudioSession } from './useStudioSession';
 import { useLeaveDialog } from './useLeaveDialog';
 import { useAudition } from './useAudition';
 import { useFlowView } from './flow-view';
+import { hasWorkbenchModal } from './shortcut-routing';
 import { globalKeyIntent } from './leave';
 import type { CleanupAssetsPreview, NewProjectInput } from './api';
 import { applyTheme, loadTheme, themeById, type ThemeId } from './themes';
@@ -82,6 +83,7 @@ export function App() {
   // fit survive page-workspace and preview round trips.
   const flowView = useFlowView(project, viewportEpoch, mode === 'flow' && !preview);
   const audition = useAudition(project, setError);
+  const stopAudition = audition.stop;
   const { leave, answer } = useLeaveDialog(setError);
 
   useEffect(
@@ -171,19 +173,21 @@ export function App() {
     dispatch({ type: 'edit-page', pageId: id });
   }, []);
   const showFlow = useCallback(() => {
-    audition.stop();
+    stopAudition();
     dispatch({ type: 'mode', mode: 'flow' });
-  }, [audition.stop]);
+  }, [stopAudition]);
 
-  function openNew() {
+  const openNew = useCallback(() => {
     setError('');
     setNewDialog(true);
-  }
-  async function openProject() {
-    audition.stop();
+  }, [setError]);
+  // Both file entry points are shared with the keyboard route so Ctrl+O runs the
+  // same leave-confirmation flow as the 文件 menu.
+  const openProject = useCallback(async () => {
+    stopAudition();
     const result = await invoke('open');
     if (result?.project) dispatch({ type: 'replace', project: result.project });
-  }
+  }, [stopAudition, invoke]);
   async function openRecent(path: string) {
     audition.stop();
     setError('');
@@ -302,32 +306,18 @@ export function App() {
 
   const key = useCallback(
     (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const intent = globalKeyIntent(
-        {
-          key: e.key,
-          ctrlKey: e.ctrlKey,
-          metaKey: e.metaKey,
-          shiftKey: e.shiftKey,
-          targetTag: target?.tagName,
-        },
-        { preview: !!preview, leaveOpen: !!leave },
-      );
-      if (intent === 'exit-preview') {
-        setPreview(null);
-        return;
-      }
-      if (intent === 'save') {
-        e.preventDefault();
-        void invoke('save');
-        return;
-      }
-      if (intent === 'undo' || intent === 'redo') {
-        e.preventDefault();
-        void invoke(intent);
-      }
+      const owner = (e.target as Node | null)?.ownerDocument ?? document;
+      if (!preview && hasWorkbenchModal(owner)) return;
+      const intent = globalKeyIntent(e, { preview: !!preview, leaveOpen: !!leave });
+      if (intent === 'ignore') return;
+      if (!project && (intent === 'save' || intent === 'undo' || intent === 'redo')) return;
+      e.preventDefault();
+      if (intent === 'exit-preview') setPreview(null);
+      else if (intent === 'new') openNew();
+      else if (intent === 'open') void openProject();
+      else void invoke(intent);
     },
-    [preview, leave, invoke],
+    [leave, preview, project, invoke, openNew, openProject],
   );
   useEffect(() => {
     window.addEventListener('keydown', key);
@@ -426,9 +416,6 @@ export function App() {
       }}
       onBlur={() => {
         blurringField.current = null;
-      }}
-      onKeyDown={(event) => {
-        if ((event.target as HTMLElement).ownerDocument !== document) key(event.nativeEvent);
       }}
     >
       <WindowTitleBar projectName={project?.name} dirty={state.dirty} />
@@ -535,6 +522,7 @@ export function App() {
           ) : (
             page && (
               <PageWorkspace
+                onGlobalKey={key}
                 project={project}
                 page={page}
                 layer={layer}

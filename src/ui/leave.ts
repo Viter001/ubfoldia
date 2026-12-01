@@ -1,3 +1,4 @@
+import { matchesShortcut, type ShortcutEventLike } from './shortcuts';
 import type { LeavePrompt, LeaveResult } from '../shared/leave';
 export type { LeaveChoice, LeavePrompt, LeaveReason, LeaveResult } from '../shared/leave';
 
@@ -40,30 +41,20 @@ export function leaveReducer(state: LeaveState, action: LeaveAction): LeaveState
   }
 }
 
-export type KeyIntent = 'ignore' | 'exit-preview' | 'save' | 'undo' | 'redo';
+export type KeyIntent = 'ignore' | 'exit-preview' | 'new' | 'open' | 'save' | 'undo' | 'redo';
 
-export type KeyLike = {
-  key: string;
-  ctrlKey?: boolean;
-  metaKey?: boolean;
-  shiftKey?: boolean;
-  targetTag?: string;
-};
-
-/**
- * The leave dialog owns Escape while it is open. Preview Escape must not close
- * the player underneath the confirmation.
- */
 export function globalKeyIntent(
-  key: KeyLike,
+  event: ShortcutEventLike & { targetTag?: string },
   state: { preview: boolean; leaveOpen: boolean },
 ): KeyIntent {
   if (state.leaveOpen) return 'ignore';
-  if (key.key === 'Escape') return 'exit-preview';
-  if (state.preview) return 'ignore';
-  const modified = !!(key.ctrlKey || key.metaKey);
-  if (modified && key.key.toLowerCase() === 's') return 'save';
-  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(key.targetTag ?? '')) return 'ignore';
-  if (modified && key.key.toLowerCase() === 'z') return key.shiftKey ? 'redo' : 'undo';
+  const key =
+    event.targetTag && !event.target
+      ? { ...event, target: { tagName: event.targetTag } as Element }
+      : event;
+  if (state.preview) return matchesShortcut('preview.exit', key) ? 'exit-preview' : 'ignore';
+  for (const intent of ['new', 'open', 'save', 'undo', 'redo'] as const) {
+    if (matchesShortcut('global.' + intent, key)) return intent;
+  }
   return 'ignore';
 }
