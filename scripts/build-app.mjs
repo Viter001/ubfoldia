@@ -7,6 +7,7 @@ const env = { ...process.env, TEMP: temp, TMP: temp };
 for (const args of [
   ['node_modules/typescript/bin/tsc', '--noEmit'],
   ['node_modules/vite/bin/vite.js', 'build'],
+  ['scripts/build-reader.mjs'],
   ['scripts/build.mjs'],
 ]) {
   const r = spawnSync(process.execPath, args, { stdio: 'inherit', env });

@@ -1,0 +1,119 @@
+@import './scene.css';
+:root {
+  color-scheme: dark;
+  font-family: system-ui, 'Microsoft YaHei', sans-serif;
+  color: #f0ede6;
+  background: #171918;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+button {
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid #646960;
+  border-radius: 0.4rem;
+  background: #303630;
+  color: inherit;
+  padding: 0.55rem 1rem;
+}
+button:hover:enabled {
+  background: #424b40;
+}
+button:focus-visible {
+  outline: 2px solid #f5dca9;
+  outline-offset: 3px;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.58;
+}
+.cover,
+.player {
+  height: 100vh;
+  height: 100dvh;
+}
+.cover {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 1.25rem;
+  text-align: center;
+  padding: 5vw;
+  background: radial-gradient(ellipse at 50% 58%, #344437, #171e1a 70%);
+}
+.cover h1 {
+  margin: 0;
+  font:
+    500 clamp(2rem, 6vw, 5rem)/1.25 Georgia,
+    'Songti SC',
+    SimSun,
+    serif;
+  overflow-wrap: anywhere;
+}
+.cover button {
+  color: #273129;
+  background: #e1e7ce;
+  border-color: transparent;
+  padding-inline: 1.75rem;
+}
+.cover button:hover:enabled {
+  background: #f0f4e3;
+}
+.player {
+  display: flex;
+  flex-direction: column;
+}
+.player header,
+.player footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.7rem;
+  padding: 0.75rem clamp(0.75rem, 3vw, 2rem);
+}
+.player header {
+  border-bottom: 1px solid #373b37;
+}
+.player header div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.player header button {
+  flex: none;
+}
+.muted {
+  color: #c0c6bc;
+}
+.player-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin: 0.6rem;
+}
+.player-scene {
+  position: absolute;
+  inset: 0;
+}
+.player footer {
+  border-top: 1px solid #373b37;
+  flex-wrap: wrap;
+  max-height: 35vh;
+  overflow: auto;
+}
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+@media (max-width: 550px) {
+  .player footer {
+    align-items: flex-start;
+    flex-direction: column;
+    flex-wrap: nowrap;
+  }
+}

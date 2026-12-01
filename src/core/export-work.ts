@@ -1,0 +1,422 @@
+/**
+ * 运行包数据内核：把可编辑工程归一化、裁剪并脱敏成只读运行数据（book.json），
+ * 同时产出 manifest.json 与分级预检结果（issues）。
+ *
+ * 边界（见 docs/design/work-export.md 第二节）：
+ * - 先经 validateProject 归一化，绝不直接拷贝 project.json（旧版 music/voice 必须先迁移）。
+ * - 白名单输出：book 顶层只保留作品身份、画布尺寸、起点、页面与素材；页面剔除
+ *   position / markers / groupId，轨道剔除 locked，素材剔除 relativePath，并去除
+ *   未引用素材、不可达页面、禁用/纯隐藏/纯静音内容。
+ * - 只处理工程内数据；素材 md5、磁盘缺失、目标目录与原子落盘由 Electron 层负责。
+ * - 播放端可用 src/player/book.ts 的 toRuntimeProject(book) 恢复 validateProject 认可的只读运行结构
+ *   （补齐 position / markers / music / voice / groupId / locked 等工程 schema 必填项）。
+ */
+import {
+  validateProject,
+  type Asset,
+  type AudioClip,
+  type AudioTrack,
+  type Layer,
+  type ObjectTrack,
+  type Page,
+  type Project,
+} from './project';
+
+/** 运行包格式版本，独立于 Studio 应用版本号。 */
+export const EXPORT_FORMAT_VERSION = 1;
+/** manifest.exportedBy.app 的固定值。 */
+export const EXPORT_APP_NAME = 'Ubfoldia';
+/** 运行包入口文件名（与首版导出目录结构一致）。 */
+export const EXPORT_ENTRY_HTML = 'index.html';
+export const EXPORT_ENTRY_BOOK = 'book.json';
+
+/** 预检与导出问题的分级；error 阻断导出，warning 由作者确认后继续。 */
+export type ExportIssue = {
+  severity: 'error' | 'warning';
+  message: string;
+  pageId?: string;
+  assetId?: string;
+};
+
+/** 静态声明的播放能力，供未来播放器判断能否完整还原作品。 */
+export type ExportCapability = 'scene-v1' | 'audio' | 'effects-keyframes' | 'crop' | 'transitions';
+
+/**
+ * 白名单图层：几何、裁剪、锚点、关键帧、动效、进场淡入与文字属性。
+ * 剔除 groupId 等编辑态字段；禁用/隐藏图层在裁剪时不进入此结构。
+ */
+export type ExportLayer = Pick<
+  Layer,
+  | 'id'
+  | 'name'
+  | 'type'
+  | 'x'
+  | 'y'
+  | 'width'
+  | 'height'
+  | 'visible'
+  | 'enabled'
+  | 'appearAt'
+  | 'duration'
+  | 'trackId'
+  | 'crop'
+  | 'pivot'
+  | 'motion'
+  | 'opacity'
+  | 'text'
+  | 'assetId'
+  | 'fontSize'
+  | 'color'
+  | 'align'
+  | 'effect'
+>;
+
+export type ExportObjectTrack = Pick<ObjectTrack, 'id' | 'name' | 'visible'>;
+export type ExportAudioTrack = Pick<AudioTrack, 'id' | 'name' | 'muted'>;
+export type ExportAudioClip = Pick<
+  AudioClip,
+  | 'id'
+  | 'trackId'
+  | 'assetId'
+  | 'startAt'
+  | 'duration'
+  | 'offset'
+  | 'volume'
+  | 'loop'
+  | 'enabled'
+  | 'untilPageExit'
+>;
+export type ExportExit = Pick<Page['exits'][number], 'id' | 'label' | 'target'>;
+/** 白名单素材元数据；不使用 relativePath，避免泄露作者本机目录结构。 */
+export type ExportAsset = Pick<
+  Asset,
+  'id' | 'kind' | 'path' | 'mime' | 'width' | 'height' | 'duration'
+>;
+
+/**
+ * 只读运行页面：保留起播与播放所需内容，剔除流程卡片坐标 position、
+ * 作者备注 markers、时间线分组 groupId 与轨道 locked。
+ */
+export type ExportPage = Pick<
+  Page,
+  'id' | 'name' | 'minimumDuration' | 'transition' | 'background'
+> & {
+  layers: ExportLayer[];
+  exits: ExportExit[];
+  objectTracks: ExportObjectTrack[];
+  audioTracks: ExportAudioTrack[];
+  audioClips: ExportAudioClip[];
+};
+
+/**
+ * book.json 的只读运行数据。顶层只保留工程身份与运行必需字段，不带 schemaVersion；
+ * 播放端用 {@link toRuntimeProject} 还原为 validateProject 可接受的工程结构。
+ */
+export type ExportBook = {
+  id: string;
+  name: string;
+  revision: number;
+  width: number;
+  height: number;
+  startPageId: string;
+  pages: ExportPage[];
+  assets: ExportAsset[];
+};
+
+/** manifest.json 契约，字段见 docs/design/work-export.md 2.2。 */
+export type ExportManifest = {
+  formatVersion: number;
+  workId: string;
+  title: string;
+  contentRevision: number;
+  exportedAt: string;
+  exportedBy: { app: string; version: string };
+  entry: { html: string; book: string };
+  requiredCapabilities: ExportCapability[];
+};
+
+/** 导出的数据统计，供 Electron 层拼装完成摘要（页数、素材数、总大小另计）。 */
+export type ExportWorkStats = {
+  pages: number;
+  layers: number;
+  exits: number;
+  audioClips: number;
+  assets: number;
+  imageAssets: number;
+  audioAssets: number;
+};
+
+/** 预检 + 生成结果；存在阻断项时 book / manifest 为 null。 */
+export type ExportWork = {
+  book: ExportBook | null;
+  manifest: ExportManifest | null;
+  issues: ExportIssue[];
+};
+
+/** validateProject 的错误码与可读中文说明；未知错误保留原始信息便于定位。 */
+const VALIDATION_MESSAGES: Record<string, string> = {
+  DUPLICATE_ID: '工程存在重复 ID，无法导出',
+  INVALID_START: '起点页指向不存在的页面，无法导出',
+  INVALID_TARGET: '出口连接指向无效页面，无法导出',
+  INVALID_TRACK: '图层引用了不存在的对象轨道，无法导出',
+  INVALID_IMAGE: '图片图层缺少有效图片素材，无法导出',
+  INVALID_CROP: '图片裁剪参数越界，无法导出',
+  INVALID_AUDIO: '音频片段引用了无效音频素材，无法导出',
+  INVALID_AUDIO_TRACK: '音频片段引用了不存在的音轨，无法导出',
+};
+
+function describeInvalidProject(error: unknown): string {
+  const code = error instanceof Error ? error.message : '';
+  const known = VALIDATION_MESSAGES[code];
+  if (known) return known;
+  const detail = code.length > 200 ? code.slice(0, 200) + '…' : code;
+  return detail ? '工程数据无法通过校验，无法导出：' + detail : '工程数据无法通过校验，无法导出';
+}
+
+function trackVisible(page: Page, trackId: string): boolean {
+  return page.objectTracks.find((track) => track.id === trackId)?.visible ?? true;
+}
+
+function trackMuted(page: Page, trackId: string): boolean {
+  return page.audioTracks.find((track) => track.id === trackId)?.muted ?? false;
+}
+
+function toExportLayer(layer: Layer): ExportLayer {
+  return {
+    id: layer.id,
+    name: layer.name,
+    type: layer.type,
+    x: layer.x,
+    y: layer.y,
+    width: layer.width,
+    height: layer.height,
+    visible: layer.visible,
+    enabled: layer.enabled,
+    appearAt: layer.appearAt,
+    duration: layer.duration,
+    trackId: layer.trackId,
+    crop: layer.crop,
+    pivot: layer.pivot,
+    motion: layer.motion,
+    opacity: layer.opacity,
+    ...(layer.text === undefined ? {} : { text: layer.text }),
+    ...(layer.assetId === undefined ? {} : { assetId: layer.assetId }),
+    fontSize: layer.fontSize,
+    color: layer.color,
+    align: layer.align,
+    effect: layer.effect,
+  };
+}
+
+function toExportAudioClip(clip: AudioClip): ExportAudioClip {
+  return {
+    id: clip.id,
+    trackId: clip.trackId,
+    assetId: clip.assetId,
+    startAt: clip.startAt,
+    duration: clip.duration,
+    offset: clip.offset,
+    volume: clip.volume,
+    loop: clip.loop,
+    enabled: clip.enabled,
+    ...(clip.untilPageExit === undefined ? {} : { untilPageExit: clip.untilPageExit }),
+  };
+}
+
+function toExportAsset(asset: Asset): ExportAsset {
+  return {
+    id: asset.id,
+    kind: asset.kind,
+    path: asset.path,
+    mime: asset.mime,
+    ...(asset.width === undefined ? {} : { width: asset.width }),
+    ...(asset.height === undefined ? {} : { height: asset.height }),
+    ...(asset.duration === undefined ? {} : { duration: asset.duration }),
+  };
+}
+
+/** 从起点沿出口做可达性分析；返回包含起点的页面 ID 集合。 */
+function reachablePageIds(project: Project, startPageId: string): Set<string> {
+  const byId = new Map(project.pages.map((page) => [page.id, page]));
+  const reachable = new Set<string>([startPageId]);
+  const queue = [startPageId];
+  while (queue.length) {
+    const page = byId.get(queue.shift()!);
+    if (!page) continue;
+    for (const exit of page.exits) {
+      if (!exit.target || reachable.has(exit.target)) continue;
+      reachable.add(exit.target);
+      queue.push(exit.target);
+    }
+  }
+  return reachable;
+}
+
+/**
+ * 裁剪单页：去掉禁用、纯隐藏（自身或所在对象轨不可见）图层与禁用/所在音轨静音的
+ * 音频片段，再按白名单重建页面结构；只保留仍被引用的轨道。
+ */
+function buildExportPage(page: Page): ExportPage {
+  const layers = page.layers
+    .filter((layer) => layer.enabled && layer.visible && trackVisible(page, layer.trackId))
+    .map(toExportLayer);
+  const audioClips = page.audioClips
+    .filter((clip) => clip.enabled && !trackMuted(page, clip.trackId))
+    .map(toExportAudioClip);
+  const usedObjectTracks = new Set(layers.map((layer) => layer.trackId));
+  const usedAudioTracks = new Set(audioClips.map((clip) => clip.trackId));
+  return {
+    id: page.id,
+    name: page.name,
+    ...(page.minimumDuration === undefined ? {} : { minimumDuration: page.minimumDuration }),
+    layers,
+    exits: page.exits.map((exit) => ({ id: exit.id, label: exit.label, target: exit.target })),
+    objectTracks: page.objectTracks
+      .filter((track) => usedObjectTracks.has(track.id))
+      .map((track) => ({ id: track.id, name: track.name, visible: track.visible })),
+    audioTracks: page.audioTracks
+      .filter((track) => usedAudioTracks.has(track.id))
+      .map((track) => ({ id: track.id, name: track.name, muted: track.muted })),
+    audioClips,
+    transition: page.transition,
+    background: page.background,
+  };
+}
+
+/** 裁剪后重新统计素材引用（等价于 assets-cleanup 的扫描思路，但只看已导出页面）。 */
+function collectReferencedAssetIds(pages: readonly ExportPage[]): Set<string> {
+  const ids = new Set<string>();
+  for (const page of pages) {
+    for (const layer of page.layers) if (layer.assetId) ids.add(layer.assetId);
+    for (const clip of page.audioClips) ids.add(clip.assetId);
+  }
+  return ids;
+}
+
+/**
+ * 静态能力清单（manifest.requiredCapabilities）：
+ * - scene-v1：页面、图层、出口、背景、时间与进场淡入等基础播放语义；
+ * - audio：存在可播放音频片段；
+ * - effects-keyframes：存在动效或透明度关键帧/静态变换（含 easing 与 bezier）；
+ * - crop：存在启用的图片裁剪；
+ * - transitions：存在页面级转场（当前仅 fade）。
+ */
+export function collectRequiredCapabilities(book: ExportBook): ExportCapability[] {
+  const capabilities: ExportCapability[] = ['scene-v1'];
+  if (book.pages.some((page) => page.audioClips.length > 0)) capabilities.push('audio');
+  if (
+    book.pages.some((page) =>
+      page.layers.some((layer) => layer.motion !== null || layer.opacity !== null),
+    )
+  )
+    capabilities.push('effects-keyframes');
+  if (
+    book.pages.some((page) =>
+      page.layers.some((layer) => layer.crop !== null && layer.crop.enabled !== false),
+    )
+  )
+    capabilities.push('crop');
+  if (book.pages.some((page) => page.transition.type !== 'none')) capabilities.push('transitions');
+  return capabilities;
+}
+
+/** 统计导出页数、图层、出口、音频片段与素材数量（图片/音频分别计数）。 */
+export function summarizeExportBook(book: ExportBook): ExportWorkStats {
+  let layers = 0;
+  let exits = 0;
+  let audioClips = 0;
+  for (const page of book.pages) {
+    layers += page.layers.length;
+    exits += page.exits.length;
+    audioClips += page.audioClips.length;
+  }
+  const imageAssets = book.assets.filter((asset) => asset.kind === 'image').length;
+  return {
+    pages: book.pages.length,
+    layers,
+    exits,
+    audioClips,
+    assets: book.assets.length,
+    imageAssets,
+    audioAssets: book.assets.length - imageAssets,
+  };
+}
+
+/**
+ * 预检并生成运行包数据。
+ *
+ * @param input 工程数据（未知输入先经 validateProject 归一化；不修改入参）。
+ * @param appVersion Studio 应用版本，写入 manifest.exportedBy.version。
+ * @param exportedAt ISO 8601 时间；缺省用当前时间。
+ * @returns book / manifest；存在阻断级 error 时两者为 null，issues 保留全部问题。
+ */
+export function buildExportWork(
+  input: unknown,
+  appVersion: string,
+  exportedAt?: string,
+): ExportWork {
+  const issues: ExportIssue[] = [];
+  let project: Project;
+  try {
+    project = validateProject(input);
+  } catch (error) {
+    issues.push({ severity: 'error', message: describeInvalidProject(error) });
+    return { book: null, manifest: null, issues };
+  }
+
+  const startPageId = project.startPageId;
+  if (!startPageId) {
+    issues.push({ severity: 'error', message: '未设置起点页，无法导出作品' });
+    return { book: null, manifest: null, issues };
+  }
+
+  const reachable = reachablePageIds(project, startPageId);
+  for (const page of project.pages) {
+    if (reachable.has(page.id)) continue;
+    issues.push({
+      severity: 'warning',
+      pageId: page.id,
+      message: '页面「' + page.name + '」从起点不可达，不会包含在导出作品中',
+    });
+  }
+  for (const page of project.pages) {
+    if (!reachable.has(page.id)) continue;
+    for (const exit of page.exits) {
+      if (exit.target) continue;
+      issues.push({
+        severity: 'warning',
+        pageId: page.id,
+        message:
+          '页面「' + page.name + '」的出口「' + exit.label + '」未连接目标，导出后保持不可用',
+      });
+    }
+  }
+
+  const pages = project.pages
+    .filter((page) => reachable.has(page.id))
+    .map((page) => buildExportPage(page));
+  const referenced = collectReferencedAssetIds(pages);
+  const book: ExportBook = {
+    id: project.id,
+    name: project.name,
+    revision: project.revision,
+    width: project.width,
+    height: project.height,
+    startPageId,
+    pages,
+    assets: project.assets
+      .filter((asset) => referenced.has(asset.id))
+      .map((asset) => toExportAsset(asset)),
+  };
+  const manifest: ExportManifest = {
+    formatVersion: EXPORT_FORMAT_VERSION,
+    workId: project.id,
+    title: project.name,
+    contentRevision: project.revision,
+    exportedAt: exportedAt ?? new Date().toISOString(),
+    exportedBy: { app: EXPORT_APP_NAME, version: appVersion },
+    entry: { html: EXPORT_ENTRY_HTML, book: EXPORT_ENTRY_BOOK },
+    requiredCapabilities: collectRequiredCapabilities(book),
+  };
+  return { book, manifest, issues };
+}
