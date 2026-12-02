@@ -95,6 +95,8 @@ try {
     'onLeaveResult',
     'platform',
     'registerEditors',
+    'registerStudioSaver',
+    'reportStudioDirty',
     'respondLeave',
     'setTitleBarTheme',
     'subscribe',

@@ -1,4 +1,6 @@
 import type { Command, Project } from '../core/project';
+import type { StudioDraft } from '../core/studio-model';
+export type { StudioDraft } from '../core/studio-model';
 
 /** One entry in the welcome screen's recent-project list. */
 export type RecentProject = {
@@ -104,8 +106,35 @@ export type CleanupAssetsPreview = {
   unusedAssets: UnusedAssetItem[];
   orphanFiles: OrphanAssetFile[];
   protectedCount: number;
+  /** 另有被「素材处理」草稿图片层引用而保留的原图数量（旧 UI 可忽略）。 */
+  studioProtectedCount?: number;
   totalBytes: number;
   dirty: boolean;
+};
+
+/** 「素材处理」处理稿列表项；不携带像素，打开时再按需读取。 */
+export type StudioDocumentSummary = {
+  id: string;
+  name: string;
+  updatedAt: string;
+};
+
+/** 发布成品的三种去向：新素材 / 更新已链接成品 / 另存拆件。 */
+export type StudioPublishMode = 'new' | 'update' | 'part';
+
+export type StudioPublishPayload = {
+  draft: StudioDraft;
+  /** 完整画布（或选区/图层）PNG data URL。 */
+  png: string;
+  name: string;
+  binId: string | null;
+  mode: StudioPublishMode;
+};
+
+export type StudioPublishResult = {
+  assetId: string;
+  /** 发布过程中被服务端校正（linkedAssetId / updatedAt）后的草稿。 */
+  draft: StudioDraft;
 };
 
 export type CleanupAssetsResult = {
@@ -169,6 +198,12 @@ export type StudioRequests = {
   'cleanup-assets-preview': { payload: void; result: CleanupAssetsPreview };
   'cleanup-assets': { payload: void; result: CleanupAssetsResult };
   approve: { payload: void; result: State };
+  'studio-list': { payload: void; result: StudioDocumentSummary[] };
+  'studio-open': { payload: { id: string }; result: StudioDraft };
+  'studio-save': { payload: StudioDraft; result: void };
+  'studio-delete': { payload: { id: string }; result: void };
+  'studio-publish': { payload: StudioPublishPayload; result: StudioPublishResult };
+  'studio-open-external': { payload: { assetId: string }; result: void };
 };
 
 export type StudioAction = keyof StudioRequests;
@@ -212,4 +247,14 @@ export type StudioBridge = {
   onLeaveRequest: (fn: (prompt: import('./leave').LeavePrompt) => void) => () => void;
   onLeaveResult: (fn: (result: import('./leave').LeaveResult) => void) => () => void;
   respondLeave: (id: string, choice: import('./leave').LeaveChoice) => void;
+  /**
+   * 渲染端处理稿脏状态上报。主进程用 `projectDirty || studioDirty` 决定
+   * 离开/切换工程时是否弹保存确认；保存完成后必须上报 false。
+   */
+  reportStudioDirty: (dirty: boolean) => void;
+  /**
+   * 主进程在离开确认的「保存」分支里请求渲染端先保存当前处理稿。
+   * 返回 `null` 表示保存成功，字符串为可展示错误；未注册时主进程视为失败。
+   */
+  registerStudioSaver: (save: () => Promise<string | null>) => () => void;
 };

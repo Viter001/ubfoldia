@@ -38,6 +38,8 @@ export function PageWorkspace({
   onImport,
   onImportFolder,
   onCleanupAssets,
+  onSendToStudio,
+  onOpenExternal,
   onJumpPage,
   playingId,
   onToggle,
@@ -71,6 +73,9 @@ export function PageWorkspace({
   onToggle: (id: string) => void;
   onJumpPage: (id: string) => void;
   onCleanupAssets?: () => void;
+  /** 素材库图片入口：送入素材处理 / 外部程序编辑（与素材处理工作区共用）。 */
+  onSendToStudio?: (assetId: string) => void;
+  onOpenExternal?: (assetId: string) => void;
   onPlay: (assetId: string) => void;
   onStop: () => void;
   onCommand: (command: Command) => void;
@@ -151,6 +156,8 @@ export function PageWorkspace({
             importPercent,
             playingId,
             onToggle,
+            onSendToStudio,
+            onOpenExternal,
           }}
           onAddImage={(id) => onAddLayer('image', id)}
           onAddAudio={(assetId) =>

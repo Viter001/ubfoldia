@@ -23,6 +23,10 @@ export type LeaveCoordinatorOptions = {
   sendResult: (result: LeaveResult) => void;
   id?: () => string;
   timeoutMs?: number;
+  /** 渲染端「素材处理」草稿是否未保存；与工程 dirty 一起决定是否弹窗。 */
+  studioDirty?: () => boolean;
+  /** 请求渲染端保存当前处理稿；失败必须 reject，让同一弹窗可重试。 */
+  saveStudio?: () => Promise<void>;
 };
 
 export const LEAVE_TIMEOUT = 5 * 60 * 1000;
@@ -98,14 +102,18 @@ export class LeaveCoordinator {
     this.waiters.clear();
   }
 
+  private dirty(): boolean {
+    return this.options.session.dirty() || (this.options.studioDirty?.() ?? false);
+  }
+
   async mayLeave(reason: LeaveReason): Promise<boolean> {
-    if (!this.options.session.dirty()) return true;
+    if (!this.dirty()) return true;
     if (this.leaveOpen) return false;
     this.leaveOpen = true;
     try {
       return await confirmLeave(
         {
-          isDirty: () => this.options.session.dirty(),
+          isDirty: () => this.dirty(),
           id: this.options.id ?? (() => crypto.randomUUID()),
           projectName: () => this.options.session.active().project.name,
           request: (prompt) => {
@@ -113,7 +121,14 @@ export class LeaveCoordinator {
             this.options.sendRequest(prompt);
           },
           nextChoice: (id) => this.nextChoice(id),
-          save: () => this.options.session.save(),
+          save: async () => {
+            if (this.options.studioDirty?.()) {
+              if (!this.options.saveStudio)
+                throw Error('当前没有可保存的素材处理稿，请先取消并手动保存');
+              await this.options.saveStudio();
+            }
+            if (this.options.session.dirty()) await this.options.session.save();
+          },
           notify: this.options.sendResult,
         },
         reason,

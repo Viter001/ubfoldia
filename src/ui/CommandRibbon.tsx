@@ -7,6 +7,7 @@ import { useShortcutHints } from './useShortcutHints';
 import { ThemeMenu } from './ThemeMenu';
 import type { ThemeId } from './themes';
 import { PageFrameControls } from './PageFrameControls';
+import { StudioLayoutControls } from './StudioLayoutControls';
 import type { WorkspaceController } from './useWorkspaceLayout';
 
 export type CommandRibbonProps = {
@@ -34,7 +35,13 @@ export type CommandRibbonProps = {
   importBusy?: boolean;
   onPreview: (id: string | null) => void;
   onShowFlow: () => void;
+  onShowStudio?: () => void;
   onShowPage: () => void;
+  /** 「素材处理」顶栏动作：新建处理稿 / 外部程序编辑 / 发布到素材库。 */
+  onNewDoc?: () => void;
+  onExternalEdit?: () => void;
+  onPublish?: () => void;
+  studioDirty?: boolean;
   onFit: () => void;
   onArrange: () => void;
   defaultCollapsed?: boolean;
@@ -72,7 +79,12 @@ export function CommandRibbon({
   importBusy = false,
   onPreview,
   onShowFlow,
+  onShowStudio,
   onShowPage,
+  onNewDoc,
+  onExternalEdit,
+  onPublish,
+  studioDirty = false,
   onFit,
   onArrange,
   workspaceControls,
@@ -213,7 +225,11 @@ export function CommandRibbon({
                 aria-label="面板分区"
               >
                 {workspace ? (
-                  <PageFrameControls workspace={workspace} mode={mode} />
+                  mode === 'studio' ? (
+                    <StudioLayoutControls workspace={workspace} />
+                  ) : (
+                    <PageFrameControls workspace={workspace} mode={mode} />
+                  )
                 ) : (
                   <small className="muted">页面分区控制不可用</small>
                 )}
@@ -278,6 +294,36 @@ export function CommandRibbon({
                 <span>适应画布</span>
               </button>
             </>
+          ) : mode === 'studio' ? (
+            <>
+              <button
+                type="button"
+                className="toolbar-btn accent-soft"
+                onClick={onNewDoc}
+                title="新建一份静态素材处理稿"
+              >
+                <Icon name="plus" size={13} />
+                <span>新建处理稿</span>
+              </button>
+              <button
+                type="button"
+                className="toolbar-btn"
+                onClick={onExternalEdit}
+                title="用外部程序打开当前图片的源文件并监听保存"
+              >
+                <Icon name="arrow-up-right" size={13} />
+                <span>外部编辑</span>
+              </button>
+              <button
+                type="button"
+                className="toolbar-btn subtle"
+                onClick={onPublish}
+                title="把当前处理稿发布或更新到素材库"
+              >
+                <Icon name="image" size={13} />
+                <span>发布到素材库</span>
+              </button>
+            </>
           ) : (
             <>
               <button
@@ -338,6 +384,18 @@ export function CommandRibbon({
             <span className="toolbar-sep" aria-hidden="true" />
             <strong title={page.name}>{page.name}</strong>
           </>
+        ) : mode === 'studio' ? (
+          <>
+            <button type="button" className="toolbar-btn" onClick={onShowFlow}>
+              <Icon name="arrow-left" size={13} />
+              <span>返回流程</span>
+            </button>
+            <span className="toolbar-sep" aria-hidden="true" />
+            <strong>素材处理</strong>
+            <span className="pill" aria-live="polite">
+              {studioDirty ? '未保存' : '已保存'}
+            </span>
+          </>
         ) : (
           <>
             <strong>流程工作区</strong>
@@ -356,6 +414,15 @@ export function CommandRibbon({
           >
             <Icon name="git-branch" size={13} />
             <span>流程编排</span>
+          </button>
+          <button
+            type="button"
+            className={mode === 'studio' ? 'active' : ''}
+            aria-pressed={mode === 'studio'}
+            onClick={onShowStudio}
+          >
+            <Icon name="palette" size={13} />
+            <span>素材处理</span>
           </button>
           <button
             type="button"

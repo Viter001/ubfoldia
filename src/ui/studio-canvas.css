@@ -1,0 +1,201 @@
+/*
+ * Static studio canvas (studio-canvas).
+ *
+ * One transparent viewport: checkerboard paper, the composited document
+ * canvas, the selection/grid overlay canvas and an SVG interaction layer.
+ * All hit testing happens on the viewport; the layers themselves never
+ * intercept pointer events.
+ */
+
+.studio-canvas-viewport {
+  position: relative;
+  display: block;
+  flex: 1 1 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+  outline: none;
+  touch-action: none;
+  user-select: none;
+}
+
+.studio-canvas-viewport:focus-visible {
+  outline: 1px solid var(--accent-border);
+  outline-offset: -1px;
+}
+
+.studio-canvas-paper {
+  position: absolute;
+  pointer-events: none;
+  box-shadow: var(--stage-shadow);
+  background-color: #ffffff;
+}
+
+.studio-canvas-paper.checkerboard {
+  background-color: #ffffff;
+  background-image: repeating-conic-gradient(
+    rgba(0, 0, 0, 0.12) 0% 25%,
+    rgba(255, 255, 255, 0.55) 0% 50%
+  );
+  background-size: 16px 16px;
+}
+
+.studio-canvas-surface {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.studio-canvas-selection {
+  pointer-events: none;
+}
+
+.studio-canvas-svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.studio-canvas-guide {
+  stroke: var(--snap-guide);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.9;
+}
+
+.studio-canvas-transform-outline {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.9;
+}
+
+.studio-canvas-transform-arm {
+  stroke: var(--accent);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.6;
+}
+
+.studio-canvas-handle {
+  fill: var(--panel);
+  stroke: var(--accent);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.studio-canvas-rotate-handle {
+  fill: var(--panel);
+  stroke: var(--accent);
+  stroke-width: 1.2;
+  vector-effect: non-scaling-stroke;
+}
+
+.studio-canvas-selection-box {
+  fill: none;
+  stroke: var(--signal);
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+  vector-effect: non-scaling-stroke;
+  animation: studio-canvas-ants 0.8s linear infinite;
+}
+
+.studio-canvas-marquee {
+  fill: rgba(74, 158, 255, 0.08);
+  stroke: #4a9eff;
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.studio-canvas-drop {
+  position: absolute;
+  pointer-events: none;
+  border: 1px dashed var(--accent);
+  background: var(--accent-soft);
+  border-radius: 2px;
+}
+
+.studio-canvas-text-editor {
+  position: absolute;
+  z-index: 3;
+  margin: 0;
+  padding: 2px 4px;
+  border: 1px solid var(--accent);
+  border-radius: 2px;
+  background: rgba(12, 13, 14, 0.72);
+  color: var(--text);
+  font-family: inherit;
+  line-height: 1.35;
+  resize: none;
+  outline: none;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+}
+
+.studio-canvas-readout {
+  position: absolute;
+  z-index: 4;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--hint-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.studio-canvas-notice {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border-radius: 4px;
+  background: var(--hint-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 11px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.studio-canvas-zoom {
+  position: absolute;
+  z-index: 2;
+  right: 10px;
+  bottom: 8px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--hint-bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.studio-canvas-viewport.panning {
+  cursor: grabbing !important;
+}
+
+.studio-canvas-viewport.drop-active .studio-canvas-paper {
+  outline: 1px dashed var(--accent-border);
+  outline-offset: 3px;
+}
+
+@keyframes studio-canvas-ants {
+  to {
+    stroke-dashoffset: -9;
+  }
+}

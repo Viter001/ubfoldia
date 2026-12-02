@@ -11,11 +11,20 @@ import type {
   StudioValue,
 } from '../shared/studio';
 import type { LeaveReason } from '../shared/leave';
+import type { StudioDraft } from '../core/studio-model';
 import type { AgentService } from './agent';
 import type { AssetService } from './assets';
 import { canonicalRecentPath } from './recent-projects';
 import type { RecentProjectsService } from './recent-store';
 import type { ProjectSession } from './session';
+import { StudioPublishService } from './studio-publish';
+import {
+  deleteStudioDocument,
+  listStudioDocuments,
+  loadStudioDraft,
+  saveStudioDraft,
+} from './studio-storage';
+import { checkedAssetPath } from './storage';
 import type { WorkOutputService } from './work-output';
 
 export type StudioDialogs = {
@@ -50,7 +59,33 @@ export type StudioRouterDeps = {
   publish: (options?: { broadcast?: boolean; refreshMedia?: boolean }) => Promise<State>;
   /** Relays import progress while the matching picker/import is still running. */
   progress?: (event: ImportProgress) => void;
+  /**
+   * 主进程外部软件往返服务。缺失时 `studio-open-external` 明确失败，
+   * 而不是静默打开任意路径。
+   */
+  externalWatch?: {
+    open(assetId: string, file: string): Promise<void>;
+    stop(assetId: string): void;
+    stopAll(): void;
+  };
+  /** 渲染端处理稿脏状态；切换工程成功后必须清零。 */
+  studioDirty?: { reset(): void };
 };
+
+function payloadString(payload: unknown, key: string): string {
+  const value =
+    payload && typeof payload === 'object' ? (payload as Record<string, unknown>)[key] : undefined;
+  if (typeof value !== 'string' || !value) throw Error('INVALID_STUDIO_PAYLOAD');
+  return value;
+}
+
+function readDraft(payload: unknown): StudioDraft {
+  if (!payload || typeof payload !== 'object') throw Error('INVALID_STUDIO_DRAFT');
+  const value = payload as { doc?: unknown; pixels?: unknown };
+  if (!value.doc || typeof value.pixels !== 'object' || value.pixels === null)
+    throw Error('INVALID_STUDIO_DRAFT');
+  return payload as StudioDraft;
+}
 
 function requestedPath(payload: unknown): string {
   if (typeof payload === 'string') return payload;
@@ -86,7 +121,15 @@ function newProjectInput(payload: unknown): NewProjectInput {
  * and agent transports before this router is called.
  */
 export class StudioRouter {
-  constructor(private readonly deps: StudioRouterDeps) {}
+  private readonly studioPublisher: StudioPublishService;
+
+  constructor(private readonly deps: StudioRouterDeps) {
+    this.studioPublisher = new StudioPublishService({
+      session: deps.session,
+      publish: deps.publish,
+      externalWatch: deps.externalWatch,
+    });
+  }
 
   async handle<A extends StudioAction>(
     action: A,
@@ -221,6 +264,42 @@ export class StudioRouter {
       }
       case 'work-reveal':
         return this.workOutput().revealLast();
+      case 'studio-list':
+        this.deps.session.active();
+        return listStudioDocuments(this.deps.session.projectRoot);
+      case 'studio-open': {
+        const id = payloadString(payload, 'id');
+        this.deps.session.active();
+        return loadStudioDraft(this.deps.session.projectRoot, id);
+      }
+      case 'studio-save': {
+        this.deps.session.active();
+        await saveStudioDraft(this.deps.session.projectRoot, readDraft(payload));
+        // 成功落盘即不再脏；渲染端稍后也会上报 false，主进程先清零避免竞态。
+        this.deps.studioDirty?.reset();
+        return undefined;
+      }
+      case 'studio-delete':
+        this.deps.session.active();
+        await deleteStudioDocument(this.deps.session.projectRoot, payloadString(payload, 'id'));
+        return undefined;
+      case 'studio-publish': {
+        this.deps.session.active();
+        const result = await this.studioPublisher.publish(payload);
+        this.deps.studioDirty?.reset();
+        return result;
+      }
+      case 'studio-open-external': {
+        const assetId = payloadString(payload, 'assetId');
+        const service = this.deps.session.active();
+        const asset = service.version.assets.find((item) => item.id === assetId);
+        if (!asset) throw Error('ASSET_NOT_FOUND');
+        if (asset.kind !== 'image' || !asset.mime.startsWith('image/')) throw Error('NOT_AN_IMAGE');
+        if (!this.deps.externalWatch) throw Error('UNSUPPORTED_EXTERNAL');
+        const file = await checkedAssetPath(this.deps.session.projectRoot, asset.path);
+        await this.deps.externalWatch.open(asset.id, file);
+        return undefined;
+      }
       default:
         throw Error('未知操作');
     }
@@ -245,6 +324,9 @@ export class StudioRouter {
    */
   private async completeSwitch(project: Project, dir: string) {
     this.deps.agent.reset();
+    // 旧工程的草稿脏状态与外部 watcher 都不属于新工程。
+    this.deps.studioDirty?.reset();
+    this.deps.externalWatch?.stopAll();
     this.deps.recent.clearWarning();
     try {
       await this.deps.recent.remember(project.name, dir);

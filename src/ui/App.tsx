@@ -21,12 +21,16 @@ import { ImportController, importProgressLabel, importProgressPercent } from './
 import { FlowWorkspace, type FlowInstance } from './FlowWorkspace';
 import { FlowInspector, type BatchPageDraft } from './FlowInspector';
 import { PageWorkspace } from './PageWorkspace';
+import { AssetsPanel } from './AssetsPanel';
 import { NewProjectDialog } from './NewProjectDialog';
 import { DeletePageDialog } from './DeletePageDialog';
 import { CleanupAssetsDialog } from './CleanupAssetsDialog';
 import { WorkExportDialog } from './WorkExportDialog';
 import { initialInteraction, interactionReducer } from './interaction';
 import { useStudioSession } from './useStudioSession';
+import { StudioWorkspace, type StudioWorkspaceHandle } from './StudioWorkspace';
+import { StudioFrame } from './StudioFrame';
+import './studio-integration.css';
 import { useLeaveDialog } from './useLeaveDialog';
 import { useAudition } from './useAudition';
 import { useFlowView } from './flow-view';
@@ -81,12 +85,77 @@ export function App() {
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const flowRef = useRef<FlowInstance | null>(null);
+  // 处理稿独立于工程 CommandService：引用常驻的 StudioWorkspace，模式切换不卸载也不丢草稿。
+  const studioRef = useRef<StudioWorkspaceHandle | null>(null);
+  const [studioStatus, setStudioStatus] = useState({
+    dirty: false,
+    canUndo: false,
+    canRedo: false,
+  });
   // Owned above the conditionally rendered canvas so pan/zoom and the one-shot
   // fit survive page-workspace and preview round trips.
   const flowView = useFlowView(project, viewportEpoch, mode === 'flow' && !preview);
   const audition = useAudition(project, setError);
   const stopAudition = audition.stop;
   const { leave, answer } = useLeaveDialog(setError);
+
+  // 工程身份变化时处理稿也会重挂载；先清掉旧的脏状态，避免误报离开确认。
+  useEffect(() => {
+    setStudioStatus({ dirty: false, canUndo: false, canRedo: false });
+  }, [project?.id]);
+
+  // 主进程用 projectDirty || studioDirty 决定关闭/切换工程是否弹保存确认。
+  useEffect(() => {
+    window.studio.reportStudioDirty?.(!!project && studioStatus.dirty);
+  }, [project?.id, studioStatus.dirty]);
+  useEffect(
+    () => () => {
+      window.studio.reportStudioDirty?.(false);
+    },
+    [],
+  );
+  // 离开确认的「保存」分支由主进程回调：先原子保存当前处理稿，再存工程。
+  useEffect(() => {
+    if (!window.studio.registerStudioSaver) return;
+    return window.studio.registerStudioSaver(async () => {
+      const handle = studioRef.current;
+      if (!handle) return null;
+      return (await handle.save()) ? null : '处理稿保存失败，请重试。';
+    });
+  }, []);
+
+  const saveAll = useCallback(async () => {
+    if (!project) return;
+    if (mode === 'studio') {
+      const saved = studioRef.current ? await studioRef.current.save() : true;
+      if (!saved) return;
+      if (state.dirty) void invoke('save');
+      return;
+    }
+    void invoke('save');
+  }, [project, mode, state.dirty, invoke]);
+  const undo = useCallback(() => {
+    if (mode === 'studio') studioRef.current?.undo();
+    else void invoke('undo');
+  }, [mode, invoke]);
+  const redo = useCallback(() => {
+    if (mode === 'studio') studioRef.current?.redo();
+    else void invoke('redo');
+  }, [mode, invoke]);
+  const showStudio = useCallback(() => {
+    stopAudition();
+    dispatch({ type: 'mode', mode: 'studio' });
+  }, [stopAudition]);
+  const sendToStudio = useCallback((assetId: string) => {
+    dispatch({ type: 'mode', mode: 'studio' });
+    studioRef.current?.sendImage(assetId);
+  }, []);
+  const openExternalAsset = useCallback(
+    (assetId: string) => {
+      void invoke('studio-open-external', { assetId });
+    },
+    [invoke],
+  );
 
   useEffect(
     () => window.studio.onImportProgress((progress) => importController.progress(progress)),
@@ -317,9 +386,11 @@ export function App() {
       if (intent === 'exit-preview') setPreview(null);
       else if (intent === 'new') openNew();
       else if (intent === 'open') void openProject();
-      else void invoke(intent);
+      else if (intent === 'save') void saveAll();
+      else if (intent === 'undo') undo();
+      else if (intent === 'redo') redo();
     },
-    [leave, preview, project, invoke, openNew, openProject],
+    [leave, preview, project, saveAll, undo, redo, openNew, openProject],
   );
   useEffect(() => {
     window.addEventListener('keydown', key);
@@ -420,7 +491,7 @@ export function App() {
         blurringField.current = null;
       }}
     >
-      <WindowTitleBar projectName={project?.name} dirty={state.dirty} />
+      <WindowTitleBar projectName={project?.name} dirty={state.dirty || studioStatus.dirty} />
       {(error || message) && (
         <div role="status" className={`banner ${error ? 'error' : ''}`}>
           <span>{error || message}</span>
@@ -470,26 +541,31 @@ export function App() {
             page={page ?? null}
             layer={layer ?? null}
             project={project}
-            canUndo={state.canUndo}
-            canRedo={state.canRedo}
+            canUndo={mode === 'studio' ? studioStatus.canUndo : state.canUndo}
+            canRedo={mode === 'studio' ? studioStatus.canRedo : state.canRedo}
             onCommand={command}
             onNew={openNew}
             onOpen={openProject}
-            onSave={() => void invoke('save')}
+            onSave={() => void saveAll()}
             onExport={() => setExportOpen(true)}
-            onUndo={() => void invoke('undo')}
-            onRedo={() => void invoke('redo')}
+            onUndo={undo}
+            onRedo={redo}
             onAddPage={addPage}
             onAddText={addText}
             onAddImage={addImage}
-            onImport={() => importAssets()}
-            onImportFolder={() => importAssetFolder()}
+            onImport={() => importAssets(null, mode !== 'studio')}
+            onImportFolder={() => importAssetFolder(null, mode !== 'studio')}
             importBusy={importView.busy}
             onPreview={start}
             onShowFlow={showFlow}
+            onShowStudio={showStudio}
             onShowPage={() => {
               if (page) dispatch({ type: 'mode', mode: 'page' });
             }}
+            onNewDoc={() => studioRef.current?.newDoc()}
+            onExternalEdit={() => studioRef.current?.openExternal()}
+            onPublish={() => studioRef.current?.publish()}
+            studioDirty={studioStatus.dirty}
             onFit={flowView.requestFit}
             onArrange={flowView.requestArrange}
           />
@@ -522,7 +598,7 @@ export function App() {
               />
               {flowGroup('right')}
             </WorkspaceFrame>
-          ) : (
+          ) : mode === 'page' ? (
             page && (
               <PageWorkspace
                 key={JSON.stringify([state.root, project.id])}
@@ -544,6 +620,8 @@ export function App() {
                 onAddLayer={addLayer}
                 onImport={(bin) => importAssets(bin, false)}
                 onImportFolder={(bin) => importAssetFolder(bin, false)}
+                onSendToStudio={sendToStudio}
+                onOpenExternal={openExternalAsset}
                 onCleanupAssets={async () => {
                   const previewResult = await invoke('cleanup-assets-preview');
                   if (previewResult) setCleanupPreview(previewResult);
@@ -556,6 +634,47 @@ export function App() {
                 onCommand={command}
               />
             )
+          ) : null}
+          {/*
+            处理稿工作区在工程打开期间常驻挂载：切去页面/流程再切回来时，
+            内存中的图层、像素与专属撤销栈保持原样。
+          */}
+          {project && (
+            <StudioFrame workspace={workspace} hidden={mode !== 'studio'}>
+              <StudioWorkspace
+                key={JSON.stringify([state.root, project.id])}
+                ref={studioRef}
+                project={project}
+                missing={state.missing}
+                active={mode === 'studio'}
+                onStatus={setStudioStatus}
+                onError={setError}
+                renderAssets={(onAddImage) => (
+                  <AssetsPanel
+                    project={project}
+                    missing={state.missing}
+                    playingId={null}
+                    onToggle={() => undefined}
+                    onImport={(bin) => importAssets(bin, false)}
+                    onImportFolder={(bin) => importAssetFolder(bin, false)}
+                    onCleanupAssets={async () => {
+                      const previewResult = await invoke('cleanup-assets-preview');
+                      if (previewResult) setCleanupPreview(previewResult);
+                    }}
+                    onAddImage={onAddImage}
+                    onAddAudio={() => undefined}
+                    onCommand={command}
+                    onJumpPage={edit}
+                    importBusy={importView.busy}
+                    importHint={importProgressLabel(importView)}
+                    importPercent={importProgressPercent(importView)}
+                    context="studio"
+                    onSendToStudio={sendToStudio}
+                    onOpenExternal={openExternalAsset}
+                  />
+                )}
+              />
+            </StudioFrame>
           )}
           <footer className="statusbar">
             <span>{state.root}</span>

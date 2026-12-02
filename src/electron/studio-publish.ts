@@ -1,0 +1,172 @@
+import { unlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { uid, type Asset } from '../core/project';
+import { parseStudioDocument } from '../core/studio-model';
+import type { State, StudioDraft, StudioPublishMode, StudioPublishResult } from '../shared/studio';
+import type { ProjectSession } from './session';
+import {
+  saveStudioDocumentMetadata,
+  saveStudioDraft,
+  pngSizeFromDataUrl,
+  versionedAssetPath,
+  writePublishedPng,
+} from './studio-storage';
+
+/**
+ * 「素材处理」成品发布（docs/design/asset-studio.md §5.5）。
+ *
+ * 三种模式共用一个入口：
+ * - new：写 `assets/<assetId>.png` → 主工程 `asset.add`（附 sourceDocId）；
+ *   若处理稿尚未绑定成品，则默认绑定这张新素材；
+ * - update：为已链接成品生成新的不可变版本化路径并 `asset.patch`，
+ *   Asset.id 保持不变，旧路径文件保留，撤销/重做都能恢复像素；
+ * - part：写新素材并加进素材库，但不改 linkedAssetId。
+ *
+ * 发布前先保存完整草稿（doc.json + 蒙版/补色），发布后清媒体缓存并广播一次
+ * 完整 State，使素材库、页面画布与阅读预览都按新 contentVersion 刷新。
+ */
+export type StudioPublishSession = Pick<
+  ProjectSession,
+  'active' | 'projectRoot' | 'clearMediaCache'
+>;
+
+export type StudioPublishDeps = {
+  session: StudioPublishSession;
+  publish: (options?: { broadcast?: boolean; refreshMedia?: boolean }) => Promise<State>;
+  /** 成品路径切换后，旧路径的外部监听必须释放。 */
+  externalWatch?: { stop(assetId: string): void };
+};
+
+const MODES = new Set<StudioPublishMode>(['new', 'update', 'part']);
+
+function requireObject(value: unknown, code: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error(code);
+  return value as Record<string, unknown>;
+}
+
+function readPayload(input: unknown): {
+  draft: StudioDraft;
+  png: string;
+  name: string;
+  binId: string | null;
+  mode: StudioPublishMode;
+} {
+  const value = requireObject(input, 'INVALID_STUDIO_PUBLISH');
+  const draft = value.draft as StudioDraft;
+  if (!draft || typeof draft !== 'object' || !draft.doc || typeof draft.pixels !== 'object')
+    throw Error('INVALID_STUDIO_DRAFT');
+  parseStudioDocument(draft.doc);
+  if (typeof value.png !== 'string' || !value.png) throw Error('INVALID_STUDIO_PNG');
+  if (typeof value.name !== 'string' || !value.name.trim() || value.name.length > 300)
+    throw Error('INVALID_ASSET_NAME');
+  if (value.binId !== null && (typeof value.binId !== 'string' || !value.binId))
+    throw Error('INVALID_BIN');
+  if (typeof value.mode !== 'string' || !MODES.has(value.mode as StudioPublishMode))
+    throw Error('INVALID_STUDIO_PUBLISH');
+  return {
+    draft,
+    png: value.png,
+    name: value.name.trim(),
+    binId: (value.binId as string | null) ?? null,
+    mode: value.mode as StudioPublishMode,
+  };
+}
+
+export class StudioPublishService {
+  constructor(private readonly deps: StudioPublishDeps) {}
+
+  async publish(input: unknown): Promise<StudioPublishResult> {
+    const { draft, png, name, binId, mode } = readPayload(input);
+    const session = this.deps.session;
+    const service = session.active();
+    const root = session.projectRoot;
+    const project = service.version;
+    if (binId !== null && !project.assetBins.some((bin) => bin.id === binId))
+      throw Error('INVALID_BIN');
+    const linked =
+      mode === 'update' && draft.doc.linkedAssetId
+        ? project.assets.find((asset) => asset.id === draft.doc.linkedAssetId)
+        : null;
+    if (mode === 'update' && (!linked || linked.kind !== 'image')) throw Error('STUDIO_NOT_LINKED');
+    // 成品发布只写 PNG；链接到 JPG/WebP 的素材不能把 PNG 字节写进原扩展名。
+    if (
+      linked &&
+      (linked.mime !== 'image/png' || !/^assets\/[a-zA-Z0-9_-]+\.png$/.test(linked.path))
+    )
+      throw Error('INVALID_ASSET_PATH');
+
+    // 先落盘完整草稿，避免发布成功但蒙版/补字仍留在内存里。
+    let saved = await saveStudioDraft(root, draft);
+    const size = pngSizeFromDataUrl(png);
+
+    if (mode === 'update' && linked) {
+      // 先停外部监听：版本化写入不应被自己的目录事件当成外部热刷新。
+      this.deps.externalWatch?.stop(linked.id);
+      const path = versionedAssetPath(linked);
+      await writePublishedPng(root, path, png);
+      try {
+        service.execute({
+          type: 'asset.patch',
+          assetId: linked.id,
+          patch: {
+            path,
+            width: size.width,
+            height: size.height,
+            contentVersion: (linked.contentVersion ?? 0) + 1,
+            sourceDocId: saved.id,
+          },
+        });
+      } catch (error) {
+        await removeQuietly(join(root, path));
+        throw error;
+      }
+      session.clearMediaCache();
+      await this.deps.publish({ broadcast: true, refreshMedia: true });
+      return { assetId: linked.id, draft: { doc: saved, pixels: draft.pixels } };
+    }
+
+    const assetId = uid();
+    const path = 'assets/' + assetId + '.png';
+    const asset: Asset = {
+      id: assetId,
+      name,
+      kind: 'image',
+      path,
+      mime: 'image/png',
+      width: size.width,
+      height: size.height,
+      contentVersion: 0,
+      sourceDocId: saved.id,
+      ...(binId === null ? {} : { binId }),
+    };
+    await writePublishedPng(root, path, png);
+    try {
+      service.execute({ type: 'asset.add', asset });
+    } catch (error) {
+      await removeQuietly(join(root, path));
+      throw error;
+    }
+
+    if (mode === 'new' && !saved.linkedAssetId) {
+      try {
+        saved = await saveStudioDocumentMetadata(root, { ...saved, linkedAssetId: assetId });
+      } catch (error) {
+        // 文档落盘失败时回滚素材库条目与文件，避免留下没有来源稿的成品。
+        try {
+          service.undo();
+        } catch {
+          // 回滚失败保留原始错误；文件单独删除。
+        }
+        await removeQuietly(join(root, path));
+        throw error;
+      }
+    }
+    session.clearMediaCache();
+    await this.deps.publish({ broadcast: true, refreshMedia: true });
+    return { assetId, draft: { doc: saved, pixels: draft.pixels } };
+  }
+}
+
+async function removeQuietly(path: string): Promise<void> {
+  await unlink(path).catch(() => {});
+}

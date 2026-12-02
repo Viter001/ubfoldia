@@ -33,6 +33,15 @@ export function registerStudioIpc(options: {
   flusher: FlushCoordinator;
   leave: LeaveCoordinator;
   router: StudioRouter;
+  /** 渲染端上报的素材处理稿脏状态。 */
+  studioDirty?: { set(dirty: boolean): void };
+  /** 离开确认「保存」分支等待渲染端处理稿保存结果。 */
+  studioSaver?: { settle(id: string, error?: string): void };
+  /**
+   * 离开保存屏障是否正在等待渲染端。此时 `studio-save` 若仍排进同一串行队列，
+   * 会与持队列的关闭/切换任务互相等待（渲染端保存永远轮不到），因此直接执行。
+   */
+  studioSavePending?: () => boolean;
 }) {
   options.ipcMain.handle('flush-editor-barrier', async (event, id) => {
     if (!options.trusted(event) || typeof id !== 'string') throw Error('INVALID_SENDER');
@@ -50,6 +59,21 @@ export function registerStudioIpc(options: {
     options.leave.respond(id, choice);
   });
 
+  // 处理稿脏状态与工程 dirty 分开记录：两者任一为真都要弹离开确认。
+  options.ipcMain.on('studio-dirty', (event, payload) => {
+    if (!options.trusted(event)) return;
+    const dirty =
+      payload && typeof payload === 'object' ? (payload as { dirty?: unknown }).dirty : undefined;
+    if (typeof dirty !== 'boolean') return;
+    options.studioDirty?.set(dirty);
+  });
+
+  // 渲染端完成主进程发起的「保存当前处理稿」请求；error 为可展示文本。
+  options.ipcMain.on('studio-save-done', (event, id, error) => {
+    if (!options.trusted(event) || typeof id !== 'string') return;
+    options.studioSaver?.settle(id, typeof error === 'string' ? error : undefined);
+  });
+
   // The renderer also locks both import entries. This guard is the second line
   // of defence: a request arriving while the picker/import is active is
   // rejected immediately instead of waiting in the queue and opening a dialog
@@ -62,7 +86,14 @@ export function registerStudioIpc(options: {
     if (isImport) importRunning = true;
     try {
       if (typeof action === 'string' && FLUSH_ACTIONS.has(action)) await options.flusher.flush();
-      const value = await options.queue.run(() => options.router.dispatch(action, payload));
+      // 处理稿保存成功后宿主还会刷新 studio-list；两者都必须绕过被离开任务占用的队列。
+      const bypassQueue =
+        typeof action === 'string' &&
+        action.startsWith('studio-') &&
+        options.studioSavePending?.() === true;
+      const value = bypassQueue
+        ? await options.router.dispatch(action, payload)
+        : await options.queue.run(() => options.router.dispatch(action, payload));
       return { ok: true, value };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };

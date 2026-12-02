@@ -1,0 +1,223 @@
+.studio-workspace {
+  display: grid;
+  grid-template-columns: 44px var(--studio-left, 210px) minmax(0, 1fr) var(--studio-right, 265px);
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--panel);
+  color: var(--text);
+}
+.studio-workspace[hidden] {
+  display: none;
+}
+.studio-tools,
+.studio-left,
+.studio-right,
+.studio-center {
+  min-width: 0;
+  min-height: 0;
+}
+.studio-tools,
+.studio-left,
+.studio-right {
+  overflow: auto;
+}
+.studio-tools,
+.studio-left {
+  border-right: 1px solid var(--border);
+}
+.studio-tools {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 0;
+}
+.studio-tools button {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  font-size: 17px;
+}
+.studio-workspace button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.studio-tabs,
+.studio-actions,
+.studio-center header,
+.studio-dialog header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.studio-tabs,
+.studio-list {
+  padding: 7px;
+}
+.studio-tabs {
+  border-bottom: 1px solid var(--border);
+}
+.studio-list,
+.studio-dialog form {
+  display: grid;
+  gap: 8px;
+}
+.studio-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+.studio-row button:first-child {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio-center {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+.studio-center header {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+.studio-center header strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 26ch;
+  white-space: nowrap;
+}
+.studio-center header small {
+  color: var(--muted);
+  margin-right: auto;
+}
+.studio-center output {
+  padding: 4px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.studio-empty {
+  flex: 1;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  text-align: center;
+  background: var(--input-bg);
+  padding: 16px;
+}
+.studio-empty h2,
+.studio-empty p {
+  margin: 0 0 12px;
+}
+.studio-right {
+  border-left: 1px solid var(--border);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.studio-right h3,
+.studio-dialog h3 {
+  font-size: 14px;
+  margin: 4px 0;
+}
+.studio-right h3:not(:first-child) {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.studio-field {
+  display: grid;
+  grid-template-columns: minmax(44px, 0.9fr) minmax(0, 1.25fr);
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+.studio-field input,
+.studio-field textarea,
+.studio-field select {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+.studio-field input[type='color'] {
+  height: 25px;
+}
+.studio-pairs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.studio-inspector-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.studio-color {
+  display: flex;
+  gap: 5px;
+}
+.studio-color .studio-field {
+  flex: 1;
+}
+.studio-workspace details > summary {
+  cursor: pointer;
+  padding: 3px 0;
+}
+.studio-workspace details[open] > summary {
+  margin-bottom: 5px;
+}
+.studio-dialog {
+  width: min(350px, 90vw);
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 18px;
+}
+.studio-dialog::backdrop {
+  background: #0006;
+}
+.studio-dialog[open] {
+  display: grid;
+  gap: 12px;
+}
+.studio-dialog header {
+  justify-content: space-between;
+}
+@media (max-width: 1000px) {
+  .studio-workspace {
+    grid-template-columns: 40px var(--studio-left, 150px) minmax(0, 1fr) var(--studio-right, 210px);
+  }
+}
+
+.studio-workspace > .studio-tools {
+  grid-column: 1;
+  grid-row: 1;
+}
+.studio-workspace > .studio-left {
+  grid-column: 2;
+  grid-row: 1;
+}
+.studio-workspace > .studio-center {
+  grid-column: 3;
+  grid-row: 1;
+}
+.studio-workspace > .studio-right {
+  grid-column: 4;
+  grid-row: 1;
+}
+.studio-workspace aside[hidden] {
+  display: none;
+}

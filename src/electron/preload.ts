@@ -25,6 +25,23 @@ ipcRenderer.on('flush-editor', async (_, requestId: string) => {
   }
 });
 
+// The main process can ask the renderer to save the open studio draft before a
+// leave/save decision. Unregistered means there is nothing to save; response is
+// still sent so the main process never hangs.
+let studioSaver: (() => Promise<string | null>) | undefined;
+ipcRenderer.on('studio-save-request', async (_, requestId: string) => {
+  try {
+    const error = studioSaver ? await studioSaver() : '当前没有可保存的素材处理稿';
+    ipcRenderer.send('studio-save-done', requestId, error || undefined);
+  } catch (error) {
+    ipcRenderer.send(
+      'studio-save-done',
+      requestId,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+});
+
 const stateListeners = new Set<(state: State) => void>();
 // Every full state enters through one gate: the invoke response for the same
 // renderer, or a push from an Agent/startup/cancelled dialog.
@@ -68,4 +85,12 @@ contextBridge.exposeInMainWorld('studio', {
   onLeaveRequest: (callback: (prompt: LeavePrompt) => void) => listen('leave-request', callback),
   onLeaveResult: (callback: (result: LeaveResult) => void) => listen('leave-result', callback),
   respondLeave: (id: string, choice: LeaveChoice) => ipcRenderer.send('leave-response', id, choice),
+  reportStudioDirty: (dirty: boolean) =>
+    ipcRenderer.send('studio-dirty', { dirty: dirty === true }),
+  registerStudioSaver: (save: () => Promise<string | null>) => {
+    studioSaver = save;
+    return () => {
+      if (studioSaver === save) studioSaver = undefined;
+    };
+  },
 });

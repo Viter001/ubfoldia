@@ -38,6 +38,14 @@ type Props = ImportProgressProps & {
   onAddAudio: (id: string) => void;
   onCommand: (c: Command) => void;
   onJumpPage: (id: string) => void;
+  /**
+   * 「素材处理」中的素材库禁音频试听与动态插入；默认按页面编辑处理。
+   */
+  context?: 'page' | 'studio';
+  /** 仅图片：切到素材处理并按 sourceDocId 打开/新建处理稿。 */
+  onSendToStudio?: (id: string) => void;
+  /** 仅图片：用系统默认图片程序打开源文件并开启热刷新。 */
+  onOpenExternal?: (id: string) => void;
 };
 const prefKey = 'ubfoldia.assets.view.v1';
 const sorts = { order: '导入顺序', name: '名称', kind: '类型', metric: '规格' } as const;
@@ -83,6 +91,7 @@ type Action =
 export function AssetsPanel(p: Props) {
   const { project, onCommand } = p,
     bins = project.assetBins;
+  const studio = p.context === 'studio';
   const [pref, setPref] = useState(preferences),
     [active, setActive] = useState<string | null>(null),
     [query, setQuery] = useState('');
@@ -236,8 +245,12 @@ export function AssetsPanel(p: Props) {
       setAction({ kind: 'refs', id, ids: [id] });
       return;
     }
-    if (a.kind === 'audio') p.onToggle(id);
-    else p.onAddImage(id);
+    if (a.kind === 'audio') {
+      // 素材处理不提供试听：音频只在页面编辑里参与时间线。
+      if (!studio) p.onToggle(id);
+      return;
+    }
+    p.onAddImage(id);
   }
   function submitName() {
     const name = draft.trim();
@@ -598,6 +611,7 @@ export function AssetsPanel(p: Props) {
               {action.kind === 'menu' && (
                 <>
                   <button
+                    disabled={!isBin && studio && assetMap.get(item.id)?.kind === 'audio'}
                     onClick={() => {
                       setAction(null);
                       activateItem(item.id);
@@ -606,13 +620,17 @@ export function AssetsPanel(p: Props) {
                     {isBin
                       ? '打开'
                       : assetMap.get(item.id)?.kind === 'audio'
-                        ? p.playingId === item.id
-                          ? '停止试听'
-                          : '播放试听'
-                        : '添加到当前页'}
+                        ? studio
+                          ? '素材处理中不支持试听'
+                          : p.playingId === item.id
+                            ? '停止试听'
+                            : '播放试听'
+                        : studio
+                          ? '放入当前处理稿'
+                          : '添加到当前页'}
                   </button>
                   {isBin && <button onClick={() => add(item.id)}>新建子素材箱</button>}
-                  {assetMap.get(item.id)?.kind === 'audio' && (
+                  {assetMap.get(item.id)?.kind === 'audio' && !studio && (
                     <button
                       disabled={missing.has(item.id)}
                       onClick={() => {
@@ -623,6 +641,32 @@ export function AssetsPanel(p: Props) {
                       添加到当前播放头音轨
                     </button>
                   )}
+                  {!isBin &&
+                    assetMap.get(item.id)?.kind === 'image' &&
+                    !missing.has(item.id) &&
+                    p.onSendToStudio && (
+                      <button
+                        onClick={() => {
+                          p.onSendToStudio?.(item.id);
+                          setAction(null);
+                        }}
+                      >
+                        送入素材处理
+                      </button>
+                    )}
+                  {!isBin &&
+                    assetMap.get(item.id)?.kind === 'image' &&
+                    !missing.has(item.id) &&
+                    p.onOpenExternal && (
+                      <button
+                        onClick={() => {
+                          p.onOpenExternal?.(item.id);
+                          setAction(null);
+                        }}
+                      >
+                        在外部程序中编辑
+                      </button>
+                    )}
                   <button onClick={() => open('rename', item.id)}>重命名</button>
                   <button onClick={() => open('move', item.id)}>移动到素材箱</button>
                   {!isBin && <button onClick={() => open('refs', item.id)}>查看引用页面</button>}
@@ -782,20 +826,28 @@ export function AssetsPanel(p: Props) {
                   </small>
                   <div className="assets-quick">
                     <button
-                      disabled={missing.has(a.id) && p.playingId !== a.id}
+                      disabled={missing.has(a.id) || (studio && a.kind === 'audio')}
                       aria-label={
                         a.kind === 'image'
-                          ? '添加到页面'
-                          : p.playingId === a.id
-                            ? '停止试听'
-                            : '试听'
+                          ? studio
+                            ? '放入当前处理稿'
+                            : '添加到页面'
+                          : studio
+                            ? '素材处理中不支持试听'
+                            : p.playingId === a.id
+                              ? '停止试听'
+                              : '试听'
                       }
                       title={
                         a.kind === 'image'
-                          ? '添加到页面'
-                          : p.playingId === a.id
-                            ? '停止试听'
-                            : '试听'
+                          ? studio
+                            ? '放入当前处理稿'
+                            : '添加到页面'
+                          : studio
+                            ? '素材处理中不支持试听'
+                            : p.playingId === a.id
+                              ? '停止试听'
+                              : '试听'
                       }
                       onDoubleClick={(e) => e.stopPropagation()}
                       onClick={(e) => {
@@ -803,7 +855,7 @@ export function AssetsPanel(p: Props) {
                         activateItem(a.id);
                       }}
                     >
-                      {a.kind === 'image' ? '＋' : p.playingId === a.id ? '■' : '▶'}
+                      {a.kind === 'image' ? '＋' : studio ? '♫' : p.playingId === a.id ? '■' : '▶'}
                     </button>
                     {more(a.id)}
                   </div>

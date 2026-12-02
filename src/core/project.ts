@@ -390,6 +390,10 @@ const asset = z
     width: number.positive().optional(),
     height: number.positive().optional(),
     duration: number.nonnegative().optional(),
+    /** 由「素材处理」处理稿发布时记录来源稿 ID，用于回稿再编辑与更新成品。 */
+    sourceDocId: id.optional(),
+    /** 原地更新成品或外部热刷新时递增，用于刷新渲染层图片缓存。 */
+    contentVersion: z.number().int().nonnegative().optional(),
   })
   .strict();
 export const projectSchema = z
@@ -566,7 +570,16 @@ const commandSchema = z.discriminatedUnion('type', [
       type: z.literal('asset.patch'),
       assetId: id,
       patch: z
-        .object({ name: z.string().min(1).max(300), binId: id.nullable() })
+        .object({
+          name: z.string().min(1).max(300),
+          binId: id.nullable(),
+          /** 成品更新时允许切换为新的不可变版本化文件路径（保留旧文件供撤销）。 */
+          path: z.string().regex(/^assets\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|mp3|wav|m4a)$/),
+          width: number.positive(),
+          height: number.positive(),
+          contentVersion: z.number().int().nonnegative(),
+          sourceDocId: id,
+        })
         .partial()
         .strict(),
     })
@@ -866,7 +879,19 @@ export type Command =
   | { type: 'bins.add'; bins: Array<{ id: string; name: string; parentId: string | null }> }
   | { type: 'bin.patch'; binId: string; patch: { name?: string; parentId?: string | null } }
   | { type: 'bin.delete'; binId: string }
-  | { type: 'asset.patch'; assetId: string; patch: { name?: string; binId?: string | null } }
+  | {
+      type: 'asset.patch';
+      assetId: string;
+      patch: {
+        name?: string;
+        binId?: string | null;
+        path?: string;
+        width?: number;
+        height?: number;
+        contentVersion?: number;
+        sourceDocId?: string;
+      };
+    }
   | { type: 'asset.move'; assetIds: string[]; binId: string | null }
   | { type: 'asset.delete'; assetIds: string[] }
   | { type: 'asset.add'; asset: Asset }
@@ -2032,6 +2057,13 @@ export class CommandService {
           if (command.patch.binId !== null) requireBin(p.assetBins, command.patch.binId);
           next.binId = command.patch.binId;
         }
+        // 成品更新只改这一条素材；旧版本文件留在 assets/ 供撤销/重做恢复像素。
+        if (command.patch.path !== undefined) next.path = command.patch.path;
+        if (command.patch.width !== undefined) next.width = command.patch.width;
+        if (command.patch.height !== undefined) next.height = command.patch.height;
+        if (command.patch.contentVersion !== undefined)
+          next.contentVersion = command.patch.contentVersion;
+        if (command.patch.sourceDocId !== undefined) next.sourceDocId = command.patch.sourceDocId;
         p.assets = p.assets.map((item) => (item.id === asset.id ? next : item));
         resultId = asset.id;
         break;

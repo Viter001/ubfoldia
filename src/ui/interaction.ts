@@ -2,7 +2,7 @@ import type { Project } from '../core/project';
 
 export const COMMAND_GROUPS = ['文件', '开始', '插入', '面板', '转场', '动画', '视图'] as const;
 export type CommandGroup = (typeof COMMAND_GROUPS)[number];
-export type WorkspaceMode = 'flow' | 'page';
+export type WorkspaceMode = 'flow' | 'page' | 'studio';
 export type LibraryTab = 'layers' | 'assets';
 
 /**
@@ -83,12 +83,15 @@ function sameProject(state: InteractionState, project: Project): InteractionStat
   if (pageId && !selectedPageIds.includes(pageId)) selectedPageIds = [...selectedPageIds, pageId];
 
   if (!pageId) {
+    // 「素材处理」不依赖页面：工程状态广播（保存/发布/热刷新）不能把用户踢回流程，
+    // 否则每次状态同步都会卸载当前编辑上下文。
+    const mode = state.mode === 'studio' ? 'studio' : 'flow';
     if (
       !state.pageId &&
       !state.layerId &&
       !state.edgeId &&
       !state.selectedPageIds.length &&
-      state.mode === 'flow'
+      state.mode === mode
     )
       return state;
     return {
@@ -97,7 +100,7 @@ function sameProject(state: InteractionState, project: Project): InteractionStat
       selectedPageIds: [],
       layerId: '',
       edgeId: '',
-      mode: 'flow',
+      mode,
     };
   }
 

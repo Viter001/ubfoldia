@@ -24,6 +24,8 @@ import { AgentService } from './agent';
 import { StudioRouter } from './router';
 import { registerStudioIpc } from './ipc';
 import { WorkOutputService } from './work-output';
+import { ExternalWatchService } from './external-watch';
+import { StudioDirtyState, StudioSaveCoordinator } from './studio-dirty';
 import { agentPipePath, startAgentTransport, writeAgentEndpoint } from './agent-server';
 import { migrateLegacyUserData } from './migration';
 import type { ImportProgress, State } from '../shared/studio';
@@ -36,7 +38,15 @@ if (process.env.STUDIO_USER_DATA) {
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'book-asset',
-    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+    // corsEnabled 让渲染端 <img crossOrigin="anonymous"> 拿到未污染画布，
+    // 素材处理的发布/抠图/吸管才能读取像素（见 canvas handoff 的阻塞风险）。
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true,
+    },
   },
 ]);
 
@@ -156,6 +166,11 @@ else {
         isAvailable: () => !!win && !win.isDestroyed() && !win.webContents.isDestroyed(),
         send: (id) => win.webContents.send('flush-editor', id),
       });
+      const studioDirty = new StudioDirtyState();
+      const studioSaver = new StudioSaveCoordinator({
+        isAvailable: () => !!win && !win.isDestroyed() && !win.webContents.isDestroyed(),
+        send: (id) => win.webContents.send('studio-save-request', id),
+      });
 
       const sendLeaveResult = (result: LeaveResult) => {
         if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
@@ -173,6 +188,12 @@ else {
           win.webContents.send('leave-request', prompt);
         },
         sendResult: sendLeaveResult,
+        studioDirty: () => studioDirty.dirty,
+        // 先让渲染端把当前处理稿（含蒙版/补色）落盘，再保存工程。
+        saveStudio: async () => {
+          await studioSaver.flush();
+          studioDirty.reset();
+        },
       });
 
       const sendImportProgress = (progress: ImportProgress) => {
@@ -202,6 +223,12 @@ else {
         return snapshot;
       }
 
+      const externalWatch = new ExternalWatchService({
+        session,
+        decoder: mediaDecoder,
+        publish,
+        openPath: (path) => shell.openPath(path),
+      });
       const agent = new AgentService({ session, assets, publish });
       const pick = async (options: Electron.OpenDialogOptions) => {
         const result = await dialog.showOpenDialog(win, options);
@@ -243,6 +270,8 @@ else {
         work,
         publish,
         progress: sendImportProgress,
+        externalWatch,
+        studioDirty,
         dialogs: {
           pickNewProjectDirectory: async () =>
             (
@@ -291,8 +320,18 @@ else {
       protocol.handle('book-asset', async (request) => {
         const u = new URL(request.url),
           path = await session.mediaPath(u.hostname + u.pathname);
-        if (!path) return new Response('missing', { status: 404 });
-        return electronNet.fetch(pathToFileURL(path).href);
+        const allow = { 'Access-Control-Allow-Origin': '*' };
+        if (!path) return new Response('missing', { status: 404, headers: allow });
+        const response = await electronNet.fetch(pathToFileURL(path).href);
+        // 渲染端画布以 crossOrigin='anonymous' 取图；没有 ACAO 会污染画布，
+        // 使发布 PNG / 魔棒 / 吸管无法读取像素。
+        const headers = new Headers(response.headers);
+        for (const [name, value] of Object.entries(allow)) headers.set(name, value);
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        });
       });
 
       const trusted = (event: { sender: unknown; senderFrame: unknown }) =>
@@ -308,6 +347,9 @@ else {
       const rendererGone = () => {
         leave.markRendererGone();
         flusher.cancelAll('窗口不可用，未执行保存或关闭');
+        studioSaver.cancelAll('窗口不可用，未保存素材处理稿');
+        studioDirty.reset();
+        externalWatch.stopAll();
       };
       win.webContents.on('render-process-gone', rendererGone);
       win.webContents.on('destroyed', rendererGone);
@@ -337,7 +379,17 @@ else {
         }
       });
 
-      registerStudioIpc({ ipcMain, trusted, queue, flusher, leave, router });
+      registerStudioIpc({
+        ipcMain,
+        trusted,
+        queue,
+        flusher,
+        leave,
+        router,
+        studioDirty,
+        studioSaver,
+        studioSavePending: () => studioSaver.pending > 0,
+      });
 
       let closing = false;
       let closePending = false;
@@ -398,6 +450,7 @@ else {
       server.on('error', (e) => console.error('Agent bridge:', e));
       app.on('before-quit', () => {
         server.close();
+        externalWatch.stopAll();
         decoderChannel.port1.close();
         if (decoder && !decoder.isDestroyed()) decoder.destroy();
       });

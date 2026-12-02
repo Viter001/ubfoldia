@@ -62,6 +62,12 @@ export function CleanupAssetsDialog({
             个素材仍在本次撤销/重做历史中被页面引用，已自动保留；保存并重开工程后可再次清理。
           </p>
         )}
+        {!!preview.studioProtectedCount && (
+          <p className="help">
+            另有 {preview.studioProtectedCount}{' '}
+            个素材被「素材处理」处理稿引用，已自动保留；删除对应处理稿后才会计入可清理范围。
+          </p>
+        )}
         <div className="row end">
           <button type="button" disabled={busy} onClick={onCancel}>
             {totalCount === 0 ? '关闭' : '取消'}

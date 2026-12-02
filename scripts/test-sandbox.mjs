@@ -1,11 +1,16 @@
 import './ts-loader.mjs';
 import { existsSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { mkdir, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { run } from 'node:test';
 import { spec } from 'node:test/reporters';
 
 const root = resolve('.');
+const temp = resolve(root, process.env.STUDIO_TEST_TEMP || 'node_modules/.cache/test-temp');
+await mkdir(temp, { recursive: true });
+process.env.TEMP = temp;
+process.env.TMP = temp;
+process.env.TMPDIR = temp;
 const cliArgs = process.argv.slice(2);
 let files;
 

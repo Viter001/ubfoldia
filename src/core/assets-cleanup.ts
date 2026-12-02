@@ -51,19 +51,27 @@ export function assetUsageInPages(pages: readonly Page[]): Map<string, AssetUsag
 export type UnusedAssetScan = {
   unused: Asset[];
   protectedByHistory: Asset[];
+  /** 被「素材处理」草稿图片层引用的原图素材（即使未上页面也保留）。 */
+  protectedByStudio: Asset[];
   protectedAssetPaths: Set<string>;
 };
 
 /**
  * Classifies project assets into safe-to-prune entries vs entries still needed
- * by undo/redo history, and collects every disk path that must stay untouched.
+ * by studio drafts or undo/redo history, and collects every disk path that must
+ * stay untouched.
+ *
+ * `studioAssetIds` 是主进程从 `studio/<docId>/doc.json` 汇总出的引用集合；它必须
+ * 先于撤销历史判断，避免同一素材被两个保护原因重复计数。
  */
 export function scanUnusedAssets({
   current,
   history = [],
+  studioAssetIds = new Set<string>(),
 }: {
   current: Project;
   history?: readonly Project[];
+  studioAssetIds?: ReadonlySet<string>;
 }): UnusedAssetScan {
   const usedInCurrent = referencedAssetIdsInPages(current.pages);
   const usedInHistory = new Set<string>();
@@ -73,11 +81,13 @@ export function scanUnusedAssets({
 
   const unused: Asset[] = [];
   const protectedByHistory: Asset[] = [];
+  const protectedByStudio: Asset[] = [];
   const unusedIds = new Set<string>();
 
   for (const asset of current.assets) {
     if (usedInCurrent.has(asset.id)) continue;
-    if (usedInHistory.has(asset.id)) protectedByHistory.push(asset);
+    if (studioAssetIds.has(asset.id)) protectedByStudio.push(asset);
+    else if (usedInHistory.has(asset.id)) protectedByHistory.push(asset);
     else {
       unused.push(asset);
       unusedIds.add(asset.id);
@@ -96,5 +106,5 @@ export function scanUnusedAssets({
     }
   }
 
-  return { unused, protectedByHistory, protectedAssetPaths };
+  return { unused, protectedByHistory, protectedByStudio, protectedAssetPaths };
 }

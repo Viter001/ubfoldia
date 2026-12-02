@@ -13,6 +13,7 @@ import type {
   UnusedAssetItem,
 } from '../shared/studio';
 import type { ProjectSession } from './session';
+import { readStudioReferencedAssetIds } from './studio-storage';
 
 export type MediaDecoder = {
   decodeImage(bytes: Buffer, mime: string): Promise<{ width: number; height: number }>;
@@ -299,9 +300,13 @@ export class AssetService {
   private async inspectCleanup() {
     const service = this.deps.session.active();
     const root = this.deps.session.projectRoot;
+    // 处理稿图片层引用的原图必须先于清理扫描读取；文档损坏时直接失败，
+    // 绝不在无法确认引用关系的情况下删除素材。
+    const studioAssetIds = await readStudioReferencedAssetIds(root);
     const scan = scanUnusedAssets({
       current: service.version,
       history: service.historyVersions,
+      studioAssetIds,
     });
     const diskFiles = new Map<string, { actual: string; size: number }>();
     try {
@@ -349,6 +354,7 @@ export class AssetService {
       unusedAssets,
       orphanFiles,
       protectedCount: scan.protectedByHistory.length,
+      studioProtectedCount: scan.protectedByStudio.length,
       totalBytes,
       dirty: this.deps.session.dirty(),
       targetPaths,
@@ -356,9 +362,9 @@ export class AssetService {
   }
 
   async previewCleanup(): Promise<CleanupAssetsPreview> {
-    const { unusedAssets, orphanFiles, protectedCount, totalBytes, dirty } =
+    const { unusedAssets, orphanFiles, protectedCount, studioProtectedCount, totalBytes, dirty } =
       await this.inspectCleanup();
-    return { unusedAssets, orphanFiles, protectedCount, totalBytes, dirty };
+    return { unusedAssets, orphanFiles, protectedCount, studioProtectedCount, totalBytes, dirty };
   }
 
   async cleanupUnused(): Promise<{

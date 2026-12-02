@@ -184,6 +184,18 @@ try {
         },
       });
     });
+    // Deliver the fixture server's exact bytes when the desktop HTTP stack injects
+    // third-party scripts. The external-request assertion below stays active.
+    if (protocol === 'http' && process.env.WORK_EXACT_HTTP_FIXTURE === '1') {
+      await page.route(new URL(url).origin + '/**', async (route) => {
+        const response = await fetch(route.request().url());
+        await route.fulfill({
+          status: response.status,
+          contentType: response.headers.get('content-type') || 'application/octet-stream',
+          body: Buffer.from(await response.arrayBuffer()),
+        });
+      });
+    }
     await page.goto(url);
     await page.getByRole('button', { name: '开始阅读' }).click();
     await page.waitForFunction(

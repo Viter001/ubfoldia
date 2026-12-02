@@ -12,7 +12,7 @@ import {
   type LabPanel,
 } from './panel-lab';
 import { H_REGION_ORDER, type HRegionKey } from './hFrame';
-export type WorkspaceMode = 'page' | 'flow';
+export type WorkspaceMode = 'page' | 'flow' | 'studio';
 export type PanelSide = 'left' | 'right' | 'bottom';
 export type PanelPlacement = PanelSide | 'hidden';
 
@@ -73,10 +73,12 @@ const MODE_PANELS: Record<WorkspaceMode, ReadonlySet<string>> = {
   flow: new Set(
     PANEL_REGISTRY.filter((panel) => panel.modes.includes('flow')).map((panel) => panel.id),
   ),
+  // 「素材处理」是固定三栏工作区（工具条/处理稿/属性），不参与标签面板注册表。
+  studio: new Set<string>(),
 };
 
 export function isWorkspaceMode(value: unknown): value is WorkspaceMode {
-  return value === 'page' || value === 'flow';
+  return value === 'page' || value === 'flow' || value === 'studio';
 }
 
 const PAGE_LEFT = ['layers', 'assets'];
@@ -99,17 +101,19 @@ const isPinnedBottom = (id: string): boolean => PINNED_BOTTOM_IDS.has(id);
 
 export const defaults = (mode: WorkspaceMode): WorkspaceLayout => {
   const flow = mode === 'flow';
+  const studio = mode === 'studio';
   const layout: WorkspaceLayout = {
-    leftWidth: 240,
-    rightWidth: 320,
+    // 素材处理的左右栏宽与 studio.css 的缺省值一致；它不承载标签面板。
+    leftWidth: studio ? 210 : 240,
+    rightWidth: studio ? 265 : 320,
     leftCollapsed: false,
     rightCollapsed: false,
-    leftPanels: [...(flow ? FLOW_LEFT : PAGE_LEFT)],
-    rightPanels: [...(flow ? FLOW_RIGHT : PAGE_RIGHT)],
-    leftTab: flow ? '' : 'layers',
-    rightTab: 'page',
+    leftPanels: studio ? [] : [...(flow ? FLOW_LEFT : PAGE_LEFT)],
+    rightPanels: studio ? [] : [...(flow ? FLOW_RIGHT : PAGE_RIGHT)],
+    leftTab: flow || studio ? '' : 'layers',
+    rightTab: studio ? '' : 'page',
   };
-  if (!flow) {
+  if (mode === 'page') {
     layout.bottomPanels = [...PAGE_BOTTOM];
     layout.bottomTab = 'timeline';
   }
@@ -564,8 +568,11 @@ export type WorkspaceStore = {
   version: 2;
   page: WorkspaceLayout;
   flow: WorkspaceLayout;
+  /** 「素材处理」独立布局；旧配置缺失时回退到 defaults('studio')。 */
+  studio: WorkspaceLayout;
   presets: Preset[];
-  activePreset: Record<WorkspaceMode, string>;
+  /** 内置预设只覆盖 page/flow；studio 没有默认预设。 */
+  activePreset: Partial<Record<WorkspaceMode, string>>;
   lastMode: WorkspaceMode;
 };
 
@@ -611,6 +618,7 @@ export function factoryLayouts(): WorkspaceStore {
     version: 2,
     page: defaults('page'),
     flow: defaults('flow'),
+    studio: defaults('studio'),
     presets: builtinPresets(),
     activePreset: { page: 'edit', flow: 'flow' },
     lastMode: 'flow',
@@ -686,7 +694,10 @@ function normalizePresets(raw: unknown): Preset[] {
   return [...builtins, ...custom];
 }
 
-function normalizeActivePreset(raw: unknown, presets: Preset[]): Record<WorkspaceMode, string> {
+function normalizeActivePreset(
+  raw: unknown,
+  presets: Preset[],
+): Partial<Record<WorkspaceMode, string>> {
   const value = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const pick = (mode: WorkspaceMode): string => {
     const id = value[mode];
@@ -707,6 +718,7 @@ function normalizeStore(raw: Record<string, unknown>): WorkspaceStore {
     version: 2,
     page: normalizeLayout(raw.page, 'page'),
     flow: normalizeLayout(raw.flow, 'flow'),
+    studio: normalizeLayout(raw.studio, 'studio'),
     presets,
     activePreset: normalizeActivePreset(raw.activePreset, presets),
     lastMode: isWorkspaceMode(raw.lastMode) ? raw.lastMode : 'flow',
@@ -718,6 +730,7 @@ function migrateV1(raw: Record<string, unknown>): WorkspaceStore {
     ...factoryLayouts(),
     page: normalizeLayout(raw.page, 'page'),
     flow: normalizeLayout(raw.flow, 'flow'),
+    studio: defaults('studio'),
   };
 }
 
@@ -763,6 +776,7 @@ export function writeLayouts(storage: Pick<Storage, 'setItem'>, layouts: Layouts
       version: 2,
       page: normalizeLayout(layouts.page, 'page'),
       flow: normalizeLayout(layouts.flow, 'flow'),
+      studio: normalizeLayout(layouts.studio, 'studio'),
     };
     storage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch {

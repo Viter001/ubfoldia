@@ -1,0 +1,48 @@
+/* 「素材处理」集成层：三栏外壳、栏宽拖拽与折叠。 */
+.studio-frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.studio-frame[hidden] {
+  display: none;
+}
+.studio-frame > .studio-workspace {
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+}
+.studio-frame[data-left-collapsed] .studio-workspace .studio-left,
+.studio-frame[data-right-collapsed] .studio-workspace .studio-right {
+  display: none;
+}
+.studio-frame-dragging {
+  cursor: col-resize;
+  user-select: none;
+}
+.studio-split {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  margin-inline-start: -3px;
+  z-index: 4;
+  cursor: col-resize;
+  touch-action: none;
+}
+.studio-split:hover,
+.studio-split:focus-visible {
+  background: var(--accent-soft);
+}
+.studio-layout-controls {
+  display: grid;
+  gap: 6px;
+  padding: 4px;
+}
+.studio-layout-controls button[aria-pressed='true'] {
+  border-color: var(--accent);
+}
