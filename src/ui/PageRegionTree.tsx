@@ -311,6 +311,7 @@ export function PageRegionTree({
                     children
                   ) : activeBottom ? (
                     <div
+                      key={activeBottom}
                       className="page-region-module"
                       data-page-module={activeBottom}
                       role="tabpanel"

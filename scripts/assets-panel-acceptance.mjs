@@ -123,6 +123,17 @@ try {
   await auditionRow.getByRole('button', { name: '试听', exact: true }).click();
   await auditionRow.getByRole('button', { name: '停止试听', exact: true }).waitFor();
   await auditionRow.getByRole('button', { name: '试听', exact: true }).waitFor();
+  const transport = page.getByTestId('canvas-play');
+  await transport.click();
+  await auditionRow.click();
+  await auditionRow.press('Escape');
+  assert.equal(await transport.getAttribute('aria-pressed'), 'true');
+  await auditionRow.press('Escape');
+  assert.equal(await transport.getAttribute('aria-pressed'), 'false');
+  assert.equal(
+    await panel.getByRole('button', { name: '缺失', exact: true }).getAttribute('aria-description'),
+    '1 个素材',
+  );
   const afterAudition = await getState();
   assert.equal(afterAudition.dirty, baseline.dirty);
   assert.equal(afterAudition.canUndo, baseline.canUndo);
@@ -191,6 +202,12 @@ try {
   await panel.locator('.assets-bin[data-bin-id="' + BIN_MERCHANT + '"]').dblclick();
   const merchantAsset = panel.locator('[data-asset-id="' + imageB.id + '"]');
   await merchantAsset.waitFor();
+  const revisionBeforeMove = (await getProject()).revision;
+  await merchantAsset.click({ button: 'right' });
+  await panel.getByRole('button', { name: '移动到素材箱' }).click();
+  assert.equal(await panel.getByLabel('目标素材箱').inputValue(), BIN_MERCHANT);
+  await panel.getByRole('button', { name: '确认移动' }).click();
+  assert.equal((await getProject()).revision, revisionBeforeMove);
   await merchantAsset.dragTo(crumbs.getByRole('button', { name: /角色/ }));
   await waitUntil(
     async () =>
@@ -226,46 +243,28 @@ try {
   assert.equal((await getPage()).layers.length, layersBeforeMissing);
 
   // 8. Image to canvas: hover preview, centre-under-pointer placement and one undo.
-  const preview = await page.evaluate(
-    ({ assetId }) => {
-      const viewport = document.querySelector('[data-testid="page-canvas-viewport"]');
-      if (!viewport) return 'missing-viewport';
-      const box = viewport.getBoundingClientRect();
-      const transfer = new DataTransfer();
-      transfer.setData('application/x-ubfoldia-asset', assetId);
-      transfer.setData('application/x-ubfoldia-image', assetId);
-      transfer.setData('text/plain', assetId);
-      viewport.dispatchEvent(
-        new DragEvent('dragover', {
-          bubbles: true,
-          cancelable: true,
-          clientX: box.left + box.width * 0.62,
-          clientY: box.top + box.height * 0.45,
-          dataTransfer: transfer,
-        }),
-      );
-      return 'ok';
-    },
-    { assetId: imageB.id },
-  );
-  assert.equal(preview, 'ok');
-  await page.getByTestId('canvas-drop-preview').waitFor();
-  await page.evaluate(() => {
-    const viewport = document.querySelector('[data-testid="page-canvas-viewport"]');
-    viewport.dispatchEvent(
-      new DragEvent('dragleave', { bubbles: true, cancelable: true, relatedTarget: null }),
-    );
-  });
-  await page.getByTestId('canvas-drop-preview').waitFor({ state: 'detached' });
   const scene = page.locator('.page-canvas-stage-anchor .scene');
   const sceneBox = await scene.boundingBox();
   viewportBox = await viewport.boundingBox();
   const ratioX = 0.62;
   const ratioY = 0.45;
   const beforeCanvas = await getPage();
-  await merchantAsset.dragTo(viewport, {
-    targetPosition: { x: viewportBox.width * ratioX, y: viewportBox.height * ratioY },
-  });
+  await merchantAsset.scrollIntoViewIfNeeded();
+  const thumb = await merchantAsset.locator('.assets-thumb').boundingBox();
+  const x = thumb.x + thumb.width / 2,
+    y = thumb.y + thumb.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 8, y, { steps: 4 });
+  await page.mouse.move(
+    viewportBox.x + viewportBox.width * ratioX,
+    viewportBox.y + viewportBox.height * ratioY,
+    { steps: 16 },
+  );
+  const preview = page.getByTestId('canvas-drop-preview');
+  await preview.waitFor();
+  const previewBox = await preview.boundingBox();
+  await page.mouse.up();
   await waitUntil(async () => (await getPage()).layers.length === beforeCanvas.layers.length + 1);
   const afterCanvas = await getPage();
   const canvasLayer = afterCanvas.layers.find(
@@ -273,6 +272,14 @@ try {
   );
   assert.equal(canvasLayer.assetId, imageB.id);
   const { width: projectWidth, height: projectHeight } = await getProject();
+  assert.ok(
+    Math.abs(previewBox.width - (canvasLayer.width * sceneBox.width) / projectWidth) < 4,
+    'native hover width matches the created layer',
+  );
+  assert.ok(
+    Math.abs(previewBox.height - (canvasLayer.height * sceneBox.height) / projectHeight) < 4,
+    'native hover height matches the created layer',
+  );
   const pointerPageX =
     ((viewportBox.x + viewportBox.width * ratioX - sceneBox.x) / sceneBox.width) * projectWidth;
   const pointerPageY =
@@ -440,6 +447,12 @@ try {
     .getByRole('dialog', { name: '添加分格' })
     .getByRole('button', { name: /素材/ })
     .click();
+  await bottom.getByRole('tab', { name: '素材', exact: true }).click();
+  assert.equal(await page.getByTestId('page-timeline').isVisible(), false);
+  await bottom.getByRole('tab', { name: '时间线', exact: true }).click();
+  await page.getByTestId('page-timeline').waitFor();
+  await bottom.getByRole('tab', { name: '效果控件', exact: true }).click();
+  assert.equal(await page.getByTestId('page-timeline').isVisible(), false);
   await bottom.getByRole('tab', { name: '素材', exact: true }).click();
   panel = page.getByTestId('assets-panel');
   await panel.waitFor();

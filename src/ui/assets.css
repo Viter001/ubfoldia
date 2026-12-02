@@ -196,6 +196,9 @@
 .grid .assets-thumb {
   width: 100%;
   aspect-ratio: 16/10;
+  background: var(--bg);
+}
+.grid [data-kind='image'] .assets-thumb {
   background: repeating-conic-gradient(var(--border) 0 25%, transparent 0 50%) 0/12px 12px;
 }
 .grid .assets-badge,
@@ -286,4 +289,9 @@
 .assets-item:has(.asset-name-form) :is(.assets-quick, .assets-metric, .assets-badge),
 .assets-bin:has(.asset-name-form) > :is(small, button) {
   display: none;
+}
+
+.assets-filters small {
+  margin-inline-start: 2px;
+  font-variant-numeric: tabular-nums;
 }

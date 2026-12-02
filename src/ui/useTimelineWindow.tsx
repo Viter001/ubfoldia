@@ -69,7 +69,14 @@ export function useTimelineWindow() {
     };
   }, [host, popup]);
   useLayoutEffect(() => {
-    if (!popup && host && slot) slot.appendChild(host);
+    if (popup || !host || !slot) return;
+    slot.appendChild(host);
+    // The center-bottom leaf reuses its DOM wrapper for module tabs, so the portal host
+    // has to leave the slot when the timeline tab is replaced; otherwise the timeline
+    // stays layered over the module that now owns that element.
+    return () => {
+      if (host.parentNode === slot) slot.removeChild(host);
+    };
   }, [host, popup, slot]);
   useEffect(() => {
     let detached = false;

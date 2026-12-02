@@ -31,7 +31,14 @@ import { isTyping } from './timeline-gestures';
 import { formatTimecode, parseTimecode } from './timeline-scale';
 import { PLAYBACK_RATES, type PagePlayback } from './usePagePlayback';
 
-import { ASSET_MIME, IMAGE_MIME, AUDIO_MIME, dragAssetId, isAssetDrag } from './asset-drag';
+import {
+  ASSET_MIME,
+  IMAGE_MIME,
+  AUDIO_MIME,
+  dragAssetId,
+  previewDragAssetId,
+  isAssetDrag,
+} from './asset-drag';
 
 const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const;
 const HANDLE_IDS: readonly ResizeHandleId[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -331,7 +338,7 @@ export function PageCanvas({
       return;
     }
     const point = pointerToPage(event.clientX, event.clientY);
-    const size = imageDropSize(dragAssetId(event.dataTransfer));
+    const size = imageDropSize(previewDragAssetId(event.dataTransfer));
     event.dataTransfer.dropEffect = 'copy';
     assetDropNoticeRef.current = null;
     setAssetDrop({ point, ...size });

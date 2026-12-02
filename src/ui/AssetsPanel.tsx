@@ -8,8 +8,21 @@ import {
   type MouseEvent,
 } from 'react';
 import type { Asset, AssetBin, Command, Project } from '../core/project';
-import { binAncestors, buildAssetUsageMap, canMoveBin, browseAssets } from '../core/assets-model';
-import { ASSET_MIME, ASSETS_MIME, IMAGE_MIME, AUDIO_MIME } from './asset-drag';
+import {
+  binAncestors,
+  buildAssetUsageMap,
+  canMoveBin,
+  browseAssets,
+  filterAssets,
+} from '../core/assets-model';
+import {
+  ASSET_MIME,
+  ASSETS_MIME,
+  IMAGE_MIME,
+  AUDIO_MIME,
+  clearActiveDragAsset,
+  setActiveDragAsset,
+} from './asset-drag';
 import { assetURL } from './api';
 import { AssetImportProgress, type ImportProgressProps } from './AssetImportProgress';
 
@@ -117,6 +130,31 @@ export function AssetsPanel(p: Props) {
       }),
     [bins, project.assets, activeId, query, filter, pref.sortBy, pref.sortDir, usage, missing],
   );
+  const filterCounts = useMemo(() => {
+    const options = {
+      assets: project.assets,
+      activeBinId: activeId,
+      search: query,
+      usage,
+      missing,
+    };
+    const count = (kindFilter: keyof typeof filters) =>
+      filterAssets({ ...options, kindFilter }).length;
+    return {
+      all: count('all'),
+      image: count('image'),
+      audio: count('audio'),
+      unused: count('unused'),
+      missing: count('missing'),
+    };
+  }, [project.assets, activeId, query, usage, missing]);
+  useEffect(() => {
+    document.addEventListener('drop', clearActiveDragAsset, true);
+    return () => {
+      document.removeEventListener('drop', clearActiveDragAsset, true);
+      clearActiveDragAsset();
+    };
+  }, []);
   const children = global ? [] : visibleBins;
   const order = [...children.map((b) => b.id), ...assets.map((a) => a.id)];
   const item =
@@ -173,12 +211,16 @@ export function AssetsPanel(p: Props) {
         : [id],
     );
   }
+  function parentBin(id: string) {
+    return binMap.get(id)?.parentId ?? assetMap.get(id)?.binId ?? null;
+  }
   function open(kind: 'menu' | 'move' | 'rename' | 'delete' | 'refs', id: string) {
     const ids =
       assetMap.has(id) && selected.includes(id) ? selected.filter((x) => assetMap.has(x)) : [id];
     setSelected(ids);
     setAction({ kind, id, ids });
-    setDraft(kind === 'rename' ? ((binMap.get(id) ?? assetMap.get(id))?.name ?? '') : '');
+    if (kind === 'move') setDraft(parentBin(id) ?? '');
+    else setDraft(kind === 'rename' ? ((binMap.get(id) ?? assetMap.get(id))?.name ?? '') : '');
   }
   function add(parent: string | null) {
     setDraft('');
@@ -245,6 +287,7 @@ export function AssetsPanel(p: Props) {
   function key(e: KeyboardEvent<HTMLDivElement>, id: string) {
     if (e.target !== e.currentTarget) return;
     const k = e.key;
+    if (k === 'Escape' && !selected.length && !action) return;
     if (
       ![
         'ArrowDown',
@@ -324,6 +367,7 @@ export function AssetsPanel(p: Props) {
         open('menu', id);
       },
       onDragStart: (e: DragEvent) => {
+        clearActiveDragAsset();
         sourceBin.current = bin ? id : null;
         const group = selected.includes(id) ? selected.filter((x) => assetMap.has(x)) : [id];
         e.dataTransfer.effectAllowed = 'copyMove';
@@ -332,12 +376,14 @@ export function AssetsPanel(p: Props) {
           JSON.stringify(bin ? { binId: id, assetIds: [] } : { assetIds: group }),
         );
         if (a && group.length === 1) {
+          setActiveDragAsset(id);
           e.dataTransfer.setData(ASSET_MIME, id);
           e.dataTransfer.setData('text/plain', id);
           e.dataTransfer.setData(a.kind === 'image' ? IMAGE_MIME : AUDIO_MIME, id);
         }
       },
       onDragEnd: () => {
+        clearActiveDragAsset();
         sourceBin.current = null;
         setHover(null);
       },
@@ -466,8 +512,15 @@ export function AssetsPanel(p: Props) {
       </div>
       <div className="assets-filters">
         {Object.entries(filters).map(([v, label]) => (
-          <button key={v} aria-pressed={filter === v} onClick={() => setFilter(v as typeof filter)}>
+          <button
+            key={v}
+            aria-label={label}
+            aria-description={filterCounts[v as keyof typeof filters] + ' 个素材'}
+            aria-pressed={filter === v}
+            onClick={() => setFilter(v as typeof filter)}
+          >
             {label}
+            <small aria-hidden="true">{filterCounts[v as keyof typeof filters]}</small>
           </button>
         ))}
       </div>
@@ -598,6 +651,10 @@ export function AssetsPanel(p: Props) {
                   </select>
                   <button
                     onClick={() => {
+                      if (ids.every((id) => parentBin(id) === (draft || null))) {
+                        setAction(null);
+                        return;
+                      }
                       onCommand(
                         isBin
                           ? {
