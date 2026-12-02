@@ -198,7 +198,7 @@ try {
 
   // 6. Drag an audio asset into a generic track, toggle per-clip loop, mute track.
   await page.getByRole('tab', { name: '素材', exact: true }).click();
-  const audioAsset = page.locator('.asset-item[draggable="true"]').first();
+  const audioAsset = page.locator('.asset-item[data-kind="audio"]').first();
   const audioName = (await audioAsset.locator('strong').innerText()).trim();
   const audioTrack = page.locator('[data-testid="timeline-audio-track"]').first();
   const audioBox = await audioTrack.boundingBox();

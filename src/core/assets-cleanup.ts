@@ -15,6 +15,39 @@ export function referencedAssetIdsInPages(pages: readonly Page[]): Set<string> {
   return ids;
 }
 
+/** Per-page citations of one asset, used by the assets panel and safe delete. */
+export type AssetUsage = {
+  totalRefs: number;
+  pages: Array<{ pageId: string; pageName: string; count: number }>;
+};
+
+/**
+ * Counts every reference to an asset across all pages (image layers, legacy
+ * music/voice cues and timeline audio clips), keeping the pages that cite it.
+ */
+export function assetUsageInPages(pages: readonly Page[]): Map<string, AssetUsage> {
+  const usage = new Map<string, AssetUsage>();
+  const cite = (assetId: string | undefined, page: Page) => {
+    if (!assetId) return;
+    let entry = usage.get(assetId);
+    if (!entry) {
+      entry = { totalRefs: 0, pages: [] };
+      usage.set(assetId, entry);
+    }
+    entry.totalRefs += 1;
+    const cited = entry.pages.find((item) => item.pageId === page.id);
+    if (cited) cited.count += 1;
+    else entry.pages.push({ pageId: page.id, pageName: page.name, count: 1 });
+  };
+  for (const page of pages) {
+    for (const layer of page.layers) cite(layer.assetId, page);
+    cite(page.music?.assetId, page);
+    cite(page.voice?.assetId, page);
+    for (const clip of page.audioClips) cite(clip.assetId, page);
+  }
+  return usage;
+}
+
 export type UnusedAssetScan = {
   unused: Asset[];
   protectedByHistory: Asset[];
@@ -56,9 +89,10 @@ export function scanUnusedAssets({
     if (!unusedIds.has(asset.id)) protectedAssetPaths.add(asset.path);
   }
   for (const version of history) {
-    const versionRefs = referencedAssetIdsInPages(version.pages);
+    // A deleted asset can still be restored by undo/redo. Its file must never
+    // be treated as an orphan, or Ctrl+Z would resurrect a missing media path.
     for (const asset of version.assets) {
-      if (versionRefs.has(asset.id)) protectedAssetPaths.add(asset.path);
+      if (!unusedIds.has(asset.id)) protectedAssetPaths.add(asset.path);
     }
   }
 

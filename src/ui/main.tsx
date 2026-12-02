@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { applyTheme, loadTheme } from './themes';
 import './style.css';
+import './assets.css';
 import './timeline.css';
 import './timeline-window.css';
 import './page-frame.css';

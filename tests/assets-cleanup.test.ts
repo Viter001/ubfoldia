@@ -182,3 +182,61 @@ test('CleanupAssetsDialog renders empty, preview, dirty and history notices', ()
   assert.match(populatedHtml, /保存并清理/);
   assert.match(populatedHtml, /仍在本次撤销\/重做历史中被页面引用/);
 });
+
+test('a deleted asset keeps its disk file while undo can still restore it', async (t) => {
+  const f = await fixture(t);
+  const keepSource = join(f.base, 'keep.png');
+  const deleteSource = join(f.base, 'deleted.png');
+  await writeFile(keepSource, png);
+  await writeFile(deleteSource, png);
+  const service = f.session.active();
+  const [kept, removed] = await f.assets.importMany([keepSource, deleteSource]);
+  const pageId = service.execute({ type: 'page.add', name: '第一页' }).id!;
+  service.execute({ type: 'layer.add', pageId, kind: 'image', assetId: kept.assetId });
+  const removedAsset = service.project.assets.find((asset) => asset.id === removed.assetId)!;
+  const removedPath = join(f.dir, removedAsset.path);
+
+  service.execute({ type: 'asset.delete', assetIds: [removed.assetId!] });
+  assert.equal(
+    service.project.assets.some((asset) => asset.id === removed.assetId),
+    false,
+  );
+
+  const preview = await f.assets.previewCleanup();
+  assert.equal(preview.unusedAssets.length, 0);
+  assert.deepEqual(
+    preview.orphanFiles,
+    [],
+    'a file still reachable through undo history is not classified as an orphan',
+  );
+
+  const result = await f.assets.cleanupUnused();
+  assert.equal(result.removedAssets, 0);
+  assert.equal(result.removedFiles, 0);
+  assert.equal((await stat(removedPath)).isFile(), true);
+
+  service.undo();
+  assert.equal(
+    service.project.assets.some((asset) => asset.id === removed.assetId),
+    true,
+    'Ctrl+Z restores the library entry with its file still on disk',
+  );
+  assert.equal((await stat(removedPath)).isFile(), true);
+});
+
+test('cleaning an unused alias preserves the same file for a deleted asset in undo history', async (t) => {
+  const f = await fixture(t);
+  const source = join(f.base, 'shared.png');
+  await writeFile(source, png);
+  const [result] = await f.assets.importMany([source]);
+  const service = f.session.active();
+  const asset = service.project.assets.find((a) => a.id === result.assetId)!;
+  service.execute({ type: 'asset.add', asset: { ...asset, id: 'unused-alias' } });
+  service.execute({ type: 'asset.delete', assetIds: [asset.id] });
+  const cleanup = await f.assets.cleanupUnused();
+  assert.equal(cleanup.removedAssets, 1);
+  assert.equal(cleanup.removedFiles, 0);
+  service.undo();
+  assert.ok(service.project.assets.some((a) => a.id === asset.id));
+  assert.ok((await stat(join(f.dir, asset.path))).isFile());
+});

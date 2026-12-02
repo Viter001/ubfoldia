@@ -81,6 +81,12 @@ export type ImportFolderResultValue = {
   skipped: number;
 };
 
+/**
+ * Both import entry points accept an optional destination bin; omitted or null
+ * keeps the imported assets in the project root (old renderer behaviour).
+ */
+export type ImportAssetsPayload = { targetBinId?: string | null } | undefined;
+
 export type UnusedAssetItem = {
   id: string;
   name: string;
@@ -158,8 +164,8 @@ export type StudioRequests = {
   undo: { payload: void; result: State };
   redo: { payload: void; result: State };
   save: { payload: void; result: State };
-  import: { payload: void; result: ImportResultValue | null };
-  'import-folder': { payload: void; result: ImportFolderResultValue | null };
+  import: { payload: ImportAssetsPayload; result: ImportResultValue | null };
+  'import-folder': { payload: ImportAssetsPayload; result: ImportFolderResultValue | null };
   'cleanup-assets-preview': { payload: void; result: CleanupAssetsPreview };
   'cleanup-assets': { payload: void; result: CleanupAssetsResult };
   approve: { payload: void; result: State };
@@ -195,7 +201,9 @@ export type StudioBridge = {
   invoke: {
     <A extends StudioAction>(
       action: A,
-      ...args: StudioPayload<A> extends void ? [] : [payload: StudioPayload<A>]
+      ...args: undefined extends StudioPayload<A>
+        ? [payload?: StudioPayload<A>]
+        : [payload: StudioPayload<A>]
     ): Promise<StudioResult<A>>;
   };
   subscribe: (fn: (state: State) => void) => () => void;

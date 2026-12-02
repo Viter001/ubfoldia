@@ -31,6 +31,8 @@ import { isTyping } from './timeline-gestures';
 import { formatTimecode, parseTimecode } from './timeline-scale';
 import { PLAYBACK_RATES, type PagePlayback } from './usePagePlayback';
 
+import { ASSET_MIME, IMAGE_MIME, AUDIO_MIME, dragAssetId, isAssetDrag } from './asset-drag';
+
 const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const;
 const HANDLE_IDS: readonly ResizeHandleId[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 const HANDLE_BASE_ANGLE: Record<ResizeHandleId, number> = {
@@ -113,6 +115,12 @@ export function PageCanvas({
   const [guides, setGuides] = useState<SnapGuide[]>([]);
   const [readout, setReadout] = useState<{ text: string; x: number; y: number } | null>(null);
   const [notice, setNotice] = useState<{ text: string; x: number; y: number } | null>(null);
+  const [assetDrop, setAssetDrop] = useState<{
+    point: Point2D;
+    width: number;
+    height: number;
+  } | null>(null);
+  const assetDropNoticeRef = useRef<string | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shuttleDelayRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shuttleIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -289,6 +297,81 @@ export function PageCanvas({
 
   function pointerToPage(clientX: number, clientY: number): Point2D {
     return screenToPage(view, pointerToViewport(clientX, clientY));
+  }
+
+  /** Preview the new layer at the size the command service will create it. */
+  function imageDropSize(assetId: string) {
+    const asset = project.assets.find((item) => item.id === assetId);
+    if (asset?.width && asset?.height) {
+      const ratio = Math.min(project.width / asset.width, project.height / asset.height);
+      return { width: asset.width * ratio, height: asset.height * ratio };
+    }
+    const width = Math.min(project.width * 0.3, 320);
+    return { width, height: width * (project.height / Math.max(1, project.width)) };
+  }
+
+  function showDropNotice(text: string, event: React.DragEvent<HTMLDivElement>) {
+    if (assetDropNoticeRef.current === text) return;
+    assetDropNoticeRef.current = text;
+    showFloatingNotice(text, event.clientX, event.clientY);
+  }
+
+  function onAssetDragOver(event: React.DragEvent<HTMLDivElement>) {
+    const types = new Set(Array.from(event.dataTransfer.types));
+    const single = types.has(ASSET_MIME);
+    const typedImage = types.has(IMAGE_MIME);
+    const typedAudio = types.has(AUDIO_MIME);
+    if (!single && !typedImage && !typedAudio) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (typedAudio && !typedImage) {
+      event.dataTransfer.dropEffect = 'none';
+      setAssetDrop(null);
+      showDropNotice('只能把音频素材拖到音频轨', event);
+      return;
+    }
+    const point = pointerToPage(event.clientX, event.clientY);
+    const size = imageDropSize(dragAssetId(event.dataTransfer));
+    event.dataTransfer.dropEffect = 'copy';
+    assetDropNoticeRef.current = null;
+    setAssetDrop({ point, ...size });
+  }
+
+  function onAssetDragLeave(event: React.DragEvent<HTMLDivElement>) {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    setAssetDrop(null);
+    assetDropNoticeRef.current = null;
+  }
+
+  function onAssetDrop(event: React.DragEvent<HTMLDivElement>) {
+    if (!isAssetDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setAssetDrop(null);
+    assetDropNoticeRef.current = null;
+    const asset = project.assets.find((item) => item.id === dragAssetId(event.dataTransfer));
+    if (!asset) {
+      showFloatingNotice('未找到素材，无法放入画布', event.clientX, event.clientY);
+      return;
+    }
+    if (asset.kind !== 'image') {
+      showFloatingNotice('只能把音频素材拖到音频轨', event.clientX, event.clientY);
+      return;
+    }
+    if (missing.includes(asset.id)) {
+      showFloatingNotice('素材文件缺失，无法放入画布', event.clientX, event.clientY);
+      return;
+    }
+    const point = pointerToPage(event.clientX, event.clientY);
+    onCommand({
+      type: 'layer.add',
+      pageId: page.id,
+      kind: 'image',
+      assetId: asset.id,
+      at: playback.time,
+      center: { x: point.x, y: point.y },
+    });
+    showFloatingNotice('已添加到页面', event.clientX, event.clientY);
   }
 
   function setFitZoom() {
@@ -1234,12 +1317,16 @@ export function PageCanvas({
         className={
           'page-canvas-viewport page-stage' +
           (handMode ? ' hand-mode' : '') +
-          (panning ? ' panning' : '')
+          (panning ? ' panning' : '') +
+          (assetDrop ? ' asset-drop-active' : '')
         }
         data-testid="page-canvas-viewport"
         tabIndex={0}
         onWheel={onViewportWheel}
         onPointerDown={onViewportPointerDown}
+        onDragOver={onAssetDragOver}
+        onDragLeave={onAssetDragLeave}
+        onDrop={onAssetDrop}
       >
         {/* Pure Scene rendered unclipped inside stage anchor (Option 2B) */}
         <div
@@ -1301,6 +1388,27 @@ export function PageCanvas({
             className="page-canvas-page-border"
           />
         </svg>
+
+        {/* Drop-point preview for an image dragged from the assets panel */}
+        {assetDrop &&
+          (() => {
+            const topLeft = pageToScreen(view, {
+              x: assetDrop.point.x - assetDrop.width / 2,
+              y: assetDrop.point.y - assetDrop.height / 2,
+            });
+            return (
+              <div
+                className="page-canvas-drop-preview"
+                data-testid="canvas-drop-preview"
+                style={{
+                  left: topLeft.x,
+                  top: topLeft.y,
+                  width: assetDrop.width * view.effectiveScale,
+                  height: assetDrop.height * view.effectiveScale,
+                }}
+              />
+            );
+          })()}
 
         {/* Full-source dimmed ghost when cropping an image */}
         {cropGhost && (

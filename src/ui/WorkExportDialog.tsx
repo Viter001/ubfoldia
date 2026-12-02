@@ -5,7 +5,9 @@ import type { StudioAction, StudioPayload, StudioValue } from './api';
 
 async function request<A extends StudioAction>(
   action: A,
-  ...args: StudioPayload<A> extends void ? [] : [payload: StudioPayload<A>]
+  ...args: undefined extends StudioPayload<A>
+    ? [payload?: StudioPayload<A>]
+    : [payload: StudioPayload<A>]
 ): Promise<StudioValue<A>> {
   const response = await window.studio.invoke(action, ...args);
   if (!response.ok) throw Error(response.error);

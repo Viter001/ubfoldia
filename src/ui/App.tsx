@@ -264,35 +264,35 @@ export function App() {
     revealAssets();
     dispatch({ type: 'mode', mode: 'page' });
   }
-  async function importAssets() {
+  async function importAssets(targetBinId: string | null = null, reveal = true) {
     // Take the lock before opening the picker: a second click must not queue
     // another native dialog while the first import is still running.
     if (!importController.begin('files')) return;
     try {
-      const result = await invoke('import');
+      const result = await invoke('import', { targetBinId });
       if (result?.results) {
         const failures = result.results.filter((item) => !item.ok);
         setMessage(
           `导入成功 ${result.results.length - failures.length} 个${failures.length ? '；失败 ' + failures.map((item) => item.path + '：' + item.error).join('；') : ''}`,
         );
-        revealAssets();
+        if (reveal) revealAssets();
       }
     } finally {
       // Cancel, failure and success all release the shared lock.
       importController.settle();
     }
   }
-  async function importAssetFolder() {
+  async function importAssetFolder(targetBinId: string | null = null, reveal = true) {
     if (!importController.begin('folder')) return;
     try {
-      const result = await invoke('import-folder');
+      const result = await invoke('import-folder', { targetBinId });
       if (!result) return;
       const failures = result.results.filter((item) => !item.ok);
       const succeeded = result.results.length - failures.length;
       setMessage(
         `文件夹导入成功 ${succeeded} 个${failures.length ? '；失败 ' + failures.map((item) => (item.relativePath || item.path) + '：' + item.error).join('；') : ''}${result.skipped ? `；跳过 ${result.skipped} 个不支持或隐藏项` : ''}`,
       );
-      revealAssets();
+      if (reveal) revealAssets();
     } finally {
       importController.settle();
     }
@@ -482,8 +482,8 @@ export function App() {
             onAddPage={addPage}
             onAddText={addText}
             onAddImage={addImage}
-            onImport={importAssets}
-            onImportFolder={importAssetFolder}
+            onImport={() => importAssets()}
+            onImportFolder={() => importAssetFolder()}
             importBusy={importView.busy}
             onPreview={start}
             onShowFlow={showFlow}
@@ -525,6 +525,10 @@ export function App() {
           ) : (
             page && (
               <PageWorkspace
+                key={JSON.stringify([state.root, project.id])}
+                onJumpPage={edit}
+                playingId={audition.playingId}
+                onToggle={audition.toggle}
                 onGlobalKey={key}
                 project={project}
                 page={page}
@@ -538,8 +542,8 @@ export function App() {
                 missing={state.missing}
                 onSelectLayer={(id) => dispatch({ type: 'select-layer', layerId: id })}
                 onAddLayer={addLayer}
-                onImport={importAssets}
-                onImportFolder={importAssetFolder}
+                onImport={(bin) => importAssets(bin, false)}
+                onImportFolder={(bin) => importAssetFolder(bin, false)}
                 onCleanupAssets={async () => {
                   const previewResult = await invoke('cleanup-assets-preview');
                   if (previewResult) setCleanupPreview(previewResult);

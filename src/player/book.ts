@@ -5,6 +5,7 @@ import type { Project } from '../core/project';
 export function toRuntimeProject(book: ExportBook): Project {
   return {
     schemaVersion: 1,
+    assetBins: [],
     id: book.id,
     name: book.name,
     revision: book.revision,

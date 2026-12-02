@@ -154,3 +154,90 @@ test('direct file import reports per-file progress without a scan phase', async 
     [2, 2, 2],
   );
 });
+
+test('file imports land in the requested bin and reject a missing one', async (t) => {
+  const f = await fixture(t);
+  const service = f.session.active();
+  const binId = service.execute({ type: 'bin.add', name: '角色' }).id!;
+  const file = join(f.base, 'hero.png');
+  await writeFile(file, png);
+
+  const [result] = await f.assets.importMany([file], undefined, { targetBinId: binId });
+  assert.equal(result.ok, true);
+  assert.equal(service.project.assets[0].binId, binId);
+
+  const before = await readdir(join(f.project, 'assets'));
+  await assert.rejects(
+    f.assets.importMany([file], undefined, { targetBinId: 'bin-missing' }),
+    /INVALID_BIN/,
+  );
+  assert.deepEqual(
+    await readdir(join(f.project, 'assets')),
+    before,
+    'a bad destination is rejected before any file is copied',
+  );
+});
+
+test('folder import mirrors nested directories as bins in one batch command', async (t) => {
+  const f = await fixture(t);
+  const root = join(f.base, 'source');
+  await mkdir(join(root, '角色', '富商'), { recursive: true });
+  await writeFile(join(root, '封面.png'), png);
+  await writeFile(join(root, '角色', '甲.png'), png);
+  await writeFile(join(root, '角色', '富商', '乙.png'), png);
+  const service = f.session.active();
+  const historyBefore = service.historyVersions.length;
+
+  const result = await f.assets.importFolder(root);
+  assert.equal(result.results.filter((item) => item.ok).length, 3);
+
+  const bins = service.project.assetBins;
+  const byName = new Map(bins.map((bin) => [bin.name, bin]));
+  assert.deepEqual([...byName.keys()].sort(), ['source', '富商', '角色'].sort());
+  const source = byName.get('source')!;
+  assert.equal(source.parentId, null);
+  assert.equal(byName.get('角色')!.parentId, source.id);
+  assert.equal(byName.get('富商')!.parentId, byName.get('角色')!.id);
+
+  const assets = service.project.assets;
+  const binOf = (relativePath: string) =>
+    assets.find((asset) => asset.relativePath === relativePath)?.binId;
+  assert.equal(binOf('封面.png'), source.id);
+  assert.equal(binOf('角色/甲.png'), byName.get('角色')!.id);
+  assert.equal(binOf('角色/富商/乙.png'), byName.get('富商')!.id);
+  assert.equal(
+    service.historyVersions.length,
+    historyBefore + 1 + assets.length,
+    'all new bins are created by a single leading command before the asset adds',
+  );
+});
+
+test('folder import nests the folder root under an explicit target bin', async (t) => {
+  const f = await fixture(t);
+  const service = f.session.active();
+  const target = service.execute({ type: 'bin.add', name: '素材库' }).id!;
+  const root = join(f.base, 'nested');
+  await mkdir(root);
+  await writeFile(join(root, 'a.png'), png);
+
+  const result = await f.assets.importFolder(root, undefined, { targetBinId: target });
+  assert.equal(result.results[0].ok, true);
+  const folderBin = service.project.assetBins.find((bin) => bin.name === 'nested')!;
+  assert.equal(folderBin.parentId, target);
+  assert.equal(service.project.assets[0].binId, folderBin.id);
+});
+
+test('a folder whose files all fail leaves the project untouched', async (t) => {
+  const f = await fixture(t);
+  const root = join(f.base, 'broken');
+  await mkdir(root);
+  await writeFile(join(root, 'bad.png'), 'not an image');
+  const service = f.session.active();
+  const revision = service.project.revision;
+
+  const result = await f.assets.importFolder(root);
+  assert.equal(result.results.length, 1);
+  assert.equal(result.results[0].ok, false);
+  assert.deepEqual(service.project.assetBins, [], 'no empty bins are created');
+  assert.equal(service.project.revision, revision);
+});

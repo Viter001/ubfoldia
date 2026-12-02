@@ -2,6 +2,7 @@ import { mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from 'nod
 import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
 import { MAX_PROJECT_ASSETS, type Asset } from '../core/project';
 import { scanUnusedAssets } from '../core/assets-cleanup';
+import { binPathKey, planFolderBins } from '../core/assets-model';
 import type {
   CleanupAssetsPreview,
   ImportFolderResultValue,
@@ -29,6 +30,22 @@ const MEDIA_TYPES: Record<string, string> = {
 };
 
 export type ImportProgressReporter = (progress: ImportProgress) => void;
+
+/**
+ * Optional destination bin for an import. `null`/undefined keeps the assets in
+ * the project root, which is what old callers and the external agent use.
+ */
+export type ImportAssetsOptions = { targetBinId?: string | null };
+
+/** Reject a dangling destination before any file is copied into the project. */
+function targetBin(
+  version: { assetBins: readonly { id: string }[] },
+  binId: string | null,
+): string | null {
+  if (binId === null) return null;
+  if (!version.assetBins.some((bin) => bin.id === binId)) throw Error('INVALID_BIN');
+  return binId;
+}
 
 function reportProgress(
   reporter: ImportProgressReporter | undefined,
@@ -110,6 +127,10 @@ export class AssetService {
       source: ImportSource;
       skipped?: number;
       onProgress?: ImportProgressReporter;
+      /** Fixed destination for plain file imports. */
+      binId?: string | null;
+      /** Lazily resolved destination for folder imports (bins are created on demand). */
+      binIdFor?: (relativePath: string) => string | null;
     },
   ): Promise<ImportResult[]> {
     const { source, skipped, onProgress } = options;
@@ -130,6 +151,12 @@ export class AssetService {
           throw Error('工程素材数量已达上限');
         const asset = await this.importFile(file.path, file.relativePath);
         try {
+          // Folder imports create their bins right before the first successful
+          // asset lands, so a fully failed import never leaves empty bins.
+          if (options.binIdFor && file.relativePath !== undefined) {
+            const binId = options.binIdFor(file.relativePath);
+            if (binId) asset.binId = binId;
+          } else if (options.binId) asset.binId = options.binId;
           service.execute({ type: 'asset.add', asset });
         } catch (error) {
           await unlink(join(root, asset.path));
@@ -171,6 +198,7 @@ export class AssetService {
   async importFolder(
     folder: string,
     onProgress?: ImportProgressReporter,
+    options: ImportAssetsOptions = {},
   ): Promise<ImportFolderResultValue> {
     const root = await realpath(folder);
     const info = await stat(root);
@@ -216,17 +244,55 @@ export class AssetService {
     };
     await walk(root);
     reportScan();
+    const requested = options.targetBinId ?? null;
+    const targetBinId =
+      requested === null ? null : targetBin(this.deps.session.active().version, requested);
+    // The bin plan is only materialised before the first successful file, so an
+    // import that fails on every candidate leaves the project untouched.
+    let plan: ReturnType<typeof planFolderBins> | null = null;
+    const binIdFor = (relativePath: string): string | null => {
+      if (!plan) {
+        const service = this.deps.session.active();
+        const generated = planFolderBins(
+          service.version.assetBins,
+          targetBinId,
+          basename(root),
+          files.map((file) => file.relativePath),
+        );
+        if (generated.newBins.length)
+          service.execute({
+            type: 'bins.add',
+            bins: generated.newBins.map(({ id, name, parentId }) => ({ id, name, parentId })),
+          });
+        // Only a committed plan is cached; a failed bins.add is retried on the
+        // next candidate instead of leaving dangling bin ids behind.
+        plan = generated;
+      }
+      return plan.pathToBinId.get(binPathKey(relativePath)) ?? targetBinId;
+    };
     return {
       folder: root,
-      results: await this.importPaths(files, { source: 'folder', skipped, onProgress }),
+      results: await this.importPaths(files, {
+        source: 'folder',
+        skipped,
+        onProgress,
+        binIdFor,
+      }),
       skipped,
     };
   }
 
-  async importMany(paths: string[], onProgress?: ImportProgressReporter): Promise<ImportResult[]> {
+  async importMany(
+    paths: string[],
+    onProgress?: ImportProgressReporter,
+    options: ImportAssetsOptions = {},
+  ): Promise<ImportResult[]> {
+    const requested = options.targetBinId ?? null;
+    const binId =
+      requested === null ? null : targetBin(this.deps.session.active().version, requested);
     return this.importPaths(
       paths.map((path) => ({ path })),
-      { source: 'files', onProgress },
+      { source: 'files', onProgress, binId },
     );
   }
 
@@ -274,14 +340,9 @@ export class AssetService {
       if (scan.protectedAssetPaths.has(relPath) || unusedPaths.has(relPath)) continue;
       orphanFiles.push({ path: relPath, bytes: file.size });
     }
-    const targetPaths = [
-      ...unusedAssets
-        .map((item) => diskFiles.get(item.path))
-        .filter((file): file is { actual: string; size: number } => Boolean(file)),
-      ...orphanFiles
-        .map((item) => diskFiles.get(item.path))
-        .filter((file): file is { actual: string; size: number } => Boolean(file)),
-    ];
+    const targetPaths = [...diskFiles]
+      .filter(([path]) => !scan.protectedAssetPaths.has(path))
+      .map(([, file]) => file);
     const totalBytes = targetPaths.reduce((sum, item) => sum + item.size, 0);
     return {
       service,

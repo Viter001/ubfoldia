@@ -324,6 +324,9 @@ test('page workspace and inspector keep their stable classes and controls', () =
   const layer = page.layers.find((item) => item.id === layerId)!;
   const html = renderToStaticMarkup(
     React.createElement(PageWorkspace, {
+      playingId: null,
+      onToggle: noop,
+      onJumpPage: noop,
       project,
       page,
       layer,
@@ -361,6 +364,9 @@ test('page workspace and inspector keep their stable classes and controls', () =
 
   const effectsHtml = renderToStaticMarkup(
     React.createElement(PageWorkspace, {
+      playingId: null,
+      onToggle: noop,
+      onJumpPage: noop,
       project,
       page,
       layer,

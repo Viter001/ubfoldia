@@ -13,7 +13,8 @@ import {
 } from './workspaceLayout';
 import type { ModuleDropTarget } from './moduleDrag';
 import type { Command, Layer, Page, Project } from '../core/project';
-import { AssetLibrary } from './AssetLibrary';
+import { AssetsPanel } from './AssetsPanel';
+import { LayersPanel } from './LayersPanel';
 import { EffectControlsPanel } from './EffectControlsPanel';
 import { PageCanvas } from './PageCanvas';
 import { PageInspector } from './PageInspector';
@@ -37,6 +38,9 @@ export function PageWorkspace({
   onImport,
   onImportFolder,
   onCleanupAssets,
+  onJumpPage,
+  playingId,
+  onToggle,
   onPlay,
   onStop,
   onCommand,
@@ -61,8 +65,11 @@ export function PageWorkspace({
   missing: string[];
   onSelectLayer: (layerId: string) => void;
   onAddLayer: (kind: 'text' | 'image', assetId?: string) => void;
-  onImport: () => void;
-  onImportFolder: () => void;
+  onImport: (targetBinId?: string | null) => void;
+  onImportFolder: (targetBinId?: string | null) => void;
+  playingId: string | null;
+  onToggle: (id: string) => void;
+  onJumpPage: (id: string) => void;
   onCleanupAssets?: () => void;
   onPlay: (assetId: string) => void;
   onStop: () => void;
@@ -87,6 +94,10 @@ export function PageWorkspace({
     onTime,
     extraDocument: tw.popupDocument,
   });
+  useEffect(() => {
+    if (playback.playing) onStop();
+  }, [playback.playing, onStop]);
+  useEffect(() => onStop, [page.id, onStop]);
   const previousLayer = useRef(selectedLayerId);
   useEffect(() => {
     if (previousLayer.current !== selectedLayerId)
@@ -108,30 +119,51 @@ export function PageWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedLayerId, selectedStart, selectedEnd]);
   function renderPanel(id: string) {
-    if (id === 'layers' || id === 'assets') {
+    if (id === 'layers')
       return (
-        <AssetLibrary
-          showTabs={false}
-          project={project}
-          page={page}
-          selectedLayerId={selectedLayerId}
-          tab={id}
-          missing={missing}
-          onTab={workspace.selectPanel}
-          onSelectLayer={onSelectLayer}
-          onAddLayer={onAddLayer}
-          onImport={onImport}
-          onImportFolder={onImportFolder}
-          onCleanupAssets={onCleanupAssets}
-          onPlay={onPlay}
-          onStop={onStop}
-          onCommand={onCommand}
-          importBusy={importBusy}
-          importHint={importHint}
-          importPercent={importPercent}
+        <LayersPanel
+          {...{
+            project,
+            page,
+            selectedLayerId,
+            missing,
+            onSelectLayer,
+            onCommand,
+            importBusy,
+            importHint,
+            importPercent,
+          }}
         />
       );
-    }
+    if (id === 'assets')
+      return (
+        <AssetsPanel
+          {...{
+            project,
+            missing,
+            onCommand,
+            onJumpPage,
+            onImport,
+            onImportFolder,
+            onCleanupAssets,
+            importBusy,
+            importHint,
+            importPercent,
+            playingId,
+            onToggle,
+          }}
+          onAddImage={(id) => onAddLayer('image', id)}
+          onAddAudio={(assetId) =>
+            onCommand({
+              type: 'audio.add',
+              pageId: page.id,
+              assetId,
+              at: time,
+              trackId: page.audioTracks.find((t) => t.id === selectedTrackId)?.id,
+            })
+          }
+        />
+      );
     if (id === 'effects') {
       return (
         <EffectControlsPanel

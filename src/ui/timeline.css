@@ -1144,6 +1144,7 @@
   background: color-mix(in srgb, var(--signal) 16%, transparent);
   outline: 1px dashed var(--signal);
   outline-offset: -3px;
+  cursor: copy;
 }
 
 .timeline-heads {

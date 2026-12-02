@@ -63,6 +63,15 @@ function requestedPath(payload: unknown): string {
   return '';
 }
 
+/** Optional import destination; undefined/null means the project root. */
+function importTargetBin(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const value = (payload as { targetBinId?: unknown }).targetBinId;
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string' || !value) throw Error('INVALID_BIN');
+  return value;
+}
+
 function newProjectInput(payload: unknown): NewProjectInput {
   if (!payload || typeof payload !== 'object') throw Error('INVALID_PROJECT');
   const { name, width, height } = payload as Record<string, unknown>;
@@ -165,7 +174,9 @@ export class StudioRouter {
         this.deps.session.active();
         const paths = await this.deps.dialogs.pickImportFiles();
         if (!paths) return null;
-        const results = await this.deps.assets.importMany(paths, this.deps.progress);
+        const results = await this.deps.assets.importMany(paths, this.deps.progress, {
+          targetBinId: importTargetBin(payload),
+        });
         await this.deps.publish();
         return { results };
       }
@@ -173,7 +184,9 @@ export class StudioRouter {
         this.deps.session.active();
         const folder = await this.deps.dialogs.pickImportDirectory();
         if (!folder) return null;
-        const result = await this.deps.assets.importFolder(folder, this.deps.progress);
+        const result = await this.deps.assets.importFolder(folder, this.deps.progress, {
+          targetBinId: importTargetBin(payload),
+        });
         await this.deps.publish();
         return result;
       }

@@ -267,6 +267,22 @@
   stroke-width: 1;
 }
 
+/* Image drop preview from the assets panel */
+.page-canvas-viewport.asset-drop-active {
+  cursor: copy;
+}
+
+.page-canvas-drop-preview {
+  position: absolute;
+  z-index: 24;
+  pointer-events: none;
+  box-sizing: border-box;
+  border: 2px dashed var(--signal);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--signal) 14%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--panel) 55%, transparent);
+}
+
 /* Crop Full-Source Ghost */
 .page-canvas-crop-ghost {
   position: absolute;

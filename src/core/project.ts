@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { uid } from './ids';
 import { BoundedReceiptStore } from './receipts';
-import { referencedAssetIdsInPages } from './assets-cleanup';
+import { assetUsageInPages, referencedAssetIdsInPages } from './assets-cleanup';
 import {
   DEFAULT_CLIP_SECONDS,
   MILLISECOND,
@@ -35,6 +35,10 @@ import {
 } from './timeline-clipboard';
 export { PAGE_TIME_LIMIT };
 export const MAX_PROJECT_ASSETS = 10000;
+/** Upper bound for author-created asset bins (`assetBins`); old projects have none. */
+export const MAX_ASSET_BINS = 500;
+/** Root-level bins count as depth 1; nested bins may not exceed this depth. */
+export const MAX_BIN_DEPTH = 8;
 const id = z.string().min(1).max(128);
 const number = z.number().finite();
 /** Optional page floor in seconds; old projects omit it and keep prior timing. */
@@ -361,6 +365,17 @@ const clipboardSchema = z
     entries: z.array(clipboardEntrySchema).min(1).max(5000),
   })
   .strict();
+/**
+ * Author-only asset bin (folder). Names are trimmed 1..120 characters; a null
+ * parentId places the bin at the root. Old projects omit the whole array and
+ * therefore keep their assets in the root.
+ */
+const assetBinName = z
+  .string()
+  .min(1)
+  .max(120)
+  .refine((value) => value.trim().length > 0, { message: 'INVALID_BIN_NAME' });
+const assetBin = z.object({ id, name: assetBinName, parentId: id.nullable() }).strict();
 const asset = z
   .object({
     id,
@@ -370,6 +385,8 @@ const asset = z
     mime: z.string(),
     /** Folder-relative path captured by folder import; optional for old projects. */
     relativePath: z.string().min(1).max(2000).optional(),
+    /** Owning asset bin; undefined/null keeps the asset in the project root. */
+    binId: id.nullable().optional(),
     width: number.positive().optional(),
     height: number.positive().optional(),
     duration: number.nonnegative().optional(),
@@ -386,6 +403,11 @@ export const projectSchema = z
     startPageId: id.nullable(),
     pages: z.array(page).max(1000),
     assets: z.array(asset).max(MAX_PROJECT_ASSETS),
+    /** Optional nested asset bins; absent in every project saved before v0.4. */
+    assetBins: z
+      .array(assetBin)
+      .max(MAX_ASSET_BINS)
+      .default(() => []),
   })
   .strict();
 const pagePatchSchema = z
@@ -471,6 +493,8 @@ const commandSchema = z.discriminatedUnion('type', [
       at: number.min(0).max(PAGE_TIME_LIMIT).optional(),
       duration: number.min(0.1).max(PAGE_TIME_LIMIT).optional(),
       trackId: id.optional(),
+      /** Page coordinates the new clip's center is placed at (canvas drop). */
+      center: z.object({ x: number, y: number }).strict().optional(),
     })
     .strict(),
   z
@@ -501,6 +525,60 @@ const commandSchema = z.discriminatedUnion('type', [
       patch: batchPagePatchSchema,
     })
     .strict(),
+  z
+    .object({
+      type: z.literal('bin.add'),
+      name: z.string().min(1).max(120),
+      parentId: id.nullable().optional(),
+      id: id.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('bins.add'),
+      bins: z
+        .array(
+          z
+            .object({
+              id,
+              name: z.string().min(1).max(120),
+              parentId: id.nullable(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(MAX_ASSET_BINS),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('bin.patch'),
+      binId: id,
+      patch: z
+        .object({ name: z.string().min(1).max(120), parentId: id.nullable() })
+        .partial()
+        .strict(),
+    })
+    .strict(),
+  z.object({ type: z.literal('bin.delete'), binId: id }).strict(),
+  z
+    .object({
+      type: z.literal('asset.patch'),
+      assetId: id,
+      patch: z
+        .object({ name: z.string().min(1).max(300), binId: id.nullable() })
+        .partial()
+        .strict(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('asset.move'),
+      assetIds: z.array(id).min(1).max(5000),
+      binId: id.nullable(),
+    })
+    .strict(),
+  z.object({ type: z.literal('asset.delete'), assetIds: z.array(id).min(1).max(5000) }).strict(),
   z.object({ type: z.literal('asset.add'), asset }).strict(),
   z
     .object({
@@ -676,6 +754,13 @@ const commandTypes = new Set([
   'layer.move',
   'pages.move',
   'pages.patch',
+  'bin.add',
+  'bins.add',
+  'bin.patch',
+  'bin.delete',
+  'asset.patch',
+  'asset.move',
+  'asset.delete',
   'asset.add',
   'track.add',
   'track.delete',
@@ -711,6 +796,8 @@ export type Project = z.infer<typeof projectSchema>;
 export type Page = Project['pages'][number];
 export type Layer = Page['layers'][number];
 export type Asset = Project['assets'][number];
+/** Author-only asset bin (folder) nested through `parentId`. */
+export type AssetBin = Project['assetBins'][number];
 /** Non-destructive source rectangle; all values are normalized to the image. */
 export type Crop = NonNullable<Layer['crop']>;
 /** Delayed position/rotation/scale keyframes, relative to page entry. */
@@ -756,6 +843,7 @@ export type Command =
       at?: number;
       duration?: number;
       trackId?: string;
+      center?: { x: number; y: number };
     }
   | {
       type: 'layer.patch';
@@ -774,6 +862,13 @@ export type Command =
       pageIds: string[];
       patch: { transition?: Page['transition']; background?: string };
     }
+  | { type: 'bin.add'; name: string; parentId?: string | null; id?: string }
+  | { type: 'bins.add'; bins: Array<{ id: string; name: string; parentId: string | null }> }
+  | { type: 'bin.patch'; binId: string; patch: { name?: string; parentId?: string | null } }
+  | { type: 'bin.delete'; binId: string }
+  | { type: 'asset.patch'; assetId: string; patch: { name?: string; binId?: string | null } }
+  | { type: 'asset.move'; assetIds: string[]; binId: string | null }
+  | { type: 'asset.delete'; assetIds: string[] }
   | { type: 'asset.add'; asset: Asset }
   | { type: 'track.delete'; pageId: string; group: 'object' | 'audio'; trackId: string }
   | { type: 'track.add'; pageId: string; group: 'object' | 'audio' }
@@ -943,6 +1038,7 @@ export function validateProject(input: unknown): Project {
     p,
     ...p.pages,
     ...p.assets,
+    ...p.assetBins,
     ...p.pages.flatMap((x) => [
       ...x.layers,
       ...x.exits,
@@ -958,6 +1054,31 @@ export function validateProject(input: unknown): Project {
   const pages = new Set(p.pages.map((x) => x.id)),
     assets = new Map(p.assets.map((x) => [x.id, x]));
   if (p.startPageId && !pages.has(p.startPageId)) throw Error('INVALID_START');
+  // Asset bins stay shallow enough for an author to navigate and never form a
+  // cycle; every asset must point at an existing bin (old assets have none).
+  const binDepths = new Map<string, number>();
+  const binById = new Map(p.assetBins.map((bin) => [bin.id, bin]));
+  const binDepth = (binId: string): number => {
+    const cached = binDepths.get(binId);
+    if (cached !== undefined) return cached;
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    let current: string | null = binId;
+    while (current) {
+      if (seen.has(current)) throw Error('INVALID_BIN_TREE');
+      seen.add(current);
+      const bin = binById.get(current);
+      if (!bin) throw Error('INVALID_BIN_PARENT');
+      chain.push(current);
+      current = bin.parentId;
+    }
+    chain.forEach((id, index) => binDepths.set(id, chain.length - index));
+    return chain.length;
+  };
+  for (const bin of p.assetBins)
+    if (binDepth(bin.id) > MAX_BIN_DEPTH) throw Error('INVALID_BIN_DEPTH');
+  for (const asset of p.assets)
+    if (asset.binId && !binById.has(asset.binId)) throw Error('INVALID_BIN');
   for (const page of p.pages) {
     for (const e of page.exits)
       if (e.target === page.id || (e.target && !pages.has(e.target))) throw Error('INVALID_TARGET');
@@ -1020,6 +1141,83 @@ function newLayer(
     align: 'left',
     effect: { type: 'none', duration: 0.5 },
   };
+}
+
+/** Trim + non-empty gate shared by bin commands; the schema already caps length. */
+function binName(input: string): string {
+  const name = input.trim();
+  if (!name) throw Error('INVALID_BIN_NAME');
+  return name;
+}
+
+/** Depth of a bin, counting the root level as 1 (a null id is the root: 0). */
+function binDepthIn(bins: readonly AssetBin[], binId: string | null): number {
+  let depth = 0;
+  let current = binId;
+  const seen = new Set<string>();
+  while (current) {
+    if (seen.has(current)) throw Error('INVALID_BIN_TREE');
+    seen.add(current);
+    const bin = bins.find((item) => item.id === current);
+    if (!bin) throw Error('INVALID_BIN_PARENT');
+    depth += 1;
+    current = bin.parentId;
+  }
+  return depth;
+}
+
+/** Deepest level inside a bin's subtree (1 for a leaf). */
+function binSubtreeHeight(bins: readonly AssetBin[], binId: string): number {
+  const visited = new Set<string>();
+  let height = 0;
+  let frontier = [binId];
+  while (frontier.length) {
+    height += 1;
+    const next: string[] = [];
+    for (const parent of frontier) {
+      if (visited.has(parent)) continue;
+      visited.add(parent);
+      for (const bin of bins)
+        if (bin.parentId === parent && !visited.has(bin.id)) next.push(bin.id);
+    }
+    frontier = next;
+  }
+  return height;
+}
+
+function requireBin(bins: readonly AssetBin[], binId: string): AssetBin {
+  const bin = bins.find((item) => item.id === binId);
+  if (!bin) throw Error('INVALID_BIN');
+  return bin;
+}
+
+/** Reparenting must not point at self/descendant, lose the parent, or over-deepen. */
+function assertMoveBin(
+  bins: readonly AssetBin[],
+  binId: string,
+  targetParentId: string | null,
+): void {
+  if (targetParentId === binId) throw Error('INVALID_BIN_MOVE');
+  if (targetParentId !== null) requireBin(bins, targetParentId);
+  const seen = new Set<string>();
+  let current = targetParentId;
+  while (current) {
+    if (seen.has(current)) throw Error('INVALID_BIN_TREE');
+    seen.add(current);
+    if (current === binId) throw Error('INVALID_BIN_MOVE');
+    current = bins.find((item) => item.id === current)?.parentId ?? null;
+  }
+  if (binDepthIn(bins, targetParentId) + binSubtreeHeight(bins, binId) > MAX_BIN_DEPTH)
+    throw Error('INVALID_BIN_DEPTH');
+}
+
+function uniqueAssetIds(assetIds: readonly string[]): Set<string> {
+  const seen = new Set<string>();
+  for (const assetId of assetIds) {
+    if (seen.has(assetId)) throw Error('DUPLICATE_ASSET');
+    seen.add(assetId);
+  }
+  return seen;
 }
 
 function uniqueClipRefs(refs: readonly ClipRef[]): ClipRef[] {
@@ -1393,6 +1591,12 @@ export class CommandService {
         const at = roundMilliseconds(command.at ?? 0);
         const duration = roundMilliseconds(command.duration ?? DEFAULT_CLIP_SECONDS);
         const l = newLayer(p, command.kind, command.assetId, at, duration);
+        if (command.center) {
+          // Canvas drops center the clip under the pointer; the size maths stay
+          // here so the UI never repeats the fitting algorithm.
+          l.x = command.center.x - l.width / 2;
+          l.y = command.center.y - l.height / 2;
+        }
         l.trackId = placeObjectTrack(pg, at, duration, command.trackId).id;
         pg.layers.push(l);
         sortLayersByTrack(pg);
@@ -1751,6 +1955,119 @@ export class CommandService {
         }
         break;
       }
+      case 'bin.add': {
+        const parentId = command.parentId ?? null;
+        if (parentId !== null) requireBin(p.assetBins, parentId);
+        if (binDepthIn(p.assetBins, parentId) + 1 > MAX_BIN_DEPTH) throw Error('INVALID_BIN_DEPTH');
+        if (p.assetBins.length >= MAX_ASSET_BINS) throw Error('BIN_LIMIT');
+        const bin: AssetBin = { id: command.id ?? uid(), name: binName(command.name), parentId };
+        p.assetBins = [...p.assetBins, bin];
+        resultId = bin.id;
+        break;
+      }
+      case 'bins.add': {
+        const known = new Set(p.assetBins.map((bin) => bin.id));
+        const additions: AssetBin[] = command.bins.map((entry) => {
+          if (known.has(entry.id)) throw Error('DUPLICATE_ID');
+          known.add(entry.id);
+          return { id: entry.id, name: binName(entry.name), parentId: entry.parentId };
+        });
+        const planned = new Set(additions.map((bin) => bin.id));
+        for (const bin of additions) {
+          if (bin.parentId === null) continue;
+          if (!p.assetBins.some((item) => item.id === bin.parentId) && !planned.has(bin.parentId))
+            throw Error('INVALID_BIN_PARENT');
+        }
+        const all = [...p.assetBins, ...additions];
+        if (all.length > MAX_ASSET_BINS) throw Error('BIN_LIMIT');
+        for (const bin of additions)
+          if (binDepthIn(all, bin.id) > MAX_BIN_DEPTH) throw Error('INVALID_BIN_DEPTH');
+        p.assetBins = all;
+        resultId = additions[0].id;
+        break;
+      }
+      case 'bin.patch': {
+        const bin = requireBin(p.assetBins, command.binId);
+        const next: AssetBin = { ...bin };
+        if (command.patch.name !== undefined) next.name = binName(command.patch.name);
+        if (command.patch.parentId !== undefined) {
+          assertMoveBin(p.assetBins, bin.id, command.patch.parentId);
+          next.parentId = command.patch.parentId;
+        }
+        p.assetBins = p.assetBins.map((item) => (item.id === bin.id ? next : item));
+        resultId = bin.id;
+        break;
+      }
+      case 'bin.delete': {
+        const bin = requireBin(p.assetBins, command.binId);
+        // Children and assets move up to the parent; nothing is deleted with
+        // the bin, and the whole move is one undo step.
+        p.assetBins = p.assetBins
+          .filter((item) => item.id !== bin.id)
+          .map((item) => (item.parentId === bin.id ? { ...item, parentId: bin.parentId } : item));
+        p.assets = p.assets.map((asset) =>
+          asset.binId === bin.id ? { ...asset, binId: bin.parentId } : asset,
+        );
+        resultId = bin.id;
+        break;
+      }
+      case 'asset.patch': {
+        const asset = p.assets.find((item) => item.id === command.assetId);
+        if (!asset) throw Error('ASSET_NOT_FOUND');
+        const next: Asset = { ...asset };
+        if (command.patch.name !== undefined) {
+          const name = command.patch.name.trim();
+          if (!name) throw Error('INVALID_ASSET_NAME');
+          next.name = name;
+          const inheritedName = (layer: Layer) =>
+            layer.assetId === asset.id && layer.name === asset.name;
+          for (const page of p.pages) {
+            if (!page.layers.some(inheritedName)) continue;
+            for (const layer of getPage(page.id).layers) {
+              if (inheritedName(layer)) layer.name = name;
+            }
+          }
+        }
+        if (command.patch.binId !== undefined) {
+          if (command.patch.binId !== null) requireBin(p.assetBins, command.patch.binId);
+          next.binId = command.patch.binId;
+        }
+        p.assets = p.assets.map((item) => (item.id === asset.id ? next : item));
+        resultId = asset.id;
+        break;
+      }
+      case 'asset.move': {
+        const ids = uniqueAssetIds(command.assetIds);
+        for (const assetId of ids)
+          if (!p.assets.some((asset) => asset.id === assetId)) throw Error('ASSET_NOT_FOUND');
+        if (command.binId !== null) requireBin(p.assetBins, command.binId);
+        p.assets = p.assets.map((asset) =>
+          ids.has(asset.id) ? { ...asset, binId: command.binId } : asset,
+        );
+        resultId = command.assetIds[0];
+        break;
+      }
+      case 'asset.delete': {
+        const ids = uniqueAssetIds(command.assetIds);
+        for (const assetId of ids)
+          if (!p.assets.some((asset) => asset.id === assetId)) throw Error('ASSET_NOT_FOUND');
+        const usage = assetUsageInPages(p.pages);
+        const blocked: string[] = [];
+        for (const asset of p.assets) {
+          if (!ids.has(asset.id)) continue;
+          const entry = usage.get(asset.id);
+          if (!entry?.totalRefs) continue;
+          const pages = entry.pages.map((page) => page.pageName).join('》《');
+          blocked.push('「' + asset.name + '」正被《' + pages + '》使用');
+        }
+        if (blocked.length)
+          throw Error('ASSET_IN_USE：' + blocked.join('；') + '，请先移出页面再删除');
+        // Only the library entry is removed: the disk file stays so Ctrl+Z can
+        // restore it, and physical cleanup keeps handling the bytes later.
+        p.assets = p.assets.filter((asset) => !ids.has(asset.id));
+        resultId = command.assetIds[0];
+        break;
+      }
       case 'asset.add':
         p.assets = [...p.assets, command.asset];
         resultId = command.asset.id;
@@ -1765,6 +2082,7 @@ export class CommandService {
         Object.isFrozen(p.pages[index]) ? p.pages[index] : page,
       );
       if (p.assets === previous.assets) validated.assets = previous.assets;
+      if (p.assetBins === previous.assetBins) validated.assetBins = previous.assetBins;
     }
     this.past.push(previous);
     if (this.past.length > 100) this.past.shift();

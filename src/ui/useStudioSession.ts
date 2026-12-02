@@ -35,7 +35,9 @@ export function useStudioSession() {
   const invoke = useCallback(
     async <A extends StudioAction>(
       action: A,
-      ...args: StudioPayload<A> extends void ? [] : [payload: StudioPayload<A>]
+      ...args: undefined extends StudioPayload<A>
+        ? [payload?: StudioPayload<A>]
+        : [payload: StudioPayload<A>]
     ): Promise<StudioValue<A> | null> => {
       setError('');
       try {

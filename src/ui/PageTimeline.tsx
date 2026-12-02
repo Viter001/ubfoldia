@@ -13,6 +13,8 @@ import { PAGE_TIME_LIMIT } from '../core/project';
 import { listLayerKeyframeTimes } from '../core/effects';
 import type { ClipRef } from '../core/timeline-model';
 import {
+  DEFAULT_CLIP_SECONDS,
+  findFreeObjectTrack,
   canDeleteTimelineTrack,
   clipGroupId,
   clipLocked,
@@ -70,6 +72,8 @@ import {
   type TimelineMessage,
 } from './TimelineParts';
 
+import { ASSET_MIME, IMAGE_MIME, AUDIO_MIME, dragAssetId, isAssetDrag } from './asset-drag';
+
 export type PageTimelineProps = {
   project: Project;
   page: Page;
@@ -98,6 +102,7 @@ export function PageTimeline({
   onSelectTrack,
   onSelectLayer,
   onCommand,
+  missing,
   onOpenEffects,
   playback: externalPlayback,
 }: PageTimelineProps) {
@@ -113,10 +118,6 @@ export function PageTimeline({
   const playback = externalPlayback ?? fallbackPlayback;
   const duration = playback.duration;
   const playing = playback.playing;
-  const audioAssets = useMemo(
-    () => project.assets.filter((asset) => asset.kind === 'audio'),
-    [project.assets],
-  );
   const hints = useShortcutHints();
   const [view, setView] = useState({ start: 0, end: 300 });
   const [rangeExtent, setRangeExtent] = useState(0);
@@ -208,6 +209,7 @@ export function PageTimeline({
   const skipHeadClick = useRef(false);
   const [insertLine, setInsertLine] = useState<{ id: string; after: boolean } | null>(null);
   const [dropTrack, setDropTrack] = useState<string | null>(null);
+  const [objectDropTrack, setObjectDropTrack] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
   // Last layer id this panel reported upward; suppresses the parent's echo so a
@@ -271,6 +273,8 @@ export function PageTimeline({
     playback.pause();
     setSelection(null);
     setDraft(null);
+    setDropTrack(null);
+    setObjectDropTrack(null);
     setObjectScroll(0);
     setAudioScroll(0);
   }, [page.id]);
@@ -985,23 +989,37 @@ export function PageTimeline({
     }
   }
 
+  function dragTypes(event: ReactDragEvent<HTMLDivElement>) {
+    return new Set(Array.from(event.dataTransfer.types));
+  }
+
   function allowAudioDrop(event: ReactDragEvent<HTMLDivElement>, trackId: string) {
-    const types = Array.from(event.dataTransfer.types);
-    if (!types.includes('application/x-ubfoldia-asset') && !types.includes('text/plain')) return;
+    const types = dragTypes(event);
+    const single = types.has(ASSET_MIME) || types.has('text/plain');
+    const typedAudio = types.has(AUDIO_MIME);
+    const typedImage = types.has(IMAGE_MIME);
+    if (!single && !typedAudio) return;
+    // A typed image never belongs on an audio track; let the browser show no-drop.
+    if (typedImage && !typedAudio) return;
     event.preventDefault();
+    event.stopPropagation();
     event.dataTransfer.dropEffect = 'copy';
     setDropTrack(trackId);
   }
 
   function dropAudio(event: ReactDragEvent<HTMLDivElement>, trackId: string) {
     event.preventDefault();
+    event.stopPropagation();
     setDropTrack(null);
-    const id =
-      event.dataTransfer.getData('application/x-ubfoldia-asset') ||
-      event.dataTransfer.getData('text/plain');
-    const asset = audioAssets.find((item) => item.id === id);
-    if (!asset) {
-      setNotice('只能把音频素材拖到音频轨');
+    const asset = project.assets.find((item) => item.id === dragAssetId(event.dataTransfer));
+    if (!asset || asset.kind !== 'audio') {
+      setNotice(
+        asset?.kind === 'image' ? '图片素材只能拖到画布或对象轨' : '只能把音频素材拖到音频轨',
+      );
+      return;
+    }
+    if (missing.includes(asset.id)) {
+      setNotice('素材文件缺失，无法放入时间线');
       return;
     }
     const target = page.audioTracks.find((track) => track.id === trackId);
@@ -1016,6 +1034,68 @@ export function PageTimeline({
     onCommand({
       type: 'audio.add',
       pageId: page.id,
+      assetId: asset.id,
+      at: roundTime(at, 0.001),
+      trackId,
+    });
+    setNotice('已放入「' + asset.name + '」');
+  }
+
+  /** Image assets drop onto an object-track row at the pointer time. */
+  function allowObjectDrop(event: ReactDragEvent<HTMLDivElement>, trackId: string) {
+    const types = dragTypes(event);
+    const single = types.has(ASSET_MIME);
+    const typedImage = types.has(IMAGE_MIME);
+    const typedAudio = types.has(AUDIO_MIME);
+    if (!single && !typedImage && !typedAudio) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (typedAudio && !typedImage) {
+      event.dataTransfer.dropEffect = 'none';
+      if (notice?.text !== '只能把音频素材拖到音频轨') setNotice('只能把音频素材拖到音频轨');
+      return;
+    }
+    event.dataTransfer.dropEffect = 'copy';
+    setObjectDropTrack(trackId);
+  }
+
+  function dropObject(event: ReactDragEvent<HTMLDivElement>, trackId: string) {
+    if (!isAssetDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setObjectDropTrack(null);
+    const asset = project.assets.find((item) => item.id === dragAssetId(event.dataTransfer));
+    if (!asset) {
+      setNotice('未找到素材，无法放入时间线');
+      return;
+    }
+    if (asset.kind !== 'image') {
+      setNotice('只能把音频素材拖到音频轨');
+      return;
+    }
+    if (missing.includes(asset.id)) {
+      setNotice('素材文件缺失，无法放入时间线');
+      return;
+    }
+    const target = page.objectTracks.find((track) => track.id === trackId);
+    if (target?.locked) {
+      setNotice('对象轨已锁定，先解锁再插入');
+      return;
+    }
+    const rect = rightRef.current?.getBoundingClientRect();
+    const at = rect
+      ? clamp(view.start + (event.clientX - rect.left) / cssPx, 0, PAGE_TIME_LIMIT)
+      : time;
+    if (
+      findFreeObjectTrack(page, roundTime(at, 0.001), DEFAULT_CLIP_SECONDS, trackId)?.id !== trackId
+    ) {
+      setNotice('此时段已有对象，请选择空闲时段或其他对象轨');
+      return;
+    }
+    onCommand({
+      type: 'layer.add',
+      pageId: page.id,
+      kind: 'image',
       assetId: asset.id,
       at: roundTime(at, 0.001),
       trackId,
@@ -1392,11 +1472,21 @@ export function PageTimeline({
               >
                 {page.objectTracks.map((track) => (
                   <div
-                    className={'timeline-row' + (track.locked ? ' locked' : '')}
+                    className={
+                      'timeline-row' +
+                      (track.locked ? ' locked' : '') +
+                      (objectDropTrack === track.id ? ' drop-target' : '')
+                    }
                     style={{ height: objectRowHeight }}
                     key={track.id}
                     data-testid="timeline-object-track"
                     data-track-id={track.id}
+                    onDragOver={(event) => allowObjectDrop(event, track.id)}
+                    onDragLeave={(event) => {
+                      if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+                        setObjectDropTrack(null);
+                    }}
+                    onDrop={(event) => dropObject(event, track.id)}
                   >
                     {layersOnTrack(page, track.id).map((layer) => {
                       const active =
