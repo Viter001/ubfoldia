@@ -1,8 +1,9 @@
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
-import type { Command, Page } from '../core/project';
+import type { Command, Page, Project } from '../core/project';
 import { pageExtent } from '../core/timeline-model';
+import { TimelineGlobalAudioHeads } from './TimelineGlobalAudio';
 import { roundMilliseconds } from '../core/timeline-model';
 import { scrubTimeline } from './scrubTimeline';
 import type { TrackFamily } from './timeline-gestures';
@@ -98,6 +99,71 @@ function TrackLock({ locked }: { locked: boolean }) {
       <rect x="3.5" y="7" width="9" height="7" rx="1.5" />
       <path d={locked ? 'M5 7V5a3 3 0 0 1 6 0v2' : 'M5 7V5a3 3 0 0 1 5.8-1'} />
     </svg>
+  );
+}
+
+/**
+ * Compact dB fader for an audio track head. Dragging updates only local state;
+ * a single track.patch is committed on pointer release / blur / arrow key so
+ * one gesture stays one undo step.
+ */
+function AudioFader({
+  value,
+  label,
+  disabled,
+  onCommit,
+}: {
+  value: number;
+  label: string;
+  disabled: boolean;
+  onCommit: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const latest = useRef(value);
+  useEffect(() => {
+    setDraft(value);
+    latest.current = value;
+  }, [value]);
+  function commit() {
+    const next = Math.round(latest.current * 10) / 10;
+    if (Math.abs(next - value) >= 0.05) onCommit(next);
+  }
+  return (
+    <span className="timeline-fader">
+      <input
+        type="range"
+        className="timeline-track-fader"
+        min={-60}
+        max={6}
+        step={0.5}
+        value={draft}
+        disabled={disabled}
+        aria-label={label}
+        aria-valuetext={draft.toFixed(1) + ' dB'}
+        title={label + '：' + draft.toFixed(1) + ' dB'}
+        onChange={(event) => {
+          const next = Number(event.currentTarget.value);
+          latest.current = next;
+          setDraft(next);
+        }}
+        onPointerUp={commit}
+        onBlur={commit}
+        onKeyUp={(event) => {
+          if (
+            event.key === 'ArrowLeft' ||
+            event.key === 'ArrowRight' ||
+            event.key === 'Home' ||
+            event.key === 'End' ||
+            event.key === 'PageUp' ||
+            event.key === 'PageDown'
+          )
+            commit();
+        }}
+      />
+      <span className="timeline-fader-value" aria-hidden="true">
+        {draft.toFixed(1)} dB
+      </span>
+    </span>
   );
 }
 
@@ -414,7 +480,12 @@ export function TimelineRuler({
 }
 
 export function TimelineTrackHeads({
+  project,
   page,
+  onCommand,
+  globalAudioPreviewEnabled,
+  onGlobalAudioPreviewEnabled,
+  onFocusAudioCue,
   split,
   objectRowHeight,
   audioRowHeight,
@@ -430,7 +501,12 @@ export function TimelineTrackHeads({
   patchTrack,
   reorderTrack,
 }: {
+  project: Project;
   page: Page;
+  onCommand: (command: Command) => void;
+  globalAudioPreviewEnabled: boolean;
+  onGlobalAudioPreviewEnabled: (enabled: boolean) => void;
+  onFocusAudioCue: (cueId: string) => void;
   split: number;
   objectRowHeight: number;
   audioRowHeight: number;
@@ -446,7 +522,14 @@ export function TimelineTrackHeads({
   patchTrack: (
     group: TrackFamily,
     trackId: string,
-    patch: { locked?: boolean; visible?: boolean; muted?: boolean; name?: string },
+    patch: {
+      locked?: boolean;
+      visible?: boolean;
+      muted?: boolean;
+      solo?: boolean;
+      gainDb?: number;
+      name?: string;
+    },
   ) => void;
   reorderTrack: (group: TrackFamily, trackId: string, toIndex: number) => void;
 }) {
@@ -603,64 +686,90 @@ export function TimelineTrackHeads({
       </div>
       <div className="timeline-divider-spacer" style={{ height: DIVIDER_HEIGHT }} />
       <div className="timeline-heads audio" style={{ flexGrow: 1 - split, flexBasis: 0 }}>
-        <div className="timeline-heads-inner" style={{ top: -audioScroll }}>
-          {page.audioTracks.map((track, index) => (
-            <div
-              className={
-                'timeline-head-row audio' +
-                (activeTrackId === track.id ? ' active' : '') +
-                (track.muted ? ' muted' : '') +
-                (track.locked ? ' locked' : '')
-              }
-              style={{ height: audioRowHeight }}
-              key={track.id}
-              data-testid="timeline-audio-track-head"
-              data-track-id={track.id}
-              data-insert={
-                insertLine?.id === track.id ? (insertLine.after ? 'after' : 'before') : undefined
-              }
-            >
-              {renaming === track.id ? (
-                renameField('audio', track)
-              ) : (
+        <TimelineGlobalAudioHeads
+          project={project}
+          page={page}
+          onCommand={onCommand}
+          previewEnabled={globalAudioPreviewEnabled}
+          onPreviewEnabled={onGlobalAudioPreviewEnabled}
+          onFocusCue={onFocusAudioCue}
+        />
+        <div className="timeline-heads-scroll">
+          <div className="timeline-heads-inner" style={{ top: -audioScroll }}>
+            {page.audioTracks.map((track, index) => (
+              <div
+                className={
+                  'timeline-head-row audio' +
+                  (activeTrackId === track.id ? ' active' : '') +
+                  (track.muted ? ' muted' : '') +
+                  (track.locked ? ' locked' : '')
+                }
+                style={{ height: audioRowHeight }}
+                key={track.id}
+                data-testid="timeline-audio-track-head"
+                data-track-id={track.id}
+                data-insert={
+                  insertLine?.id === track.id ? (insertLine.after ? 'after' : 'before') : undefined
+                }
+              >
+                {renaming === track.id ? (
+                  renameField('audio', track)
+                ) : (
+                  <button
+                    type="button"
+                    className="timeline-track-select"
+                    onDoubleClick={() => setRenaming(track.id)}
+                    title={audioTrackLabel(index)}
+                    {...dragHead('audio', track.id, track.locked)}
+                  >
+                    <span className="timeline-track-index">{audioTrackLabel(index)}</span>
+                    <strong>{track.name}</strong>
+                  </button>
+                )}
+                <TrackArrows
+                  label={audioTrackLabel(index)}
+                  index={index}
+                  count={page.audioTracks.length}
+                  locked={track.locked}
+                  move={(to) => reorderTrack('audio', track.id, to)}
+                />
                 <button
                   type="button"
-                  className="timeline-track-select"
-                  onDoubleClick={() => setRenaming(track.id)}
-                  title={audioTrackLabel(index)}
-                  {...dragHead('audio', track.id, track.locked)}
+                  className="timeline-track-toggle"
+                  aria-label={(track.muted ? '取消静音' : '静音') + '音频轨 ' + (index + 1)}
+                  title={track.muted ? '取消静音' : '静音整轨'}
+                  onClick={() => patchTrack('audio', track.id, { muted: !track.muted })}
                 >
-                  <span className="timeline-track-index">{audioTrackLabel(index)}</span>
-                  <strong>{track.name}</strong>
+                  {track.muted ? '×' : '♫'}
                 </button>
-              )}
-              <TrackArrows
-                label={audioTrackLabel(index)}
-                index={index}
-                count={page.audioTracks.length}
-                locked={track.locked}
-                move={(to) => reorderTrack('audio', track.id, to)}
-              />
-              <button
-                type="button"
-                className="timeline-track-toggle"
-                aria-label={(track.muted ? '取消静音' : '静音') + '音频轨 ' + (index + 1)}
-                title={track.muted ? '取消静音' : '静音整轨'}
-                onClick={() => patchTrack('audio', track.id, { muted: !track.muted })}
-              >
-                {track.muted ? '×' : '♫'}
-              </button>
-              <button
-                type="button"
-                className="timeline-track-toggle"
-                aria-label={(track.locked ? '解锁' : '锁定') + '音频轨 ' + (index + 1)}
-                title={track.locked ? '解锁音频轨' : '锁定音频轨'}
-                onClick={() => patchTrack('audio', track.id, { locked: !track.locked })}
-              >
-                <TrackLock locked={track.locked} />
-              </button>
-            </div>
-          ))}
+                <button
+                  type="button"
+                  className="timeline-track-toggle solo"
+                  aria-label={(track.solo ? '关闭独奏' : '独奏') + '音频轨 ' + (index + 1)}
+                  aria-pressed={track.solo === true}
+                  title={track.solo ? '关闭独奏（仅该轨发声）' : '独奏该音频轨'}
+                  onClick={() => patchTrack('audio', track.id, { solo: !track.solo })}
+                >
+                  S
+                </button>
+                <AudioFader
+                  value={track.gainDb ?? 0}
+                  label={'音频轨 ' + (index + 1) + ' 增益'}
+                  disabled={track.locked}
+                  onCommit={(gainDb) => patchTrack('audio', track.id, { gainDb })}
+                />
+                <button
+                  type="button"
+                  className="timeline-track-toggle"
+                  aria-label={(track.locked ? '解锁' : '锁定') + '音频轨 ' + (index + 1)}
+                  title={track.locked ? '解锁音频轨' : '锁定音频轨'}
+                  onClick={() => patchTrack('audio', track.id, { locked: !track.locked })}
+                >
+                  <TrackLock locked={track.locked} />
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     </>

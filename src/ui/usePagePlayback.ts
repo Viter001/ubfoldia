@@ -2,10 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Page, Project } from '../core/project';
 import { PAGE_TIME_LIMIT } from '../core/project';
 import { roundMilliseconds } from '../core/timeline-model';
+import {
+  AudioPlaybackEngine,
+  GLOBAL_AUDIO_PREVIEW_ALIAS,
+  GLOBAL_AUDIO_PREVIEW_EVENT,
+  GLOBAL_AUDIO_PREVIEW_TOGGLE_EVENT,
+  globalAudioPreviewEnabled,
+} from '../player/audio-engine';
+import { assetURL } from './api';
+import { readGlobalAudioPreviewEnabled } from './global-audio-preview';
 import { hasWorkbenchModal } from './shortcut-routing';
 import { matchesShortcut } from './shortcuts';
 import { clamp, timelineExtent } from './timeline-scale';
-import { playTimelineSound } from './timeline-sound';
 
 export const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4] as const;
 export type PlaybackRate = (typeof PLAYBACK_RATES)[number];
@@ -58,17 +66,67 @@ export function usePagePlayback({
   const onTimeRef = useRef(onTime);
   onTimeRef.current = onTime;
 
+  const engineRef = useRef<AudioPlaybackEngine | null>(null);
+  const globalPreviewRef = useRef(true);
+  const getAudioEngine = useCallback(() => {
+    if (!engineRef.current) {
+      engineRef.current = new AudioPlaybackEngine({
+        resolveAssetUrl: assetURL,
+        onError: (message) => setAudioNotice(message),
+      });
+    }
+    return engineRef.current;
+  }, []);
+
   useEffect(() => {
     setPlaying(false);
     setAudioNotice(null);
+    engineRef.current?.stopAll();
   }, [project.id, page.id]);
+
+  useEffect(() => {
+    return () => {
+      engineRef.current?.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  // The timeline's "listen to the global track" switch is a session event so the
+  // transport can keep one hook instance while the timeline header re-renders.
+  useEffect(() => {
+    globalPreviewRef.current = readGlobalAudioPreviewEnabled();
+    if (typeof window === 'undefined') return;
+    const apply = (enabled: boolean | null) => {
+      if (enabled === null) return;
+      globalPreviewRef.current = enabled;
+      engineRef.current?.setGlobalAudioEnabled(enabled);
+    };
+    const onPreview = (event: Event) =>
+      apply(globalAudioPreviewEnabled((event as CustomEvent).detail));
+    const onToggle = () => apply(!globalPreviewRef.current);
+    window.addEventListener(GLOBAL_AUDIO_PREVIEW_EVENT, onPreview);
+    window.addEventListener(GLOBAL_AUDIO_PREVIEW_ALIAS, onPreview);
+    window.addEventListener(GLOBAL_AUDIO_PREVIEW_TOGGLE_EVENT, onToggle);
+    return () => {
+      window.removeEventListener(GLOBAL_AUDIO_PREVIEW_EVENT, onPreview);
+      window.removeEventListener(GLOBAL_AUDIO_PREVIEW_ALIAS, onPreview);
+      window.removeEventListener(GLOBAL_AUDIO_PREVIEW_TOGGLE_EVENT, onToggle);
+    };
+  }, []);
 
   useEffect(() => {
     if (!enabled || !playing) return;
     const total = durationRef.current;
     const from = timeRef.current >= total ? 0 : timeRef.current;
     if (from === 0 && timeRef.current >= total) onTimeRef.current(0);
-    const stopSound = playTimelineSound(project, page, from, (msg) => setAudioNotice(msg), rate);
+    const audio = getAudioEngine();
+    audio.setProject(project);
+    audio.startPage(project, page, {
+      from,
+      rate,
+      inheritedGlobal: true,
+      includeGlobal: globalPreviewRef.current,
+    });
     const started = performance.now();
     let frame = 0;
     const tick = (now: number) => {
@@ -85,9 +143,10 @@ export function usePagePlayback({
     frame = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(frame);
-      stopSound();
+      audio.stopAll();
     };
-    // `timeRef` supplies the clock origin at play/rate-change time; ticking must not restart the effect.
+    // `timeRef` supplies the clock origin at play/rate-change time; ticking must not
+    // restart the effect. The engine is a ref so its onError closure stays stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, playing, duration, rate, project.id, page.id]);
 

@@ -224,7 +224,7 @@ try {
   await referenced.click({ button: 'right' });
   let actions = panel.getByRole('group', { name: '素材操作' });
   await actions.getByRole('button', { name: '移出素材库' }).click();
-  await actions.getByText(/正被以下页面引用/).waitFor();
+  await actions.getByText(/正被以下页面或全局音频卡引用/).waitFor();
   assert.ok((await actions.getByRole('button', { name: /跳往页面/ }).count()) >= 1);
   await actions.getByRole('button', { name: '关闭操作' }).click();
   assert.ok((await getProject()).assets.some((asset) => asset.id === imageA.id));

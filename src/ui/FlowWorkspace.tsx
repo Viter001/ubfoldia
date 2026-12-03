@@ -120,7 +120,7 @@ export type FlowInstance = ReactFlowInstance<Node<CardData>, any>;
  * pointer-events stay off; the visible range plus existing node columns is
  * bounded by the pure flowColumnRange helper.
  */
-function FlowColumns({ project }: { project: Project }) {
+export function FlowColumns({ project }: { project: Project }) {
   const viewport = useViewport();
   const width = useStore((state) => state.width);
   const height = useStore((state) => state.height);

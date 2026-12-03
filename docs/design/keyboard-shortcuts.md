@@ -68,6 +68,7 @@
 | 页内时间线与播放 | 停止播放 | `Esc` | `mode:page` | 页内播放进行中 | 只读 |
 | 页内时间线与播放 | 复制 / 剪切 / 粘贴片段 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | `panel:page-timeline` | 焦点在时间线，非文本输入（复制/剪切需有选中片段） | 是 |
 | 页内时间线与播放 | 在播放头添加标记 | `M` | `panel:page-timeline` | 焦点在时间线，非文本输入 | 是 |
+| 页内时间线与播放 | 在播放头处剪开音频 | `Ctrl+K` | `panel:page-timeline` | 焦点在时间线，已选中音频且播放头距两端至少 0.05 秒 | 是 |
 | 页内时间线与播放 | 删除选中片段 | `Delete` / `Backspace` | `panel:page-timeline` | 焦点在时间线，非文本输入且有选中片段 | 是 |
 | 页内时间线与播放 | 播放头跳到页首 / 页尾 | `Home` / `End` | `panel:page-timeline` | 焦点在时间线，非文本输入 | 是 |
 | 页内时间线与播放 | 播放头步进 | `←/→`（`0.1s`，`Shift` `1s`） | `panel:page-timeline` | 焦点在时间线，非文本输入 | 只读（成组） |

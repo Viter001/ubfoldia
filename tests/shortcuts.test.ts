@@ -86,6 +86,7 @@ const ACTION_IDS = [
   'timeline.cut',
   'timeline.paste',
   'timeline.marker',
+  'timeline.splitAudio',
   'timeline.delete',
   'timeline.home',
   'timeline.end',

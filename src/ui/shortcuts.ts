@@ -39,6 +39,7 @@ export type ShortcutId =
   | 'timeline.cut'
   | 'timeline.paste'
   | 'timeline.marker'
+  | 'timeline.splitAudio'
   | 'timeline.delete'
   | 'timeline.home'
   | 'timeline.end'
@@ -314,6 +315,16 @@ const DEFINITIONS: readonly ShortcutAction[] = [
     scope: 'panel:page-timeline',
     editable: true,
     defaults: ['M'],
+    allowInInput: false,
+  },
+  {
+    id: 'timeline.splitAudio',
+    group: GROUP_TIMELINE,
+    label: '在播放头处剪开音频',
+    condition: '时间线已选中可剪开的音频片段',
+    scope: 'panel:page-timeline',
+    editable: true,
+    defaults: ['Ctrl+K'],
     allowInInput: false,
   },
   {

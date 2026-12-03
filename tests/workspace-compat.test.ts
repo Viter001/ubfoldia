@@ -54,7 +54,7 @@ test('a stored v2 layout without bottomPanels migrates into the center-bottom ta
   });
   assert.deepEqual(store.page.bottomPanels, ['timeline', 'effects']);
   assert.equal(store.page.bottomTab, 'timeline');
-  assert.deepEqual(store.page.rightPanels, ['page', 'layer', 'transition', 'audio']);
+  assert.deepEqual(store.page.rightPanels, ['page', 'layer', 'transition']);
   assert.equal(store.page.rightTab, 'page');
   assert.equal(store.page.rightWidth, 360);
   assert.equal(store.page.rightCollapsed, true);

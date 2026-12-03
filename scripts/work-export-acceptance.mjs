@@ -32,6 +32,69 @@ fixture.pages.push({
   music: null,
   voice: null,
 });
+const ambient = {
+  ...fixture.assets.find((asset) => asset.kind === 'audio'),
+  id: 'forest-score',
+  name: '林间配乐',
+  path: 'assets/forest-score.wav',
+};
+await cp(
+  join(source, fixture.assets.find((asset) => asset.kind === 'audio').path),
+  join(source, ambient.path),
+);
+fixture.assets.push(ambient);
+fixture.audioCues = [
+  {
+    id: 'forest-cue',
+    name: '林间配乐',
+    channel: 'bgm',
+    mode: 'play',
+    assetId: ambient.id,
+    volumeDb: -4,
+    loop: true,
+    fadeIn: 0,
+    fadeOut: 0.1,
+    crossfade: 0.15,
+    x: 110,
+    y: 50,
+    width: 320,
+    color: '#554433',
+  },
+  {
+    id: 'alternate-cue',
+    name: '山谷配乐',
+    channel: 'bgm',
+    mode: 'play',
+    assetId: fixture.assets.find((a) => a.kind === 'audio').id,
+    volumeDb: -2,
+    loop: true,
+    fadeIn: 0,
+    fadeOut: 0.1,
+    crossfade: 0.15,
+    x: 500,
+    y: 50,
+    width: 260,
+  },
+  {
+    id: 'end-score',
+    name: '音乐结束',
+    channel: 'bgm',
+    mode: 'stop',
+    assetId: null,
+    volumeDb: 0,
+    loop: false,
+    fadeIn: 0,
+    fadeOut: 0.15,
+    crossfade: 0.15,
+    x: 800,
+    y: 50,
+    width: 260,
+  },
+];
+first.globalAudio = { bgm: { cueId: 'forest-cue' } };
+fixture.pages[1].globalAudio = { bgm: { override: 'duck', duckDb: -8 } };
+fixture.pages[3].globalAudio = { bgm: { cueId: 'alternate-cue' } };
+fixture.pages[4].globalAudio = { bgm: { cueId: 'end-score' } };
 fixture.assets[0].relativePath = 'author-location/photo.png';
 first.exits.push({ id: 'unconnected', label: '未定路线', target: null });
 await writeFile(projectFile, JSON.stringify(fixture));
@@ -110,7 +173,12 @@ const standalone = join(run, '离线作品');
 await cp(webDir, standalone, { recursive: true });
 const book = JSON.parse(await readFile(join(standalone, 'book.json'), 'utf8'));
 assert.equal(book.pages.length, 5);
-assert.equal(book.assets.length, 7);
+assert.equal(book.assets.length, 8);
+assert.equal(book.audioCues.length, 3);
+assert.ok(
+  book.audioCues.every((cue) => !['x', 'y', 'width', 'color'].some((field) => field in cue)),
+);
+const scorePath = book.assets.find((a) => a.id === ambient.id).path;
 assert.deepEqual(
   (await readdir(join(standalone, 'assets'))).sort(),
   book.assets.map((a) => a.path.slice(7)).sort(),
@@ -176,6 +244,18 @@ try {
     });
     await page.addInitScript(() => {
       window.testAudio = [];
+      if (location.protocol === 'http:') {
+        const connect = AudioNode.prototype.connect;
+        AudioNode.prototype.connect = function (...args) {
+          const result = Reflect.apply(connect, this, args);
+          if (args[0] === this.context.destination) {
+            const analyser = this.context.createAnalyser();
+            Reflect.apply(connect, this, [analyser]);
+            window.outputAnalyser = analyser;
+          }
+          return result;
+        };
+      }
       window.Audio = new Proxy(window.Audio, {
         construct(target, args) {
           const audio = Reflect.construct(target, args);
@@ -200,9 +280,25 @@ try {
     await page.getByRole('button', { name: '开始阅读' }).click();
     await page.waitForFunction(
       () =>
-        window.testAudio.length === 2 &&
+        window.testAudio.length === 3 &&
         window.testAudio.every((a) => !a.paused && a.currentTime > 0),
     );
+    await page.evaluate((path) => {
+      window.globalVoice = window.testAudio.find((a) =>
+        new URL(a.src).pathname.endsWith('/' + path),
+      );
+      if (!window.globalVoice) throw Error('全局配乐未起播');
+      window.globalVoicePauses = 0;
+      window.globalVoice.addEventListener('pause', () => window.globalVoicePauses++);
+    }, scorePath);
+    if (protocol === 'http:')
+      await page.waitForFunction(() => {
+        const analyser = window.outputAnalyser;
+        if (!analyser) return false;
+        const data = new Float32Array(analyser.fftSize);
+        analyser.getFloatTimeDomainData(data);
+        return data.some((v) => Math.abs(v) > 0.0001);
+      });
     await page.getByRole('button', { name: '静音', exact: true }).click();
     assert.ok(await page.evaluate(() => window.testAudio.every((a) => a.muted)));
     await page.getByRole('button', { name: '取消静音' }).click();
@@ -235,6 +331,18 @@ try {
         JSON.stringify(fit),
       );
       await page.getByRole('button', { name: label, exact: true }).click();
+      if (label === '展开信笺' || label === '追随萤火' || label === '回到岔路口') {
+        assert.equal(
+          await page.evaluate(() => window.globalVoice.paused || window.globalVoicePauses > 0),
+          false,
+          '跨页沿用同一配乐声音',
+        );
+        if (protocol === 'file' && label === '展开信笺')
+          await page.waitForFunction(
+            () => Math.abs(window.globalVoice.volume - Math.pow(10, -12 / 20)) < 0.02,
+          );
+      }
+      if (label === '走向山谷') await page.waitForFunction(() => window.globalVoice.paused);
     }
     await page.getByRole('button', { name: '展开信笺', exact: true }).waitFor();
     assert.deepEqual(errors, []);

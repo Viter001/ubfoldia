@@ -15,12 +15,16 @@ import {
   validateProject,
   type Asset,
   type AudioClip,
+  type AudioCue,
   type AudioTrack,
+  type GlobalAudioChannel,
   type Layer,
   type ObjectTrack,
   type Page,
+  type PageGlobalAudioSlot,
   type Project,
 } from './project';
+import { resolvePageGlobalAudio } from './audio-effects';
 
 /** 运行包格式版本，独立于 Studio 应用版本号。 */
 export const EXPORT_FORMAT_VERSION = 1;
@@ -39,7 +43,14 @@ export type ExportIssue = {
 };
 
 /** 静态声明的播放能力，供未来播放器判断能否完整还原作品。 */
-export type ExportCapability = 'scene-v1' | 'audio' | 'effects-keyframes' | 'crop' | 'transitions';
+export type ExportCapability =
+  | 'scene-v1'
+  | 'audio'
+  | 'global-audio'
+  | 'audio-effects'
+  | 'effects-keyframes'
+  | 'crop'
+  | 'transitions';
 
 /**
  * 白名单图层：几何、裁剪、锚点、关键帧、动效、进场淡入与文字属性。
@@ -72,7 +83,10 @@ export type ExportLayer = Pick<
 >;
 
 export type ExportObjectTrack = Pick<ObjectTrack, 'id' | 'name' | 'visible'>;
-export type ExportAudioTrack = Pick<AudioTrack, 'id' | 'name' | 'muted'>;
+/** Track state needed by the player; solo/fader only appear when authored. */
+export type ExportAudioTrack = Pick<AudioTrack, 'id' | 'name' | 'muted'> &
+  Partial<Pick<AudioTrack, 'solo' | 'gainDb'>>;
+/** Clip whitelist; the audio-effect extension is spread only when authored. */
 export type ExportAudioClip = Pick<
   AudioClip,
   | 'id'
@@ -85,7 +99,27 @@ export type ExportAudioClip = Pick<
   | 'loop'
   | 'enabled'
   | 'untilPageExit'
+> &
+  Partial<Pick<AudioClip, 'gainDb' | 'fadeIn' | 'fadeOut' | 'pan' | 'filter' | 'audioEffects'>>;
+/** Global card without the authoring-only canvas geometry. */
+export type ExportAudioCue = Pick<
+  AudioCue,
+  | 'id'
+  | 'name'
+  | 'channel'
+  | 'mode'
+  | 'assetId'
+  | 'volumeDb'
+  | 'loop'
+  | 'fadeIn'
+  | 'fadeOut'
+  | 'crossfade'
 >;
+export type ExportGlobalAudioSlot = Pick<PageGlobalAudioSlot, 'cueId' | 'override' | 'duckDb'>;
+export type ExportGlobalAudio = {
+  bgm?: ExportGlobalAudioSlot;
+  ambience?: ExportGlobalAudioSlot;
+};
 export type ExportExit = Pick<Page['exits'][number], 'id' | 'label' | 'target'>;
 /** 白名单素材元数据；不使用 relativePath，避免泄露作者本机目录结构。 */
 export type ExportAsset = Pick<
@@ -106,6 +140,8 @@ export type ExportPage = Pick<
   objectTracks: ExportObjectTrack[];
   audioTracks: ExportAudioTrack[];
   audioClips: ExportAudioClip[];
+  /** Present only when the page authored a global binding or override. */
+  globalAudio?: ExportGlobalAudio;
 };
 
 /**
@@ -121,6 +157,8 @@ export type ExportBook = {
   startPageId: string;
   pages: ExportPage[];
   assets: ExportAsset[];
+  /** Reachable global cards; absent on projects exported before the audio system. */
+  audioCues?: ExportAudioCue[];
 };
 
 /** manifest.json 契约，字段见 docs/design/work-export.md 2.2。 */
@@ -161,7 +199,8 @@ const VALIDATION_MESSAGES: Record<string, string> = {
   INVALID_TRACK: '图层引用了不存在的对象轨道，无法导出',
   INVALID_IMAGE: '图片图层缺少有效图片素材，无法导出',
   INVALID_CROP: '图片裁剪参数越界，无法导出',
-  INVALID_AUDIO: '音频片段引用了无效音频素材，无法导出',
+  INVALID_AUDIO: '音频片段或全局音频卡引用了无效音频素材，无法导出',
+  INVALID_AUDIO_CUE: '全局音频卡引用了不存在的卡片或通道不匹配，无法导出',
   INVALID_AUDIO_TRACK: '音频片段引用了不存在的音轨，无法导出',
 };
 
@@ -178,7 +217,8 @@ function trackVisible(page: Page, trackId: string): boolean {
 }
 
 function trackMuted(page: Page, trackId: string): boolean {
-  return page.audioTracks.find((track) => track.id === trackId)?.muted ?? false;
+  const track = page.audioTracks.find((track) => track.id === trackId);
+  return !!track?.muted || (page.audioTracks.some((item) => item.solo) && !track?.solo);
 }
 
 function toExportLayer(layer: Layer): ExportLayer {
@@ -208,6 +248,20 @@ function toExportLayer(layer: Layer): ExportLayer {
   };
 }
 
+function toExportAudioEffects(
+  effects: NonNullable<AudioClip['audioEffects']>,
+): NonNullable<AudioClip['audioEffects']> {
+  return {
+    ...effects,
+    ...(effects.gainKeyframes === undefined
+      ? {}
+      : { gainKeyframes: effects.gainKeyframes.map((key) => ({ ...key })) }),
+    ...(effects.panKeyframes === undefined
+      ? {}
+      : { panKeyframes: effects.panKeyframes.map((key) => ({ ...key })) }),
+  };
+}
+
 function toExportAudioClip(clip: AudioClip): ExportAudioClip {
   return {
     id: clip.id,
@@ -220,7 +274,61 @@ function toExportAudioClip(clip: AudioClip): ExportAudioClip {
     loop: clip.loop,
     enabled: clip.enabled,
     ...(clip.untilPageExit === undefined ? {} : { untilPageExit: clip.untilPageExit }),
+    // Audio-effects extensions stay optional so old exports keep the exact
+    // pre-audio-system shape.
+    ...(clip.gainDb === undefined ? {} : { gainDb: clip.gainDb }),
+    ...(clip.fadeIn === undefined ? {} : { fadeIn: { ...clip.fadeIn } }),
+    ...(clip.fadeOut === undefined ? {} : { fadeOut: { ...clip.fadeOut } }),
+    ...(clip.pan === undefined ? {} : { pan: clip.pan }),
+    ...(clip.filter === undefined ? {} : { filter: { ...clip.filter } }),
+    ...(clip.audioEffects === undefined
+      ? {}
+      : { audioEffects: toExportAudioEffects(clip.audioEffects) }),
   };
+}
+
+function toExportAudioTrack(track: AudioTrack): ExportAudioTrack {
+  return {
+    id: track.id,
+    name: track.name,
+    muted: track.muted,
+    ...(track.solo === undefined ? {} : { solo: track.solo }),
+    ...(track.gainDb === undefined ? {} : { gainDb: track.gainDb }),
+  };
+}
+
+/** Strips the authoring-only card geometry (x / y / width / color). */
+function toExportAudioCue(cue: AudioCue): ExportAudioCue {
+  return {
+    id: cue.id,
+    name: cue.name,
+    channel: cue.channel,
+    mode: cue.mode,
+    assetId: cue.assetId,
+    volumeDb: cue.volumeDb,
+    loop: cue.loop,
+    fadeIn: cue.fadeIn,
+    fadeOut: cue.fadeOut,
+    crossfade: cue.crossfade,
+  };
+}
+
+/** Copies only the authored page binding/override fields. */
+function toExportGlobalAudio(page: Page): ExportGlobalAudio | undefined {
+  const source = page.globalAudio;
+  if (!source) return undefined;
+  const result: ExportGlobalAudio = {};
+  for (const channel of ['bgm', 'ambience'] as const) {
+    const slot = source[channel];
+    if (!slot) continue;
+    const copy: ExportGlobalAudioSlot = {
+      ...(slot.cueId === undefined ? {} : { cueId: slot.cueId }),
+      ...(slot.override === undefined ? {} : { override: slot.override }),
+      ...(slot.duckDb === undefined ? {} : { duckDb: slot.duckDb }),
+    };
+    if (Object.keys(copy).length > 0) result[channel] = copy;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 function toExportAsset(asset: Asset): ExportAsset {
@@ -265,6 +373,7 @@ function buildExportPage(page: Page): ExportPage {
     .map(toExportAudioClip);
   const usedObjectTracks = new Set(layers.map((layer) => layer.trackId));
   const usedAudioTracks = new Set(audioClips.map((clip) => clip.trackId));
+  const globalAudio = toExportGlobalAudio(page);
   return {
     id: page.id,
     name: page.name,
@@ -276,21 +385,62 @@ function buildExportPage(page: Page): ExportPage {
       .map((track) => ({ id: track.id, name: track.name, visible: track.visible })),
     audioTracks: page.audioTracks
       .filter((track) => usedAudioTracks.has(track.id))
-      .map((track) => ({ id: track.id, name: track.name, muted: track.muted })),
+      .map(toExportAudioTrack),
     audioClips,
+    ...(globalAudio === undefined ? {} : { globalAudio }),
     transition: page.transition,
     background: page.background,
   };
 }
 
-/** 裁剪后重新统计素材引用（等价于 assets-cleanup 的扫描思路，但只看已导出页面）。 */
-function collectReferencedAssetIds(pages: readonly ExportPage[]): Set<string> {
+/** 裁剪后重新统计素材引用（页面与全局音频卡，只看可导出的部分）。 */
+function collectReferencedAssetIds(
+  pages: readonly ExportPage[],
+  cues: readonly ExportAudioCue[] = [],
+): Set<string> {
   const ids = new Set<string>();
   for (const page of pages) {
     for (const layer of page.layers) if (layer.assetId) ids.add(layer.assetId);
     for (const clip of page.audioClips) ids.add(clip.assetId);
   }
+  for (const cue of cues) if (cue.assetId) ids.add(cue.assetId);
   return ids;
+}
+
+/**
+ * 收集可达页面直接或继承引用的全局音频卡。继承推导只在可达页子图上进行，
+ * 避免把不可达上游页面的卡片带进成品（运行时也只会沿实际访问到的页面携带通道）。
+ */
+function collectExportedCueIds(project: Project, reachablePages: readonly Page[]): Set<string> {
+  const subset: Project = { ...project, pages: [...reachablePages] };
+  const ids = new Set<string>();
+  for (const page of reachablePages) {
+    for (const channel of ['bgm', 'ambience'] as const satisfies readonly GlobalAudioChannel[]) {
+      const direct = page.globalAudio?.[channel]?.cueId;
+      if (direct) ids.add(direct);
+      const resolution = resolvePageGlobalAudio(subset, page.id, channel);
+      if (resolution.kind === 'direct' || resolution.kind === 'inherited')
+        ids.add(resolution.cue.id);
+      else if (resolution.kind === 'ambiguous')
+        for (const candidate of resolution.candidates) ids.add(candidate.cue.id);
+    }
+  }
+  return ids;
+}
+
+/** True when a page carries any clip/track audio-effect extension. */
+function pageHasAudioEffects(page: ExportPage): boolean {
+  return (
+    page.audioClips.some(
+      (clip) =>
+        clip.gainDb !== undefined ||
+        clip.fadeIn !== undefined ||
+        clip.fadeOut !== undefined ||
+        clip.pan !== undefined ||
+        clip.filter !== undefined ||
+        clip.audioEffects !== undefined,
+    ) || page.audioTracks.some((track) => track.solo !== undefined || track.gainDb !== undefined)
+  );
 }
 
 /**
@@ -305,6 +455,16 @@ export function collectRequiredCapabilities(book: ExportBook): ExportCapability[
   const capabilities: ExportCapability[] = ['scene-v1'];
   if (book.pages.some((page) => page.audioClips.length > 0)) capabilities.push('audio');
   if (
+    (book.audioCues?.length ?? 0) > 0 ||
+    book.pages.some(
+      (page) =>
+        page.globalAudio !== undefined &&
+        (page.globalAudio.bgm !== undefined || page.globalAudio.ambience !== undefined),
+    )
+  )
+    capabilities.push('global-audio');
+  if (book.pages.some(pageHasAudioEffects)) capabilities.push('audio-effects');
+  if (
     book.pages.some((page) =>
       page.layers.some((layer) => layer.motion !== null || layer.opacity !== null),
     )
@@ -318,6 +478,16 @@ export function collectRequiredCapabilities(book: ExportBook): ExportCapability[
     capabilities.push('crop');
   if (book.pages.some((page) => page.transition.type !== 'none')) capabilities.push('transitions');
   return capabilities;
+}
+
+/** True when pan/filter data will be reduced to plain volume under file://. */
+export function usesOfflineReducedAudio(page: Pick<ExportPage, 'audioClips'>): boolean {
+  return page.audioClips.some(
+    (clip) =>
+      (clip.pan !== undefined && clip.pan !== 0) ||
+      (clip.audioEffects?.panKeyframes?.length ?? 0) > 0 ||
+      (clip.filter !== undefined && clip.filter.enabled !== false && clip.filter.type !== 'none'),
+  );
 }
 
 /** 统计导出页数、图层、出口、音频片段与素材数量（图片/音频分别计数）。 */
@@ -392,10 +562,17 @@ export function buildExportWork(
     }
   }
 
-  const pages = project.pages
-    .filter((page) => reachable.has(page.id))
-    .map((page) => buildExportPage(page));
-  const referenced = collectReferencedAssetIds(pages);
+  const reachablePages = project.pages.filter((page) => reachable.has(page.id));
+  const pages = reachablePages.map((page) => buildExportPage(page));
+  const usedCueIds = collectExportedCueIds(project, reachablePages);
+  const audioCues = project.audioCues.filter((cue) => usedCueIds.has(cue.id)).map(toExportAudioCue);
+  if (pages.some(usesOfflineReducedAudio))
+    issues.push({
+      severity: 'warning',
+      message:
+        '作品使用了声像或声音滤镜：离线双击打开将使用基础音量播放，部署 HTTP 或桌面播放可还原完整声像与滤镜',
+    });
+  const referenced = collectReferencedAssetIds(pages, audioCues);
   const book: ExportBook = {
     id: project.id,
     name: project.name,
@@ -407,6 +584,7 @@ export function buildExportWork(
     assets: project.assets
       .filter((asset) => referenced.has(asset.id))
       .map((asset) => toExportAsset(asset)),
+    ...(audioCues.length === 0 ? {} : { audioCues }),
   };
   const manifest: ExportManifest = {
     formatVersion: EXPORT_FORMAT_VERSION,

@@ -12,6 +12,9 @@ export function toRuntimeProject(book: ExportBook): Project {
     width: book.width,
     height: book.height,
     startPageId: book.startPageId,
+    // Cards travel without authoring geometry; the reader only needs the
+    // channel decision, level, loop and fade timings.
+    audioCues: (book.audioCues ?? []).map((cue) => ({ ...cue, x: 0, y: 0, width: 320 })),
     pages: book.pages.map((page) => ({
       id: page.id,
       name: page.name,
@@ -25,6 +28,16 @@ export function toRuntimeProject(book: ExportBook): Project {
       objectTracks: page.objectTracks.map((track) => ({ ...track, locked: false })),
       audioTracks: page.audioTracks.map((track) => ({ ...track, locked: false })),
       audioClips: page.audioClips.map((clip) => ({ ...clip, groupId: null })),
+      ...(page.globalAudio === undefined
+        ? {}
+        : {
+            globalAudio: {
+              ...(page.globalAudio.bgm === undefined ? {} : { bgm: { ...page.globalAudio.bgm } }),
+              ...(page.globalAudio.ambience === undefined
+                ? {}
+                : { ambience: { ...page.globalAudio.ambience } }),
+            },
+          }),
       transition: page.transition,
       background: page.background,
     })),

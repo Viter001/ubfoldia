@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom';
 import { useTimelineWindow } from './useTimelineWindow';
 import { TimelineWindowContext } from './TimelineWindowControls';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { WorkspacePanelGroup } from './WorkspacePanelGroup';
 import { PageFrame } from './PageHFrame';
 import type { useWorkspaceLayout } from './useWorkspaceLayout';
@@ -15,6 +15,7 @@ import type { ModuleDropTarget } from './moduleDrag';
 import type { Command, Layer, Page, Project } from '../core/project';
 import { AssetsPanel } from './AssetsPanel';
 import { LayersPanel } from './LayersPanel';
+import { AudioEffectsPanel } from './AudioEffectsPanel';
 import { EffectControlsPanel } from './EffectControlsPanel';
 import { PageCanvas } from './PageCanvas';
 import { PageInspector } from './PageInspector';
@@ -85,6 +86,9 @@ export function PageWorkspace({
   importPercent?: number | null;
   onGlobalKey?: (event: KeyboardEvent) => void;
 }) {
+  const [audioId, setAudioId] = useState('');
+  const audioClip = page.audioClips.find((c) => c.id === audioId);
+  const audioTrack = page.audioTracks.find((t) => t.id === audioClip?.trackId);
   const tw = useTimelineWindow();
   useEffect(() => {
     const child = tw.popupDocument?.defaultView;
@@ -172,6 +176,24 @@ export function PageWorkspace({
         />
       );
     if (id === 'effects') {
+      if (audioClip && audioTrack && !selectedLayerId)
+        return (
+          <AudioEffectsPanel
+            clip={audioClip}
+            track={audioTrack}
+            name={project.assets.find((a) => a.id === audioClip.assetId)?.name ?? '缺失音频'}
+            time={time}
+            seek={onTime}
+            patch={(patch) =>
+              onCommand({ type: 'audio.patch', pageId: page.id, clipId: audioClip.id, patch })
+            }
+            remove={() =>
+              onCommand({ type: 'audio.delete', pageId: page.id, clipId: audioClip.id })
+            }
+            play={onPlay}
+            stop={onStop}
+          />
+        );
       return (
         <EffectControlsPanel
           project={project}
@@ -262,6 +284,7 @@ export function PageWorkspace({
       missing={missing}
       onPlay={onPlay}
       onStop={onStop}
+      onSelectAudioClip={setAudioId}
       onOpenEffects={openEffectsPanel}
       playback={playback}
     />

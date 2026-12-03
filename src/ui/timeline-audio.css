@@ -1,0 +1,416 @@
+/* Audio-specific timeline surface: global track rows, clip waveforms,
+   fade-in/out handles and ramps, plus the solo switch and track fader. */
+
+/* --- Global audio rows (fixed above the local audio track scroller) --- */
+.timeline-heads.audio {
+  display: flex;
+  flex-direction: column;
+}
+
+.timeline-heads-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.timeline-global-heads {
+  flex: none;
+  position: relative;
+  z-index: 2;
+  background: var(--panel);
+}
+
+.timeline-head-row.audio.global {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 1px;
+  padding: 2px 4px 1px 10px;
+}
+
+.timeline-head-row.audio.global::before {
+  display: none;
+}
+
+.timeline-head-row.audio.global.collapsed {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+}
+
+.timeline-global-title-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.timeline-global-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.timeline-global-dot.ambience {
+  background: var(--edge-branch, #399caa);
+}
+
+.timeline-head-row.audio.global.collapsed .timeline-global-dot {
+  background: var(--border-strong, var(--muted));
+}
+
+.timeline-global-name {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 13px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.timeline-global-name:hover:enabled {
+  color: var(--accent);
+}
+
+.timeline-global-name:disabled,
+.timeline-global-name.static {
+  color: var(--muted);
+  cursor: default;
+}
+
+.timeline-head-row.audio.global.collapsed .timeline-global-name {
+  flex: none;
+}
+
+.timeline-global-empty {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 9px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.timeline-global-listen {
+  flex: none;
+  width: 18px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.timeline-global-listen:hover,
+.timeline-global-listen:focus-visible {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.timeline-global-listen[aria-pressed='true'] {
+  color: var(--warning);
+}
+
+.timeline-global-overrides {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.timeline-global-overrides button {
+  flex: none;
+  height: 14px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 12px;
+  cursor: pointer;
+}
+
+.timeline-global-overrides button:hover,
+.timeline-global-overrides button:focus-visible {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.timeline-global-overrides button[aria-pressed='true'] {
+  border-color: var(--accent-border, var(--accent));
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.timeline-global-duck {
+  flex: none;
+  width: 38px;
+  height: 14px;
+  padding: 0 2px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font:
+    9px/12px Consolas,
+    monospace;
+}
+
+.timeline-global-lanes {
+  flex: none;
+  margin-right: 14px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.timeline-global-lane {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.timeline-global-lane:last-child {
+  border-bottom: 0;
+}
+
+.timeline-global-lane.bgm {
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+.timeline-global-lane.ambience {
+  box-shadow: inset 3px 0 var(--edge-branch, #399caa);
+}
+
+.timeline-global-lane.collapsed {
+  box-shadow: inset 3px 0 var(--border-strong, var(--border));
+}
+
+.timeline-global-source {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 10px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.timeline-global-source:hover:enabled {
+  color: var(--accent);
+}
+
+.timeline-global-source:disabled,
+.timeline-global-source.static {
+  color: var(--muted);
+  cursor: default;
+}
+
+.timeline-global-meta {
+  flex: none;
+  max-width: 38%;
+  color: var(--muted);
+  font:
+    9px/1.2 Consolas,
+    monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* --- Local audio lanes below the fixed global rows --- */
+.timeline-group.audio {
+  display: flex;
+  flex-direction: column;
+}
+
+.timeline-audio-lanes {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* --- Clip waveform, fade ramps and corner handles --- */
+.timeline-waveform.fallback {
+  opacity: 0.42;
+}
+
+.timeline-waveform.fallback line {
+  stroke: currentColor;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.timeline-waveform.failed {
+  opacity: 0.22;
+}
+
+.timeline-audio-fade {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--bg) 72%, transparent), transparent);
+  pointer-events: none;
+}
+
+.timeline-audio-fade.out {
+  right: 0;
+  background: linear-gradient(270deg, color-mix(in srgb, var(--bg) 72%, transparent), transparent);
+}
+
+.timeline-audio-fade::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.timeline-fade-handle {
+  position: absolute;
+  top: 0;
+  z-index: 6;
+  width: 10px;
+  height: 10px;
+  background: var(--accent);
+  opacity: 0.6;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.timeline-fade-handle.in {
+  left: 0;
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+
+.timeline-fade-handle.out {
+  right: 0;
+  clip-path: polygon(100% 0, 0 0, 100% 100%);
+}
+
+.timeline-clip:hover .timeline-fade-handle,
+.timeline-clip.selected .timeline-fade-handle,
+.timeline-fade-handle:focus-visible {
+  opacity: 1;
+}
+
+.timeline-fade-handle:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* --- Audio track head: solo switch and compact dB fader --- */
+.timeline-head-row.audio:not(.global) {
+  flex-wrap: wrap;
+  align-content: center;
+  row-gap: 0;
+}
+
+.timeline-head-row.audio:not(.global) .timeline-fader {
+  order: 10;
+  flex: 1 0 100%;
+  justify-content: flex-end;
+  height: 14px;
+}
+
+.timeline-head-row.audio:not(.global) .timeline-track-arrows {
+  height: 18px;
+  max-height: 18px;
+}
+
+.timeline-head-row.audio:not(.global) .timeline-track-toggle {
+  height: 18px;
+}
+
+.timeline-track-toggle.solo {
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.timeline-track-toggle.solo[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.timeline-fader {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.timeline-track-fader {
+  flex: none;
+  width: 38px;
+  min-width: 0;
+  height: 14px;
+  margin: 0 1px;
+  accent-color: var(--accent);
+}
+
+.timeline-fader-value {
+  flex: none;
+  width: 34px;
+  color: var(--muted);
+  font:
+    8px/1 Consolas,
+    monospace;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.timeline-tools > button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+@container timeline (max-width: 620px) {
+  .timeline-fader-value {
+    display: none;
+  }
+
+  .timeline-track-fader {
+    width: 30px;
+  }
+
+  .timeline-global-overrides button {
+    padding: 0 2px;
+  }
+
+  .timeline-global-duck {
+    width: 32px;
+  }
+
+  .timeline-global-meta {
+    display: none;
+  }
+}

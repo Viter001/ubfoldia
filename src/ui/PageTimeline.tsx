@@ -35,6 +35,13 @@ import type { TimelineClipboard } from '../core/timeline-clipboard';
 import { usePagePlayback, type PagePlayback } from './usePagePlayback';
 import { hasWorkbenchModal, runShortcutSteps } from './shortcut-routing';
 import { TimelineWaveform } from './TimelineWaveform';
+import { TimelineGlobalAudioLanes, focusAudioCue } from './TimelineGlobalAudio';
+import {
+  readGlobalAudioPreviewEnabled,
+  setGlobalAudioPreviewEnabled,
+  subscribeGlobalAudioPreview,
+} from './global-audio-preview';
+import { canSplitAudioClip } from '../core/audio-effects';
 import { uniformShift } from './timeline-move';
 import { assetURL } from './api';
 import type { LayerPatch } from './TimelineInspectorControls';
@@ -88,9 +95,47 @@ export type PageTimelineProps = {
   onPlay?: (assetId: string) => void;
   onStop?: () => void;
   onOpenEffects?: () => void;
+  /** Notifies PageWorkspace when the primary audio clip changes; '' means none. */
+  onSelectAudioClip?: (id: string) => void;
   /** Shared page playback clock from PageWorkspace (falls back locally when omitted). */
   playback?: PagePlayback;
 };
+
+/** The audio id PageWorkspace should inspect, or '' when no audio clip is primary. */
+export function selectedAudioClipId(page: Page, selection: TimelineSelection): string {
+  return selection?.kind === 'audio' && page.audioClips.some((clip) => clip.id === selection.id)
+    ? selection.id
+    : '';
+}
+
+/** Fade duration after dragging a corner handle, bounded to the clip length. */
+export function fadeDurationFromDrag(
+  initial: number,
+  deltaSeconds: number,
+  maximum: number,
+): number {
+  return clamp(
+    roundTime(initial + (Number.isFinite(deltaSeconds) ? deltaSeconds : 0), 0.001),
+    0,
+    Math.max(0, maximum),
+  );
+}
+
+/** Split eligibility for the toolbar, context menu and tests (single audio clip only). */
+export function timelineSplitState(
+  page: Page,
+  refs: readonly ClipRef[],
+  time: number,
+): { clip: AudioClip | undefined; locked: boolean; ready: boolean } {
+  const ref = refs.length === 1 && refs[0].kind === 'audio' ? refs[0] : null;
+  const clip = ref ? page.audioClips.find((item) => item.id === ref.id) : undefined;
+  const track = clip ? page.audioTracks.find((item) => item.id === clip.trackId) : undefined;
+  return {
+    clip,
+    locked: Boolean(track?.locked),
+    ready: Boolean(clip && !track?.locked && canSplitAudioClip(clip, time)),
+  };
+}
 
 export function PageTimeline({
   project,
@@ -104,6 +149,7 @@ export function PageTimeline({
   onCommand,
   missing,
   onOpenEffects,
+  onSelectAudioClip,
   playback: externalPlayback,
 }: PageTimelineProps) {
   const timelineWindow = useContext(TimelineWindowContext);
@@ -157,7 +203,15 @@ export function PageTimeline({
     note: string;
   } | null>(null);
   const [showThumbnails, setShowThumbnails] = useState(false);
-  const [showWaveforms, setShowWaveforms] = useState(false);
+  const [showWaveforms, setShowWaveforms] = useState(true);
+  const [globalAudioPreview, setGlobalAudioPreview] = useState(() =>
+    readGlobalAudioPreviewEnabled(),
+  );
+  const [fadeDraft, setFadeDraft] = useState<{
+    clipId: string;
+    side: 'in' | 'out';
+    duration: number;
+  } | null>(null);
   const [clockDraft, setClockDraft] = useState(formatTimecode(time));
   const [menu, setMenu] = useState<TimelineMenu | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -215,6 +269,7 @@ export function PageTimeline({
   // Last layer id this panel reported upward; suppresses the parent's echo so a
   // multi-selection survives the round trip through `selectedLayerId`.
   const reportedLayerRef = useRef(selectedLayerId);
+  const reportedAudioRef = useRef('');
   const objectGroupRef = useRef<HTMLDivElement>(null);
   const audioGroupRef = useRef<HTMLDivElement>(null);
   const rightRef = useRef<HTMLDivElement>(null);
@@ -253,6 +308,9 @@ export function PageTimeline({
       : selection?.kind === 'audio'
         ? selectedAudio?.trackId
         : selectedTrackId;
+  const splitState = timelineSplitState(page, selectedRefs, time);
+  const splitTarget = splitState.clip;
+  const splitReady = splitState.ready;
   useEffect(() => {
     const element = rightRef.current;
     if (!element) return;
@@ -277,6 +335,7 @@ export function PageTimeline({
     setObjectDropTrack(null);
     setObjectScroll(0);
     setAudioScroll(0);
+    setFadeDraft(null);
   }, [page.id]);
 
   // When the page grows while the view is still fully zoomed out, follow it.
@@ -312,6 +371,19 @@ export function PageTimeline({
     if (selection?.kind === 'audio' && !page.audioClips.some((clip) => clip.id === selection.id))
       setSelection(null);
   }, [page.layers, page.audioClips, selection]);
+
+  // Keep the host's audio inspector in step with the primary timeline selection.
+  // An empty string is the explicit "no audio clip" value the host expects.
+  useEffect(() => {
+    const id = selectedAudioClipId(page, selection);
+    if (id === reportedAudioRef.current) return;
+    reportedAudioRef.current = id;
+    onSelectAudioClip?.(id);
+  }, [page, selection, onSelectAudioClip]);
+
+  // A toolbar/menu or another timeline surface may publish the same session
+  // switch; keep this panel's icon and the runtime in agreement.
+  useEffect(() => subscribeGlobalAudioPreview(setGlobalAudioPreview), []);
 
   useEffect(() => {
     if (!notice || held.current) return;
@@ -442,6 +514,122 @@ export function PageTimeline({
     selectRef({ kind: 'audio', id: clip.id }, additive);
   }
 
+  function toggleGlobalAudioPreview(enabled: boolean) {
+    setGlobalAudioPreview(enabled);
+    setGlobalAudioPreviewEnabled(enabled);
+  }
+
+  function splitAudioClipAt(clip: AudioClip) {
+    const index = page.audioTracks.findIndex((track) => track.id === clip.trackId);
+    if (page.audioTracks[index]?.locked) {
+      setNotice(audioTrackLabel(index) + ' 已锁定，先解锁再剪开');
+      return;
+    }
+    if (!canSplitAudioClip(clip, time)) {
+      setNotice('播放头需位于音频片段内部，距两端至少 0.05 秒');
+      return;
+    }
+    playback.pause();
+    onCommand({
+      type: 'audio.split',
+      pageId: page.id,
+      clipId: clip.id,
+      at: roundMilliseconds(time),
+    });
+    setNotice('已在播放头处剪开音频');
+  }
+
+  /** Current fade duration, including a live drag preview. */
+  function fadeDurationOf(clip: AudioClip, side: 'in' | 'out'): number {
+    const drafted =
+      fadeDraft?.clipId === clip.id && fadeDraft.side === side ? fadeDraft.duration : null;
+    const base = side === 'in' ? (clip.fadeIn?.duration ?? 0) : (clip.fadeOut?.duration ?? 0);
+    return clamp(drafted ?? base, 0, clip.duration);
+  }
+
+  function patchAudioFade(clip: AudioClip, side: 'in' | 'out', duration: number): boolean {
+    const index = page.audioTracks.findIndex((track) => track.id === clip.trackId);
+    if (page.audioTracks[index]?.locked) {
+      setNotice(audioTrackLabel(index) + ' 已锁定，先解锁再调整淡入淡出');
+      return false;
+    }
+    const curve =
+      side === 'in'
+        ? (clip.fadeIn?.curve ?? 'equal-power')
+        : (clip.fadeOut?.curve ?? 'equal-power');
+    onCommand({
+      type: 'audio.patch',
+      pageId: page.id,
+      clipId: clip.id,
+      patch: side === 'in' ? { fadeIn: { duration, curve } } : { fadeOut: { duration, curve } },
+    });
+    return true;
+  }
+
+  function adjustAudioFade(clip: AudioClip, side: 'in' | 'out', delta: number) {
+    const current = fadeDurationOf(clip, side);
+    const next = clamp(roundTime(current + delta, 0.001), 0, clip.duration);
+    if (Math.abs(next - current) < 0.001) return;
+    if (patchAudioFade(clip, side, next))
+      setNotice('淡' + (side === 'in' ? '入' : '出') + ' ' + next.toFixed(2) + ' 秒');
+  }
+
+  /**
+   * The corner triangles drag the fade ramp inwards. Only a local draft updates
+   * during the gesture; one audio.patch is committed on pointer release so the
+   * whole adjustment remains a single undo step.
+   */
+  function beginFadeDrag(
+    event: ReactPointerEvent<HTMLElement>,
+    clip: AudioClip,
+    side: 'in' | 'out',
+  ) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!selectedRefs.some((ref) => ref.kind === 'audio' && ref.id === clip.id))
+      selectAudioClip(clip);
+    const index = page.audioTracks.findIndex((track) => track.id === clip.trackId);
+    if (page.audioTracks[index]?.locked) {
+      setNotice(audioTrackLabel(index) + ' 已锁定，先解锁再调整淡入淡出');
+      return;
+    }
+    playback.pause();
+    const inputWindow = event.currentTarget.ownerDocument.defaultView ?? window;
+    const startX = event.clientX;
+    const initial = fadeDurationOf(clip, side);
+    let duration = initial;
+    let moved = false;
+    const update = (clientX: number) => {
+      const delta = (side === 'in' ? clientX - startX : startX - clientX) / cssPx;
+      duration = fadeDurationFromDrag(initial, delta, clip.duration);
+      setFadeDraft({ clipId: clip.id, side, duration });
+    };
+    const move = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== event.pointerId) return;
+      if (!moved && Math.abs(moveEvent.clientX - startX) < 1) return;
+      moved = true;
+      update(moveEvent.clientX);
+    };
+    const end = (endEvent: Event) => {
+      if ('pointerId' in endEvent && (endEvent as PointerEvent).pointerId !== event.pointerId)
+        return;
+      inputWindow.removeEventListener('pointermove', move);
+      inputWindow.removeEventListener('pointerup', end);
+      inputWindow.removeEventListener('pointercancel', end);
+      inputWindow.removeEventListener('blur', end);
+      setFadeDraft(null);
+      if (endEvent.type !== 'pointerup' || !moved) return;
+      if (Math.abs(duration - initial) < 0.001) return;
+      if (patchAudioFade(clip, side, roundMilliseconds(duration)))
+        setNotice('淡' + (side === 'in' ? '入' : '出') + ' ' + duration.toFixed(2) + ' 秒');
+    };
+    inputWindow.addEventListener('pointermove', move);
+    inputWindow.addEventListener('pointerup', end);
+    inputWindow.addEventListener('pointercancel', end);
+    inputWindow.addEventListener('blur', end);
+  }
+
   function selectTrack(trackId: string) {
     setSelection(null);
     setSelectedRefs([]);
@@ -452,7 +640,14 @@ export function PageTimeline({
   function patchTrack(
     group: TrackFamily,
     trackId: string,
-    patch: { locked?: boolean; visible?: boolean; muted?: boolean; name?: string },
+    patch: {
+      locked?: boolean;
+      visible?: boolean;
+      muted?: boolean;
+      solo?: boolean;
+      gainDb?: number;
+      name?: string;
+    },
   ) {
     onCommand({ type: 'track.patch', pageId: page.id, group, trackId, patch });
   }
@@ -663,6 +858,14 @@ export function PageTimeline({
         id: 'timeline.end',
         run: () => {
           seek(duration);
+          return true;
+        },
+      },
+      {
+        id: 'timeline.splitAudio',
+        run: () => {
+          if (!splitReady || !splitTarget) return false;
+          splitAudioClipAt(splitTarget);
           return true;
         },
       },
@@ -1208,6 +1411,14 @@ export function PageTimeline({
           : undefined;
       if (audio)
         actions.push({
+          label: '在播放头处剪开',
+          disabled:
+            !canSplitAudioClip(audio, time) ||
+            Boolean(page.audioTracks.find((track) => track.id === audio.trackId)?.locked),
+          run: () => splitAudioClipAt(audio),
+        });
+      if (audio)
+        actions.push({
           label: audio.loop ? '关闭片段循环' : '循环播放片段',
           run: () =>
             onCommand({
@@ -1361,6 +1572,20 @@ export function PageTimeline({
                 </button>
                 <button
                   type="button"
+                  aria-label="在播放头处剪开音频"
+                  title={
+                    splitReady
+                      ? '在播放头处剪开选中的音频片段（距两端至少 0.05 秒）'
+                      : '选中一个音频片段，并让播放头位于片段内部'
+                  }
+                  data-testid="timeline-split-audio"
+                  disabled={!splitReady}
+                  onClick={() => splitTarget && splitAudioClipAt(splitTarget)}
+                >
+                  <span aria-hidden="true">✂</span>
+                </button>
+                <button
+                  type="button"
                   aria-label="时间线显示设置"
                   aria-expanded={Boolean(settingsMenu)}
                   data-testid="timeline-settings"
@@ -1384,7 +1609,12 @@ export function PageTimeline({
               </div>
             </div>
             <TimelineTrackHeads
+              project={project}
               page={page}
+              onCommand={onCommand}
+              globalAudioPreviewEnabled={globalAudioPreview}
+              onGlobalAudioPreviewEnabled={toggleGlobalAudioPreview}
+              onFocusAudioCue={focusAudioCue}
               split={split}
               objectRowHeight={objectRowHeight}
               audioRowHeight={audioRowHeight}
@@ -1620,123 +1850,206 @@ export function PageTimeline({
             <div
               className="timeline-group audio"
               data-testid="timeline-audio-group"
-              ref={audioGroupRef}
               style={{ flexGrow: 1 - split, flexBasis: 0 }}
               onWheel={(event) => {
                 setAudioScroll((value) => clampScroll('audio', value + event.deltaY));
               }}
             >
-              <div className="timeline-rows" style={{ top: -audioScroll }}>
-                {page.audioTracks.map((track, trackIndex) => (
-                  <div
-                    className={
-                      'timeline-row audio' +
-                      (track.muted ? ' muted' : '') +
-                      (track.locked ? ' locked' : '') +
-                      (dropTrack === track.id ? ' drop-target' : '')
-                    }
-                    style={{ height: audioRowHeight }}
-                    key={track.id}
-                    data-testid="timeline-audio-track"
-                    data-track-id={track.id}
-                    onDragOver={(event) => allowAudioDrop(event, track.id)}
-                    onDragLeave={(event) => {
-                      if (!event.currentTarget.contains(event.relatedTarget as Node))
-                        setDropTrack(null);
-                    }}
-                    onDrop={(event) => dropAudio(event, track.id)}
-                  >
-                    {page.audioClips
-                      .filter((clip) => clip.trackId === track.id)
-                      .map((clip) => {
-                        const asset = project.assets.find((item) => item.id === clip.assetId);
-                        const active =
-                          draft?.kind === 'audio' && draft.id === clip.id ? draft : null;
-                        const start = active ? active.start : clip.startAt;
-                        const end = active ? active.end : clip.startAt + clip.duration;
-                        const selected = selectedRefs.some(
-                          (ref) => ref.kind === 'audio' && ref.id === clip.id,
-                        );
-                        return (
-                          <div
-                            role="button"
-                            tabIndex={0}
-                            className={
-                              'timeline-clip audio-clip' +
-                              (selected ? ' selected' : '') +
-                              (clip.enabled === false ? ' disabled' : '') +
-                              (track.muted ? ' muted' : '')
-                            }
-                            key={clip.id}
-                            data-testid="timeline-audio-clip"
-                            data-track-id={track.id}
-                            data-clip-id={clip.id}
-                            aria-label={
-                              audioTrackLabel(trackIndex) +
-                              ' ' +
-                              (asset?.name ?? '缺失素材') +
-                              '，从 ' +
-                              formatSeconds(start)
-                            }
-                            style={{
-                              left: (start - view.start) * cssPx,
-                              width: Math.max(14, (end - start) * cssPx),
-                            }}
-                            onPointerDown={(event) =>
-                              beginGesture(event, 'audio', clip.id, 'move', event.shiftKey)
-                            }
-                            onKeyDown={(event) => {
-                              if (event.key === 'Enter' || event.key === ' ') {
-                                event.preventDefault();
-                                selectAudioClip(clip);
+              <TimelineGlobalAudioLanes project={project} page={page} onFocusCue={focusAudioCue} />
+              <div className="timeline-audio-lanes" ref={audioGroupRef}>
+                <div className="timeline-rows" style={{ top: -audioScroll }}>
+                  {page.audioTracks.map((track, trackIndex) => (
+                    <div
+                      className={
+                        'timeline-row audio' +
+                        (track.muted ? ' muted' : '') +
+                        (track.locked ? ' locked' : '') +
+                        (dropTrack === track.id ? ' drop-target' : '')
+                      }
+                      style={{ height: audioRowHeight }}
+                      key={track.id}
+                      data-testid="timeline-audio-track"
+                      data-track-id={track.id}
+                      onDragOver={(event) => allowAudioDrop(event, track.id)}
+                      onDragLeave={(event) => {
+                        if (!event.currentTarget.contains(event.relatedTarget as Node))
+                          setDropTrack(null);
+                      }}
+                      onDrop={(event) => dropAudio(event, track.id)}
+                    >
+                      {page.audioClips
+                        .filter((clip) => clip.trackId === track.id)
+                        .map((clip) => {
+                          const asset = project.assets.find((item) => item.id === clip.assetId);
+                          const active =
+                            draft?.kind === 'audio' && draft.id === clip.id ? draft : null;
+                          const start = active ? active.start : clip.startAt;
+                          const end = active ? active.end : clip.startAt + clip.duration;
+                          const selected = selectedRefs.some(
+                            (ref) => ref.kind === 'audio' && ref.id === clip.id,
+                          );
+                          const visibleDuration = Math.max(0.001, end - start);
+                          const fadeIn = fadeDurationOf(clip, 'in');
+                          const fadeOut = fadeDurationOf(clip, 'out');
+                          const fadeInPercent = Math.min(100, (fadeIn / visibleDuration) * 100);
+                          const fadeOutPercent = Math.min(100, (fadeOut / visibleDuration) * 100);
+                          return (
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              className={
+                                'timeline-clip audio-clip' +
+                                (selected ? ' selected' : '') +
+                                (clip.enabled === false ? ' disabled' : '') +
+                                (track.muted ? ' muted' : '')
                               }
-                            }}
-                          >
-                            <span
-                              className="timeline-clip-handle start"
-                              aria-hidden="true"
+                              key={clip.id}
+                              data-testid="timeline-audio-clip"
+                              data-track-id={track.id}
+                              data-clip-id={clip.id}
+                              aria-label={
+                                audioTrackLabel(trackIndex) +
+                                ' ' +
+                                (asset?.name ?? '缺失素材') +
+                                '，从 ' +
+                                formatSeconds(start)
+                              }
+                              style={{
+                                left: (start - view.start) * cssPx,
+                                width: Math.max(14, (end - start) * cssPx),
+                              }}
                               onPointerDown={(event) =>
-                                beginGesture(event, 'audio', clip.id, 'trim-start')
+                                beginGesture(event, 'audio', clip.id, 'move', event.shiftKey)
                               }
-                            />
-                            <span
-                              className="timeline-clip-handle end"
-                              aria-hidden="true"
-                              onPointerDown={(event) =>
-                                beginGesture(event, 'audio', clip.id, 'trim-end')
-                              }
-                            />
-                            {showWaveforms && asset && (
-                              <TimelineWaveform project={project} assetId={asset.id} />
-                            )}
-                            {showNames && (
-                              <span className="timeline-clip-label">
-                                {asset ? asset.name : '⚠ 素材缺失'}
-                                {clip.loop ? ' ↻' : ''}
-                                {clip.untilPageExit ? ' · 到页尾' : ''}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter' || event.key === ' ') {
+                                  event.preventDefault();
+                                  selectAudioClip(clip);
+                                }
+                              }}
+                            >
+                              <span
+                                className="timeline-clip-handle start"
+                                aria-hidden="true"
+                                onPointerDown={(event) =>
+                                  beginGesture(event, 'audio', clip.id, 'trim-start')
+                                }
+                              />
+                              <span
+                                className="timeline-clip-handle end"
+                                aria-hidden="true"
+                                onPointerDown={(event) =>
+                                  beginGesture(event, 'audio', clip.id, 'trim-end')
+                                }
+                              />
+                              {showWaveforms && asset && (
+                                <TimelineWaveform
+                                  project={project}
+                                  assetId={asset.id}
+                                  offset={clip.offset}
+                                  duration={clip.duration}
+                                  assetDuration={asset.duration}
+                                />
+                              )}
+                              {fadeIn > 0 && (
+                                <span
+                                  className="timeline-audio-fade in"
+                                  data-testid="timeline-audio-fade"
+                                  data-fade="in"
+                                  data-duration={fadeIn.toFixed(3)}
+                                  style={{ width: fadeInPercent + '%' }}
+                                  aria-hidden="true"
+                                />
+                              )}
+                              {fadeOut > 0 && (
+                                <span
+                                  className="timeline-audio-fade out"
+                                  data-testid="timeline-audio-fade"
+                                  data-fade="out"
+                                  data-duration={fadeOut.toFixed(3)}
+                                  style={{ width: fadeOutPercent + '%' }}
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span
+                                role="slider"
+                                tabIndex={0}
+                                className="timeline-fade-handle in"
+                                aria-label={'淡入 ' + fadeIn.toFixed(2) + ' 秒'}
+                                aria-valuemin={0}
+                                aria-valuemax={clip.duration}
+                                aria-valuenow={Number(fadeIn.toFixed(3))}
+                                aria-valuetext={fadeIn.toFixed(2) + ' 秒'}
+                                title="拖动调整淡入"
+                                data-fade-handle="in"
+                                onPointerDown={(event) => beginFadeDrag(event, clip, 'in')}
+                                onKeyDown={(event) => {
+                                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')
+                                    return;
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  adjustAudioFade(
+                                    clip,
+                                    'in',
+                                    (event.key === 'ArrowRight' ? 1 : -1) *
+                                      (event.shiftKey ? 0.1 : 0.05),
+                                  );
+                                }}
+                              />
+                              <span
+                                role="slider"
+                                tabIndex={0}
+                                className="timeline-fade-handle out"
+                                aria-label={'淡出 ' + fadeOut.toFixed(2) + ' 秒'}
+                                aria-valuemin={0}
+                                aria-valuemax={clip.duration}
+                                aria-valuenow={Number(fadeOut.toFixed(3))}
+                                aria-valuetext={fadeOut.toFixed(2) + ' 秒'}
+                                title="拖动调整淡出"
+                                data-fade-handle="out"
+                                onPointerDown={(event) => beginFadeDrag(event, clip, 'out')}
+                                onKeyDown={(event) => {
+                                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')
+                                    return;
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  adjustAudioFade(
+                                    clip,
+                                    'out',
+                                    (event.key === 'ArrowRight' ? 1 : -1) *
+                                      (event.shiftKey ? 0.1 : 0.05),
+                                  );
+                                }}
+                              />
+                              {showNames && (
+                                <span className="timeline-clip-label">
+                                  {asset ? asset.name : '⚠ 素材缺失'}
+                                  {clip.loop ? ' ↻' : ''}
+                                  {clip.untilPageExit ? ' · 到页尾' : ''}
+                                </span>
+                              )}
+                              <span className="timeline-clip-time">
+                                {formatSeconds(start)} – {formatSeconds(end)}
                               </span>
-                            )}
-                            <span className="timeline-clip-time">
-                              {formatSeconds(start)} – {formatSeconds(end)}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    {!page.audioClips.some((clip) => clip.trackId === track.id) && (
-                      <span className="timeline-lane-empty">拖入音频</span>
-                    )}
-                  </div>
-                ))}
+                            </div>
+                          );
+                        })}
+                      {!page.audioClips.some((clip) => clip.trackId === track.id) && (
+                        <span className="timeline-lane-empty">拖入音频</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <VerticalRange
+                  label="音频轨范围"
+                  testId="timeline-vbar-audio"
+                  rows={page.audioTracks.length}
+                  rowHeight={audioRowHeight}
+                  scroll={audioScroll}
+                  onScroll={(value) => setAudioScroll(clampScroll('audio', value))}
+                  onRowHeight={setAudioRowHeight}
+                />
               </div>
-              <VerticalRange
-                label="音频轨范围"
-                testId="timeline-vbar-audio"
-                rows={page.audioTracks.length}
-                rowHeight={audioRowHeight}
-                scroll={audioScroll}
-                onScroll={(value) => setAudioScroll(clampScroll('audio', value))}
-                onRowHeight={setAudioRowHeight}
-              />
             </div>
             {withinView && (
               <span

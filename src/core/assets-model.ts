@@ -22,9 +22,9 @@ export type AssetSortDir = 'asc' | 'desc';
 
 const collator = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' });
 
-/** Every page that cites the asset, with a per-page reference count. */
+/** Every page and global audio card that cites the asset. */
 export function buildAssetUsageMap(project: Project): Map<string, AssetUsage> {
-  return assetUsageInPages(project.pages);
+  return assetUsageInPages(project.pages, project.audioCues);
 }
 
 /**

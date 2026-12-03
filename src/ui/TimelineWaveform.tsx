@@ -1,71 +1,86 @@
-import { useEffect, useState } from 'react';
-import { assetURL } from './api';
+import { useEffect, useRef, useState } from 'react';
 import type { Project } from '../core/project';
+import { loadAudioWaveform, sliceAudioWaveform } from './audio-waveform';
 
-const decoded = new Map<string, Promise<number[]>>();
+export { loadAudioWaveform as waveform } from './audio-waveform';
 
-export function waveform(project: Project, assetId: string): Promise<number[]> {
-  const key = project.id + ':' + assetId;
-  let pending = decoded.get(key);
-  if (!pending) {
-    pending = (async () => {
-      const response = await fetch(assetURL(project, assetId));
-      if (!response.ok) throw new Error('音频素材不可读取');
-      const context = new AudioContext();
-      try {
-        const buffer = await context.decodeAudioData(await response.arrayBuffer());
-        const channel = buffer.getChannelData(0);
-        const bars = 72;
-        const peaks: number[] = [];
-        for (let index = 0; index < bars; index += 1) {
-          const start = Math.floor((index * channel.length) / bars);
-          const end = Math.max(start + 1, Math.floor(((index + 1) * channel.length) / bars));
-          let peak = 0;
-          for (let sample = start; sample < end; sample += 1)
-            peak = Math.max(peak, Math.abs(channel[sample]));
-          peaks.push(peak);
-        }
-        return peaks;
-      } finally {
-        await context.close();
-      }
-    })().catch((error) => {
-      decoded.delete(key);
-      throw error;
-    });
-    decoded.set(key, pending);
-  }
-  return pending;
-}
-
-export function TimelineWaveform({ project, assetId }: { project: Project; assetId: string }) {
-  const [peaks, setPeaks] = useState<number[]>([]);
+/**
+ * Clip waveform. Decoding is asynchronous and cached per asset; until it is
+ * ready (or if reading/decoding fails) a quiet centre line is shown so the clip
+ * never blocks the timeline or collapses to an empty box.
+ */
+export function TimelineWaveform({
+  project,
+  assetId,
+  offset = 0,
+  duration,
+  assetDuration,
+}: {
+  project: Project;
+  assetId: string;
+  /** Clip source offset in seconds. */
+  offset?: number;
+  /** Clip duration in seconds (crops the visible source span). */
+  duration?: number;
+  /** Full source asset duration, used to place the crop. */
+  assetDuration?: number;
+}) {
+  const [peaks, setPeaks] = useState<number[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const loadedAsset = useRef(assetId);
   useEffect(() => {
     let active = true;
-    void waveform(project, assetId)
+    // A project update should not flash an already decoded waveform back to the
+    // midline; only a genuinely different asset starts a fresh loading state.
+    if (loadedAsset.current !== assetId) setPeaks(null);
+    loadedAsset.current = assetId;
+    setFailed(false);
+    loadAudioWaveform(project, assetId)
       .then((value) => {
         if (active) setPeaks(value);
       })
       .catch(() => {
-        if (active) setPeaks([]);
+        if (active) {
+          setPeaks([]);
+          setFailed(true);
+        }
       });
     return () => {
       active = false;
     };
+    // A project update (relink/refresh) may make a previously failed read succeed;
+    // successful decodes are served from the shared cache without refetching.
   }, [project, assetId]);
-  if (!peaks.length) return null;
-  const width = 1000,
-    height = 36,
-    gap = 2,
-    barWidth = (width - gap * (peaks.length - 1)) / peaks.length;
+  const shown =
+    peaks && peaks.length ? sliceAudioWaveform(peaks, offset, duration, assetDuration) : [];
+  if (!shown.length) {
+    return (
+      <svg
+        className={'timeline-waveform fallback' + (failed ? ' failed' : '')}
+        data-testid="timeline-waveform"
+        data-state={failed ? 'failed' : 'loading'}
+        viewBox="0 0 1000 36"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <line x1="0" y1="18" x2="1000" y2="18" />
+      </svg>
+    );
+  }
+  const width = 1000;
+  const height = 36;
+  const gap = 2;
+  const barWidth = (width - gap * (shown.length - 1)) / shown.length;
   return (
     <svg
       className="timeline-waveform"
+      data-testid="timeline-waveform"
+      data-state="ready"
       viewBox={'0 0 ' + width + ' ' + height}
       preserveAspectRatio="none"
       aria-hidden="true"
     >
-      {peaks.map((peak, index) => {
+      {shown.map((peak, index) => {
         const barHeight = Math.max(1, peak * (height - 2));
         return (
           <rect

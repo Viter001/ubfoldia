@@ -608,3 +608,65 @@ test('flush actions and the router expose the export actions', async (t) => {
 
   await assert.rejects(makeRouter().handle('work-preview'), /UNSUPPORTED_EXPORT/);
 });
+
+test('global audio cards and their cue-only assets reach the exported package', async (t) => {
+  const env = await setup(t);
+  const active = env.session.active();
+  active.execute({
+    type: 'asset.add',
+    asset: {
+      id: 'aud-bgm',
+      name: '夜曲.wav',
+      kind: 'audio',
+      path: 'assets/aud-bgm.wav',
+      mime: 'audio/wav',
+      duration: 8,
+    },
+  });
+  active.execute({
+    type: 'audioCue.add',
+    id: 'cue-bgm',
+    channel: 'bgm',
+    name: '夜曲',
+    assetId: 'aud-bgm',
+    x: 120,
+    y: 80,
+    width: 640,
+    color: '#ccaa33',
+  });
+  active.execute({
+    type: 'globalAudio.assign',
+    pageIds: ['page-a'],
+    channel: 'bgm',
+    cueId: 'cue-bgm',
+  });
+  await writeFile(join(env.projectRoot, 'assets', 'aud-bgm.wav'), Buffer.from('bgm-bytes'));
+
+  env.choices.directory = env.output;
+  const target = await env.service.chooseTarget({ format: 'directory' });
+  assert.ok(target?.token);
+  await env.service.exportWork({ token: target.token, saveFirst: false });
+
+  const book = JSON.parse(await readFile(join(env.output, 'book.json'), 'utf8'));
+  assert.deepEqual(book.audioCues, [
+    {
+      id: 'cue-bgm',
+      name: '夜曲',
+      channel: 'bgm',
+      mode: 'play',
+      assetId: 'aud-bgm',
+      volumeDb: 0,
+      loop: true,
+      fadeIn: 0.4,
+      fadeOut: 0.6,
+      crossfade: 0.8,
+    },
+  ]);
+  assert.deepEqual(book.pages[0].globalAudio, { bgm: { cueId: 'cue-bgm' } });
+  assert.deepEqual(
+    (await readdir(join(env.output, 'assets'))).sort((a, b) => a.localeCompare(b)),
+    ['aud-a.wav', 'aud-bgm.wav', 'img-a.png'].sort((a, b) => a.localeCompare(b)),
+  );
+  const manifest = JSON.parse(await readFile(join(env.output, 'manifest.json'), 'utf8'));
+  assert.deepEqual(manifest.requiredCapabilities, ['scene-v1', 'audio', 'global-audio']);
+});

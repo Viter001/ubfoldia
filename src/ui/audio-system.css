@@ -1,0 +1,158 @@
+.flow-view-host {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+.flow-view-switch,
+.cue-actions,
+.cue-bind > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.flow-view-switch,
+.cue-actions {
+  padding: 5px 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.flow-view-switch button[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.cue-canvas {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.cue-canvas .react-flow {
+  flex: 1;
+}
+.cue-page,
+.cue-card {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 6px;
+}
+.cue-page {
+  width: 220px;
+  padding: 14px;
+  font-weight: 600;
+}
+.cue-card {
+  padding: 8px 36px 8px 14px;
+  border-left: 5px solid var(--accent);
+  display: grid;
+  gap: 2px;
+  min-height: 74px;
+  position: relative;
+}
+.cue-card.ambience {
+  border-left-color: var(--edge-branch, #399caa);
+}
+.cue-card span,
+.cue-card small {
+  font-size: 11px;
+}
+.cue-card button {
+  position: absolute;
+  right: 10px;
+  top: 20px;
+}
+.cue-card .react-flow__resize-control.handle {
+  height: 32px;
+  top: 50%;
+  cursor: ew-resize;
+}
+.cue-card.chosen,
+.cue-page.chosen {
+  outline: 2px solid var(--accent);
+}
+.cue-page.bound {
+  border-color: var(--accent);
+  box-shadow: inset 4px 0 var(--accent);
+}
+.cue-floating {
+  position: absolute;
+  z-index: 5;
+  right: 12px;
+  bottom: 12px;
+  max-width: 95%;
+  background: var(--panel);
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.cue-bind,
+.cue-inspector {
+  display: grid;
+  gap: 7px;
+  align-content: start;
+}
+.cue-bind select,
+.cue-inspector select {
+  min-width: 0;
+  max-width: 100%;
+}
+.audio-effects {
+  height: 100%;
+  overflow: auto;
+  padding: 8px;
+  min-height: 0;
+}
+.audio-effects details {
+  border-top: 1px solid var(--border);
+  padding: 6px;
+}
+.audio-effects summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.audio-envelope {
+  display: grid;
+  grid-template-columns: minmax(130px, 1fr) minmax(135px, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.audio-envelope svg {
+  background: var(--bg);
+  width: 100%;
+  height: 70px;
+  touch-action: none;
+}
+.audio-effects input[type='number'] {
+  max-width: 7em;
+}
+.audio-effects fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.cue-actions select {
+  width: auto;
+  max-width: min(100%, 20rem);
+  flex: 0 1 16rem;
+}
+.cue-bind > div {
+  flex-wrap: nowrap;
+}
+.cue-bind select {
+  width: auto;
+  flex: 1;
+}
+.cue-card .react-flow__resize-control {
+  background: var(--accent);
+  border-color: var(--panel);
+}
+.cue-canvas .react-flow__edges .react-flow__edge:not(.selected) .react-flow__edge-interaction {
+  pointer-events: none;
+}
+
+.cue-canvas .react-flow__nodesselection-rect {
+  pointer-events: none;
+}

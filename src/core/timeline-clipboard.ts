@@ -36,6 +36,9 @@ export type ClipboardEntry =
       trackId: string;
       offset: number;
       groupKey: string | null;
+      /** Page time the copied clip started at; keyframes are stored as page
+       * times and must shift by the paste delta. Optional for legacy payloads. */
+      sourceStartAt?: number;
       audio: ClipboardAudio;
     };
 
@@ -63,7 +66,14 @@ export type PasteMove = { kind: 'layer' | 'audio'; id: string; start: number };
 
 export type PasteSlot =
   | { kind: 'layer'; trackId: string; startAt: number; layer: ClipboardLayer }
-  | { kind: 'audio'; trackId: string; startAt: number; audio: ClipboardAudio };
+  | {
+      kind: 'audio';
+      trackId: string;
+      startAt: number;
+      /** Original page time of the copied clip (see ClipboardEntry). */
+      sourceStartAt?: number;
+      audio: ClipboardAudio;
+    };
 
 export type ClipboardPastePlan =
   | {
@@ -133,8 +143,15 @@ export function captureClipboard(
       return { kind: 'layer', trackId, offset, groupKey, layer: structuredClone(rest) };
     }
     const clip = findClip(page, item.ref) as AudioClip;
-    const { id: _id, trackId, startAt: _startAt, groupId: _groupId, ...rest } = clip;
-    return { kind: 'audio', trackId, offset, groupKey, audio: structuredClone(rest) };
+    const { id: _id, trackId, startAt: sourceStartAt, groupId: _groupId, ...rest } = clip;
+    return {
+      kind: 'audio',
+      trackId,
+      offset,
+      groupKey,
+      sourceStartAt,
+      audio: structuredClone(rest),
+    };
   });
   return {
     projectId,
@@ -273,7 +290,13 @@ export function planClipboardPaste(
     const startAt = roundMilliseconds(playhead + entry.offset);
     return entry.kind === 'layer'
       ? { kind: 'layer', trackId: entry.trackId, startAt, layer: entry.layer }
-      : { kind: 'audio', trackId: entry.trackId, startAt, audio: entry.audio };
+      : {
+          kind: 'audio',
+          trackId: entry.trackId,
+          startAt,
+          sourceStartAt: entry.sourceStartAt,
+          audio: entry.audio,
+        };
   });
   for (const slot of clips)
     if (slot.startAt < 0 || slot.startAt > PAGE_TIME_LIMIT + TIME_EPSILON)

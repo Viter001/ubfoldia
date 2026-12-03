@@ -55,7 +55,6 @@ export const PANEL_REGISTRY: PanelDefinition[] = [
   { id: 'layer', title: '图层属性', modes: ['page'], defaultSide: 'right' },
   { id: 'transition', title: '转场', modes: ['page'], defaultSide: 'right' },
   { id: 'effects', title: '效果控件', modes: ['page'], defaultSide: 'bottom' },
-  { id: 'audio', title: '音频', modes: ['page'], defaultSide: 'right' },
   { id: 'agent', title: 'Agent', modes: ['flow'], defaultSide: 'right' },
   {
     id: 'timeline',
@@ -82,7 +81,7 @@ export function isWorkspaceMode(value: unknown): value is WorkspaceMode {
 }
 
 const PAGE_LEFT = ['layers', 'assets'];
-const PAGE_RIGHT = ['page', 'layer', 'transition', 'audio'];
+const PAGE_RIGHT = ['page', 'layer', 'transition'];
 const PAGE_BOTTOM = ['timeline', 'effects'];
 const FLOW_LEFT: string[] = [];
 const FLOW_RIGHT = ['page', 'agent'];

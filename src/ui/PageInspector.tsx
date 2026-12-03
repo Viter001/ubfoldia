@@ -2,7 +2,6 @@ import { useEffect, useRef } from 'react';
 import { PanelTabs } from './WorkspaceFrame';
 import type { Command, Layer, Page, Project } from '../core/project';
 import { DurationField, TransitionSelect } from './EffectControls';
-import { AudioClipControls } from './TimelineInspectorControls';
 import { imageMissing } from './media';
 import { Field } from './RibbonControls';
 
@@ -15,8 +14,6 @@ export function PageInspector({
   layer,
   missing,
   onCommand,
-  onPlay,
-  onStop,
   onSelectLayer,
 }: {
   tab?: string;
@@ -46,7 +43,6 @@ export function PageInspector({
             ['page', '页面'],
             ['layer', '图层'],
             ['transition', '转场'],
-            ['audio', '音频'],
           ]}
           value={active}
           onChange={onTab}
@@ -59,7 +55,6 @@ export function PageInspector({
             page: '页面属性',
             layer: '图层属性',
             transition: '页面转场',
-            audio: '页面音频',
           }[active]
         }
         {layer && active === 'layer' && (
@@ -295,70 +290,6 @@ export function PageInspector({
               }
             />
           )}
-        </div>
-        <div hidden={active !== 'audio'}>
-          {page.audioTracks.map((track, index) => {
-            const clips = page.audioClips.filter((clip) => clip.trackId === track.id);
-            return (
-              <div className="audio-track" key={track.id}>
-                <strong>♫ 音频 {index + 1}</strong>
-                <small>
-                  {track.locked ? '已锁定 · ' : ''}
-                  {track.muted ? '已静音' : '可播放'}
-                </small>
-                <label className="checkbox">
-                  <input
-                    type="checkbox"
-                    checked={track.muted}
-                    onChange={(event) =>
-                      onCommand({
-                        type: 'track.patch',
-                        pageId: page.id,
-                        group: 'audio',
-                        trackId: track.id,
-                        patch: { muted: event.target.checked },
-                      })
-                    }
-                  />
-                  静音
-                </label>
-                {clips.length ? (
-                  clips.map((clip) => {
-                    const asset = project.assets.find((item) => item.id === clip.assetId);
-                    return (
-                      <details key={clip.id}>
-                        <summary>
-                          {asset?.name ?? '⚠ 素材缺失'} · {clip.startAt.toFixed(1)} 秒
-                        </summary>
-                        <AudioClipControls
-                          clip={clip}
-                          trackName={track.name}
-                          assetName={asset?.name ?? '素材缺失'}
-                          muted={track.muted}
-                          locked={track.locked}
-                          onPatch={(patch) =>
-                            onCommand({
-                              type: 'audio.patch',
-                              pageId: page.id,
-                              clipId: clip.id,
-                              patch,
-                            })
-                          }
-                          onRemove={() =>
-                            onCommand({ type: 'audio.delete', pageId: page.id, clipId: clip.id })
-                          }
-                          onPlay={onPlay}
-                          onStop={onStop}
-                        />
-                      </details>
-                    );
-                  })
-                ) : (
-                  <small>从下方时间线把音频拖入这条轨道。</small>
-                )}
-              </div>
-            );
-          })}
         </div>
       </div>
     </aside>

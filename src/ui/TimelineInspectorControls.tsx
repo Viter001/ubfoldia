@@ -13,6 +13,7 @@ export function AudioClipControls({
   locked,
   onPatch,
   onRemove,
+  hideVolume,
   onPlay,
   onStop,
 }: {
@@ -23,6 +24,7 @@ export function AudioClipControls({
   locked: boolean;
   onPatch: (patch: Partial<AudioClip>) => void;
   onRemove: () => void;
+  hideVolume?: boolean;
   onPlay?: (assetId: string) => void;
   onStop?: () => void;
 }) {
@@ -73,15 +75,17 @@ export function AudioClipControls({
           onPatch({ offset: clamp(roundTime(finite(Number(value)), 0.001), 0, PAGE_TIME_LIMIT) })
         }
       />
-      <Field
-        label="音量 0—1"
-        type="number"
-        min={0}
-        max={1}
-        step={0.05}
-        value={clip.volume}
-        onChange={(value) => onPatch({ volume: clamp(finite(Number(value), 0.8), 0, 1) })}
-      />
+      {!hideVolume && (
+        <Field
+          label="音量 0—1"
+          type="number"
+          min={0}
+          max={1}
+          step={0.05}
+          value={clip.volume}
+          onChange={(value) => onPatch({ volume: clamp(finite(Number(value), 0.8), 0, 1) })}
+        />
+      )}
       <label className="checkbox">
         <input
           type="checkbox"

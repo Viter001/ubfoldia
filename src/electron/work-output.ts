@@ -400,11 +400,17 @@ export class WorkOutputService {
               page.audioClips.some((clip) => clip.assetId === asset.id),
           );
           const label = project.assets.find((item) => item.id === asset.id)?.name ?? asset.id;
+          const cue = work.book.audioCues?.find((item) => item.assetId === asset.id);
           issues.push({
             severity: 'error',
             assetId: asset.id,
             pageId: page?.id,
-            message: (page ? '页面「' + page.name + '」的素材「' + label + '」：' : '') + problem,
+            message:
+              (page
+                ? '页面「' + page.name + '」的素材「' + label + '」：'
+                : cue
+                  ? '全局音频卡「' + cue.name + '」的素材「' + label + '」：'
+                  : '') + problem,
           });
         }
       }

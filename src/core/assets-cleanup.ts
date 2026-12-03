@@ -1,6 +1,16 @@
-import type { Asset, Page, Project } from './project';
+import type { Asset, AudioCue, GlobalAudioChannel, Page, Project } from './project';
 
-export function referencedAssetIdsInPages(pages: readonly Page[]): Set<string> {
+/** One global audio card that cites an asset, shown by the assets panel. */
+export type AssetCueUsage = {
+  cueId: string;
+  cueName: string;
+  channel: GlobalAudioChannel;
+};
+
+export function referencedAssetIdsInPages(
+  pages: readonly Page[],
+  audioCues: readonly AudioCue[] = [],
+): Set<string> {
   const ids = new Set<string>();
   for (const page of pages) {
     for (const layer of page.layers) {
@@ -12,28 +22,41 @@ export function referencedAssetIdsInPages(pages: readonly Page[]): Set<string> {
       ids.add(clip.assetId);
     }
   }
+  // Global audio cards keep their BGM/ambience file alive even when no page clip
+  // cites it; stop cards carry no asset.
+  for (const cue of audioCues) if (cue.assetId) ids.add(cue.assetId);
   return ids;
 }
 
-/** Per-page citations of one asset, used by the assets panel and safe delete. */
+/** Per-page and per-card citations of one asset, used by the assets panel. */
 export type AssetUsage = {
   totalRefs: number;
   pages: Array<{ pageId: string; pageName: string; count: number }>;
+  /** Global audio cards citing the asset; optional so older callers still typecheck. */
+  cues?: AssetCueUsage[];
 };
 
 /**
  * Counts every reference to an asset across all pages (image layers, legacy
- * music/voice cues and timeline audio clips), keeping the pages that cite it.
+ * music/voice cues and timeline audio clips) plus global audio cards, keeping
+ * the pages and cards that cite it.
  */
-export function assetUsageInPages(pages: readonly Page[]): Map<string, AssetUsage> {
+export function assetUsageInPages(
+  pages: readonly Page[],
+  audioCues: readonly AudioCue[] = [],
+): Map<string, AssetUsage> {
   const usage = new Map<string, AssetUsage>();
-  const cite = (assetId: string | undefined, page: Page) => {
-    if (!assetId) return;
+  const entryFor = (assetId: string): AssetUsage => {
     let entry = usage.get(assetId);
     if (!entry) {
-      entry = { totalRefs: 0, pages: [] };
+      entry = { totalRefs: 0, pages: [], cues: [] };
       usage.set(assetId, entry);
     }
+    return entry;
+  };
+  const cite = (assetId: string | undefined, page: Page) => {
+    if (!assetId) return;
+    const entry = entryFor(assetId);
     entry.totalRefs += 1;
     const cited = entry.pages.find((item) => item.pageId === page.id);
     if (cited) cited.count += 1;
@@ -44,6 +67,13 @@ export function assetUsageInPages(pages: readonly Page[]): Map<string, AssetUsag
     cite(page.music?.assetId, page);
     cite(page.voice?.assetId, page);
     for (const clip of page.audioClips) cite(clip.assetId, page);
+  }
+  for (const cue of audioCues) {
+    if (!cue.assetId) continue;
+    const entry = entryFor(cue.assetId);
+    entry.totalRefs += 1;
+    const cues = (entry.cues ??= []);
+    cues.push({ cueId: cue.id, cueName: cue.name, channel: cue.channel });
   }
   return usage;
 }
@@ -59,7 +89,8 @@ export type UnusedAssetScan = {
 /**
  * Classifies project assets into safe-to-prune entries vs entries still needed
  * by studio drafts or undo/redo history, and collects every disk path that must
- * stay untouched.
+ * stay untouched. Global audio cards count as live references in both the
+ * current project and every undo/redo version.
  *
  * `studioAssetIds` 是主进程从 `studio/<docId>/doc.json` 汇总出的引用集合；它必须
  * 先于撤销历史判断，避免同一素材被两个保护原因重复计数。
@@ -73,10 +104,11 @@ export function scanUnusedAssets({
   history?: readonly Project[];
   studioAssetIds?: ReadonlySet<string>;
 }): UnusedAssetScan {
-  const usedInCurrent = referencedAssetIdsInPages(current.pages);
+  const usedInCurrent = referencedAssetIdsInPages(current.pages, current.audioCues);
   const usedInHistory = new Set<string>();
   for (const version of history) {
-    for (const id of referencedAssetIdsInPages(version.pages)) usedInHistory.add(id);
+    for (const id of referencedAssetIdsInPages(version.pages, version.audioCues))
+      usedInHistory.add(id);
   }
 
   const unused: Asset[] = [];

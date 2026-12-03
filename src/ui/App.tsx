@@ -18,6 +18,7 @@ import { WindowTitleBar } from './WindowTitleBar';
 import { CommandRibbon } from './CommandRibbon';
 import { ImportProgress } from './ImportProgress';
 import { ImportController, importProgressLabel, importProgressPercent } from './import-flow';
+import { AudioFlow, AudioFlowInspector } from './AudioFlow';
 import { FlowWorkspace, type FlowInstance } from './FlowWorkspace';
 import { FlowInspector, type BatchPageDraft } from './FlowInspector';
 import { PageWorkspace } from './PageWorkspace';
@@ -31,6 +32,7 @@ import { useStudioSession } from './useStudioSession';
 import { StudioWorkspace, type StudioWorkspaceHandle } from './StudioWorkspace';
 import { StudioFrame } from './StudioFrame';
 import './studio-integration.css';
+import './timeline-audio.css';
 import { useLeaveDialog } from './useLeaveDialog';
 import { useAudition } from './useAudition';
 import { useFlowView } from './flow-view';
@@ -60,6 +62,24 @@ export function App() {
   const page = project?.pages.find((candidate) => candidate.id === pageId);
   const selectedPages =
     project?.pages.filter((candidate) => selectedPageIds.includes(candidate.id)) ?? [];
+  const [audioView, setAudioView] = useState(false);
+  const [cueId, setCueId] = useState('');
+  const [audioPages, setAudioPages] = useState<string[]>([]);
+  useEffect(() => {
+    setAudioView(false);
+    setCueId('');
+    setAudioPages([]);
+  }, [project?.id, state.root]);
+  useEffect(() => {
+    function focus(event: Event) {
+      const id = (event as CustomEvent<string>).detail;
+      setCueId(id);
+      setAudioView(true);
+      dispatch({ type: 'mode', mode: 'flow' });
+    }
+    window.addEventListener('studio:focus-audio-cue', focus);
+    return () => window.removeEventListener('studio:focus-audio-cue', focus);
+  }, []);
   const [batchDraft, setBatchDraft] = useState<BatchPageDraft>();
   const batchSelection = selectedPages.map((item) => item.id).join(',');
   useEffect(() => {
@@ -409,9 +429,23 @@ export function App() {
       }}
     />
   );
+  const audioFlowProps = project && {
+    project,
+    cueId,
+    pages: audioPages,
+    selectCue: setCueId,
+    selectPages: (ids: string[]) => {
+      setAudioPages(ids);
+      dispatch({ type: 'select-pages', pageIds: ids });
+    },
+    command,
+    audition: audition.toggle,
+    playingId: audition.playingId,
+  };
   const flowGroup = (side: 'left' | 'right') => (
     <WorkspacePanelGroup
       mode="flow"
+      pageTitle={audioView ? '音频编排' : undefined}
       side={side}
       panels={workspace.layout[side === 'left' ? 'leftPanels' : 'rightPanels']}
       active={workspace.layout[side === 'left' ? 'leftTab' : 'rightTab']}
@@ -422,7 +456,9 @@ export function App() {
         workspace.patch({ [side === 'left' ? 'leftCollapsed' : 'rightCollapsed']: collapsed })
       }
       renderPanel={(id) =>
-        project ? (
+        audioView && id === 'page' && audioFlowProps ? (
+          <AudioFlowInspector {...audioFlowProps} />
+        ) : project ? (
           <FlowInspector
             tab={id}
             batchDraft={batchDraft}
@@ -566,36 +602,62 @@ export function App() {
             onExternalEdit={() => studioRef.current?.openExternal()}
             onPublish={() => studioRef.current?.publish()}
             studioDirty={studioStatus.dirty}
-            onFit={flowView.requestFit}
-            onArrange={flowView.requestArrange}
+            onFit={
+              audioView
+                ? () => window.dispatchEvent(new Event('studio:fit-audio-flow'))
+                : flowView.requestFit
+            }
+            onArrange={audioView ? undefined : flowView.requestArrange}
           />
           <ImportProgress view={importView} />
           {mode === 'flow' ? (
             <WorkspaceFrame mode="flow" {...workspace}>
               {flowGroup('left')}
-              <FlowWorkspace
-                project={project}
-                selectedPageId={pageId}
-                selectedPageIds={selectedPageIds}
-                selectedEdgeId={edgeId}
-                missing={state.missing}
-                view={flowView.view}
-                flowRef={flowRef}
-                fitEpoch={flowView.fitEpoch}
-                arrangeEpoch={flowView.arrangeEpoch}
-                onSelectPage={(id, additive) =>
-                  dispatch({ type: 'select-page', pageId: id, additive })
-                }
-                onSelectPages={(pageIds) => dispatch({ type: 'select-pages', pageIds })}
-                onClearSelection={() => dispatch({ type: 'clear-selection' })}
-                onEditPage={edit}
-                onSelectEdge={(id, pageId) => dispatch({ type: 'select-edge', pageId, edgeId: id })}
-                onMovePages={(updates) => command({ type: 'pages.move', updates })}
-                onConnect={(source, exitId, target) =>
-                  command({ type: 'exit.patch', pageId: source, exitId, target })
-                }
-                onAddPage={addPage}
-              />
+              <div className="flow-view-host">
+                <div className="flow-view-switch" aria-label="编排视图">
+                  {(['流程视图', '音频视图'] as const).map((name, index) => (
+                    <button
+                      key={name}
+                      aria-pressed={audioView === Boolean(index)}
+                      onClick={() => {
+                        setAudioView(Boolean(index));
+                        audition.stop();
+                      }}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+                {audioView && audioFlowProps ? (
+                  <AudioFlow {...audioFlowProps} />
+                ) : (
+                  <FlowWorkspace
+                    project={project}
+                    selectedPageId={pageId}
+                    selectedPageIds={selectedPageIds}
+                    selectedEdgeId={edgeId}
+                    missing={state.missing}
+                    view={flowView.view}
+                    flowRef={flowRef}
+                    fitEpoch={flowView.fitEpoch}
+                    arrangeEpoch={flowView.arrangeEpoch}
+                    onSelectPage={(id, additive) =>
+                      dispatch({ type: 'select-page', pageId: id, additive })
+                    }
+                    onSelectPages={(pageIds) => dispatch({ type: 'select-pages', pageIds })}
+                    onClearSelection={() => dispatch({ type: 'clear-selection' })}
+                    onEditPage={edit}
+                    onSelectEdge={(id, pageId) =>
+                      dispatch({ type: 'select-edge', pageId, edgeId: id })
+                    }
+                    onMovePages={(updates) => command({ type: 'pages.move', updates })}
+                    onConnect={(source, exitId, target) =>
+                      command({ type: 'exit.patch', pageId: source, exitId, target })
+                    }
+                    onAddPage={addPage}
+                  />
+                )}
+              </div>
               {flowGroup('right')}
             </WorkspaceFrame>
           ) : mode === 'page' ? (

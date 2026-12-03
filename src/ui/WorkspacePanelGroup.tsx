@@ -20,6 +20,7 @@ export function panelTitle(id: string, mode: WorkspaceMode) {
 export function WorkspacePanelGroup({
   mode,
   side,
+  pageTitle,
   panels,
   active,
   onSelect,
@@ -31,6 +32,7 @@ export function WorkspacePanelGroup({
 }: {
   mode: WorkspaceMode;
   side: 'left' | 'right';
+  pageTitle?: string;
   panels: string[];
   active: string;
   onSelect: (id: string) => void;
@@ -41,6 +43,7 @@ export function WorkspacePanelGroup({
   /** Enables tab dragging and marks this group as a drop target. */
   onModuleDrop?: (id: string, target: ModuleDropTarget) => void;
 }) {
+  const labelFor = (id: string) => (id === 'page' && pageTitle ? pageTitle : panelTitle(id, mode));
   const prefix = useId();
   const sideName = side === 'left' ? '左侧' : '右侧';
   const other = side === 'left' ? 'right' : 'left';
@@ -56,7 +59,7 @@ export function WorkspacePanelGroup({
       <div className="workspace-panel-heading">
         {!rail && (
           <PanelTabs
-            items={panels.map((id) => [id, panelTitle(id, mode)])}
+            items={panels.map((id) => [id, labelFor(id)])}
             value={active}
             onChange={onSelect}
             label={`${sideName}面板`}
@@ -99,7 +102,7 @@ export function WorkspacePanelGroup({
                         close();
                       }}
                     >
-                      <span>{panelTitle(panel.id, mode)}</span>
+                      <span>{labelFor(panel.id)}</span>
                       <small>{exists ? '已在本栏' : elsewhere ? '移至本栏' : '打开'}</small>
                     </button>
                   );
@@ -111,7 +114,7 @@ export function WorkspacePanelGroup({
             <WorkspacePopover label={`${sideName}面板操作`} trigger="⋯">
               {(close) => (
                 <>
-                  <div className="workspace-menu-heading">{panelTitle(active, mode)}</div>
+                  <div className="workspace-menu-heading">{labelFor(active)}</div>
                   <button
                     type="button"
                     onClick={() => {

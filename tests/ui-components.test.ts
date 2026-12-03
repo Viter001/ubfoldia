@@ -210,7 +210,7 @@ test('page region leaves render a migrated module and expose blank leaves as dro
       '效果',
     ),
     'blank-1',
-    'audio',
+    'transition',
   );
   const group = renderToStaticMarkup(
     React.createElement(PageRegionTree, {
@@ -223,12 +223,12 @@ test('page region leaves render a migrated module and expose blank leaves as dro
       children: React.createElement('div', { className: 'group-body' }, '分组'),
     }),
   );
-  assert.match(group, /data-page-modules="effects audio"/);
+  assert.match(group, /data-page-modules="effects transition"/);
   assert.match(group, /data-module-tab="effects"/);
-  assert.match(group, /data-module-tab="audio"/);
-  assert.match(group, /role="tab"[^>]*aria-selected="true"[^>]*>音频</);
-  assert.match(group, /aria-controls="[^"]*panel-audio"/);
-  assert.match(group, /模块 audio/);
+  assert.match(group, /data-module-tab="transition"/);
+  assert.match(group, /role="tab"[^>]*aria-selected="true"[^>]*>转场</);
+  assert.match(group, /aria-controls="[^"]*panel-transition"/);
+  assert.match(group, /模块 transition/);
   assert.doesNotMatch(group, /模块 effects/);
 
   const blankTree = splitPanel(

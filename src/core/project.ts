@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { uid } from './ids';
 import { BoundedReceiptStore } from './receipts';
 import { assetUsageInPages, referencedAssetIdsInPages } from './assets-cleanup';
+import { dbToGain, gainToDb, splitAudioClip } from './audio-effects';
 import {
   DEFAULT_CLIP_SECONDS,
   MILLISECOND,
@@ -39,6 +40,8 @@ export const MAX_PROJECT_ASSETS = 10000;
 export const MAX_ASSET_BINS = 500;
 /** Root-level bins count as depth 1; nested bins may not exceed this depth. */
 export const MAX_BIN_DEPTH = 8;
+/** Upper bound for author-created global audio cards (`project.audioCues`). */
+export const MAX_AUDIO_CUES = 200;
 const id = z.string().min(1).max(128);
 const number = z.number().finite();
 /** Optional page floor in seconds; old projects omit it and keep prior timing. */
@@ -256,15 +259,75 @@ const audioTrack = z
     name: z.string().min(1).max(300),
     muted: z.boolean().default(false),
     locked: z.boolean().default(false),
+    /** Solo switch; absent keeps the legacy behaviour (not soloed). */
+    solo: z.boolean().optional(),
+    /** Track fader in decibels; absent means 0 dB. */
+    gainDb: number.min(-60).max(6).optional(),
   })
   .strict();
+/** Fixed global channels: background music and ambience never fight each other. */
+export type GlobalAudioChannel = 'bgm' | 'ambience';
+export type AudioFadeCurve = 'linear' | 'equal-power';
+export type AudioFilterType = 'none' | 'muffled' | 'phone' | 'reverb';
+const audioFade = z
+  .object({
+    /** Ramp length in seconds; the sampler clamps it to the clip duration. */
+    duration: number.min(0).max(PAGE_TIME_LIMIT),
+    curve: z.enum(['linear', 'equal-power']).default('equal-power'),
+  })
+  .strict();
+const audioFilter = z
+  .object({
+    type: z.enum(['none', 'muffled', 'phone', 'reverb']),
+    /** Filter cutoff strength or wet mix; 0..1. */
+    mix: number.min(0).max(1).default(0.7),
+    enabled: z.boolean().default(true),
+  })
+  .strict();
+const audioKeyframe = z
+  .object({
+    /** Page-local second, matching design 3.3; moves shift it by the clip delta. */
+    time: number.min(0).max(PAGE_TIME_LIMIT),
+    /** dB for the volume track, -1..1 for the pan track; clamped while sampling. */
+    value: number,
+    easing: keyframeEasing.optional(),
+    bezier: cubicBezier.optional(),
+  })
+  .strict();
+const audioKeyframeTrack = z.array(audioKeyframe).max(64);
+const audioClipEffects = z
+  .object({
+    volumeEnabled: z.boolean().optional(),
+    panEnabled: z.boolean().optional(),
+    gainKeyframes: audioKeyframeTrack.optional(),
+    panKeyframes: audioKeyframeTrack.optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    for (const [name, keys] of [
+      ['gainKeyframes', value.gainKeyframes ?? []],
+      ['panKeyframes', value.panKeyframes ?? []],
+    ] as const) {
+      let previous = -Infinity;
+      for (let index = 0; index < keys.length; index += 1) {
+        if (keys[index].time <= previous)
+          ctx.addIssue({
+            code: 'custom',
+            path: [name, index, 'time'],
+            message: 'KEYFRAME_ORDER',
+          });
+        previous = keys[index].time;
+      }
+    }
+  });
 const audioClip = z
   .object({
     id,
     trackId: id,
     assetId: id,
     startAt: number.min(0).max(PAGE_TIME_LIMIT),
-    duration: number.min(0.1).max(PAGE_TIME_LIMIT),
+    /** 0.05 is the smallest piece `audio.split` may produce (design 5.2). */
+    duration: number.min(0.05).max(PAGE_TIME_LIMIT),
     offset: number.min(0).max(PAGE_TIME_LIMIT).default(0),
     volume: number.min(0).max(1).default(0.8),
     loop: z.boolean().default(false),
@@ -272,6 +335,14 @@ const audioClip = z
     groupId: z.string().min(1).max(128).nullable().default(null),
     legacyCue: z.enum(['music', 'voice']).optional(),
     untilPageExit: z.boolean().optional(),
+    /** Static dB gain; null means silence. Absent on legacy clips (use volume). */
+    gainDb: number.min(-60).max(6).nullable().optional(),
+    fadeIn: audioFade.optional(),
+    fadeOut: audioFade.optional(),
+    /** Stereo balance; -1 left, 0 center, +1 right. */
+    pan: number.min(-1).max(1).optional(),
+    filter: audioFilter.optional(),
+    audioEffects: audioClipEffects.optional(),
   })
   .strict();
 const pageMarker = z
@@ -285,6 +356,22 @@ const pageMarker = z
       .regex(/^#[0-9a-f]{6}$/i)
       .default('#ffd166'),
     note: z.string().max(4000).default(''),
+  })
+  .strict();
+/** One global-audio channel binding on a page; absent members keep prior state. */
+const pageGlobalAudioSlot = z
+  .object({
+    /** null/undefined means "not connected", keep travelling with the previous page. */
+    cueId: id.nullable().optional(),
+    override: z.enum(['follow', 'duck', 'ignore']).optional(),
+    /** Attenuation used when override === 'duck' (-40..0 dB). */
+    duckDb: number.min(-40).max(0).optional(),
+  })
+  .strict();
+const pageGlobalAudio = z
+  .object({
+    bgm: pageGlobalAudioSlot.optional(),
+    ambience: pageGlobalAudioSlot.optional(),
   })
   .strict();
 const page = z
@@ -320,6 +407,8 @@ const page = z
       .array(pageMarker)
       .max(500)
       .default(() => []),
+    /** Per-channel global audio binding and single-page override; absent on old pages. */
+    globalAudio: pageGlobalAudio.optional(),
     transition: effect,
     background: z.string().regex(/^#[0-9a-f]{6}$/i),
   })
@@ -353,6 +442,8 @@ const clipboardEntrySchema = z.discriminatedUnion('kind', [
       trackId: id,
       offset: number.min(0).max(PAGE_TIME_LIMIT),
       groupKey: id.nullable().default(null),
+      /** Original page time of the copied clip, used to shift page-time keys. */
+      sourceStartAt: number.min(0).max(PAGE_TIME_LIMIT).optional(),
       audio: clipboardAudioSchema,
     })
     .strict(),
@@ -396,6 +487,34 @@ const asset = z
     contentVersion: z.number().int().nonnegative().optional(),
   })
   .strict();
+/**
+ * Author-only global audio card shown in the flow "audio view": one persistent
+ * BGM/ambience track decision bound to pages through `page.globalAudio`.
+ * Coordinates describe the card only and never decide ownership.
+ */
+const audioCue = z
+  .object({
+    id,
+    name: z.string().min(1).max(300),
+    channel: z.enum(['bgm', 'ambience']),
+    mode: z.enum(['play', 'stop']),
+    /** Required for 'play' (audio asset); must stay null for 'stop'. */
+    assetId: id.nullable(),
+    volumeDb: number.min(-60).max(6).default(0),
+    loop: z.boolean().default(true),
+    fadeIn: number.min(0).max(15).default(0.4),
+    fadeOut: number.min(0).max(15).default(0.6),
+    crossfade: number.min(0).max(15).default(0.8),
+    /** Audio-view card geometry (stripped by work-export). */
+    x: number.default(0),
+    y: number.default(0),
+    width: number.min(180).max(2400).default(320),
+    color: z
+      .string()
+      .regex(/^#[0-9a-f]{6}$/i)
+      .optional(),
+  })
+  .strict();
 export const projectSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -411,6 +530,11 @@ export const projectSchema = z
     assetBins: z
       .array(assetBin)
       .max(MAX_ASSET_BINS)
+      .default(() => []),
+    /** Global BGM/ambience cards; absent in projects saved before the audio system. */
+    audioCues: z
+      .array(audioCue)
+      .max(MAX_AUDIO_CUES)
       .default(() => []),
   })
   .strict();
@@ -630,6 +754,8 @@ const commandSchema = z.discriminatedUnion('type', [
           locked: z.boolean(),
           visible: z.boolean(),
           muted: z.boolean(),
+          solo: z.boolean(),
+          gainDb: number.min(-60).max(6),
         })
         .partial()
         .strict(),
@@ -656,17 +782,101 @@ const commandSchema = z.discriminatedUnion('type', [
         .object({
           trackId: id,
           startAt: number.min(0).max(PAGE_TIME_LIMIT),
-          duration: number.min(0.1).max(PAGE_TIME_LIMIT),
+          /** A split can leave a 0.05 s piece; keep it editable. */
+          duration: number.min(0.05).max(PAGE_TIME_LIMIT),
           offset: number.min(0).max(PAGE_TIME_LIMIT),
           volume: number.min(0).max(1),
           loop: z.boolean(),
           enabled: z.boolean(),
+          /** Static dB gain; null mutes. Writing it also syncs `volume`. */
+          gainDb: number.min(-60).max(6).nullable(),
+          fadeIn: audioFade,
+          fadeOut: audioFade,
+          pan: number.min(-1).max(1),
+          filter: audioFilter,
+          audioEffects: audioClipEffects,
         })
         .partial()
         .strict(),
     })
     .strict(),
   z.object({ type: z.literal('audio.delete'), pageId: id, clipId: id }).strict(),
+  z
+    .object({
+      type: z.literal('audioCue.add'),
+      channel: z.enum(['bgm', 'ambience']),
+      mode: z.enum(['play', 'stop']).optional(),
+      assetId: id.optional(),
+      name: z.string().min(1).max(300).optional(),
+      volumeDb: number.min(-60).max(6).optional(),
+      loop: z.boolean().optional(),
+      fadeIn: number.min(0).max(15).optional(),
+      fadeOut: number.min(0).max(15).optional(),
+      crossfade: number.min(0).max(15).optional(),
+      x: number.optional(),
+      y: number.optional(),
+      width: number.min(180).max(2400).optional(),
+      color: z
+        .string()
+        .regex(/^#[0-9a-f]{6}$/i)
+        .optional(),
+      /** Optional caller-supplied id for fixtures and duplicated cards. */
+      id: id.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('audioCue.patch'),
+      cueId: id,
+      patch: z
+        .object({
+          name: z.string().min(1).max(300),
+          channel: z.enum(['bgm', 'ambience']),
+          mode: z.enum(['play', 'stop']),
+          assetId: id.nullable(),
+          volumeDb: number.min(-60).max(6),
+          loop: z.boolean(),
+          fadeIn: number.min(0).max(15),
+          fadeOut: number.min(0).max(15),
+          crossfade: number.min(0).max(15),
+          x: number,
+          y: number,
+          width: number.min(180).max(2400),
+          color: z
+            .string()
+            .regex(/^#[0-9a-f]{6}$/i)
+            .nullable(),
+        })
+        .partial()
+        .strict(),
+    })
+    .strict(),
+  z.object({ type: z.literal('audioCue.delete'), cueId: id }).strict(),
+  z
+    .object({
+      type: z.literal('globalAudio.assign'),
+      pageIds: z.array(id).min(1).max(1000),
+      channel: z.enum(['bgm', 'ambience']),
+      cueId: id.nullable(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('globalAudio.override'),
+      pageId: id,
+      channel: z.enum(['bgm', 'ambience']),
+      override: z.enum(['follow', 'duck', 'ignore']),
+      duckDb: number.min(-40).max(0).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('audio.split'),
+      pageId: id,
+      clipId: id,
+      at: number.min(0).max(PAGE_TIME_LIMIT),
+    })
+    .strict(),
   z
     .object({
       type: z.literal('marker.add'),
@@ -782,6 +992,12 @@ const commandTypes = new Set([
   'audio.add',
   'audio.patch',
   'audio.delete',
+  'audioCue.add',
+  'audioCue.patch',
+  'audioCue.delete',
+  'globalAudio.assign',
+  'globalAudio.override',
+  'audio.split',
   'marker.add',
   'marker.patch',
   'marker.delete',
@@ -800,8 +1016,8 @@ function parseCommand(input: unknown): Command {
   if (!parsed.success) throw Error('INVALID_COMMAND');
   const command = parsed.data;
   if (command.type === 'track.patch') {
-    const unsupported = command.group === 'object' ? 'muted' : 'visible';
-    if (unsupported in command.patch) throw Error('INVALID_COMMAND');
+    const unsupported = command.group === 'object' ? ['muted', 'solo', 'gainDb'] : ['visible'];
+    if (unsupported.some((key) => key in command.patch)) throw Error('INVALID_COMMAND');
   }
   return command as Command;
 }
@@ -826,6 +1042,14 @@ export type Track = NonNullable<Page['music']>;
 export type ObjectTrack = Page['objectTracks'][number];
 export type AudioTrack = Page['audioTracks'][number];
 export type AudioClip = Page['audioClips'][number];
+/** One global audio card (BGM/ambience/stop) authored in the flow audio view. */
+export type AudioCue = z.infer<typeof audioCue>;
+export type PageGlobalAudioSlot = z.infer<typeof pageGlobalAudioSlot>;
+export type PageGlobalAudio = z.infer<typeof pageGlobalAudio>;
+export type PageGlobalAudioOverride = NonNullable<PageGlobalAudioSlot['override']>;
+export type AudioKeyframe = z.infer<typeof audioKeyframe>;
+export type AudioFade = z.infer<typeof audioFade>;
+export type AudioFilter = z.infer<typeof audioFilter>;
 /** Page marker; absolute page-local second, never shifted by clip moves. */
 export type PageMarker = Page['markers'][number];
 /** Input track accepted by page.patch; startAt defaults to 0 when omitted. */
@@ -910,7 +1134,7 @@ export type Command =
       group: 'object' | 'audio';
       trackId: string;
       patch: Partial<Pick<ObjectTrack, 'name' | 'locked' | 'visible'>> &
-        Partial<Pick<AudioTrack, 'name' | 'muted'>>;
+        Partial<Pick<AudioTrack, 'name' | 'muted' | 'solo' | 'gainDb'>>;
     }
   | {
       type: 'audio.add';
@@ -929,11 +1153,76 @@ export type Command =
       patch: Partial<
         Pick<
           AudioClip,
-          'trackId' | 'startAt' | 'duration' | 'offset' | 'volume' | 'loop' | 'enabled'
+          | 'trackId'
+          | 'startAt'
+          | 'duration'
+          | 'offset'
+          | 'volume'
+          | 'loop'
+          | 'enabled'
+          | 'gainDb'
+          | 'fadeIn'
+          | 'fadeOut'
+          | 'pan'
+          | 'filter'
+          | 'audioEffects'
         >
       >;
     }
   | { type: 'audio.delete'; pageId: string; clipId: string }
+  | {
+      type: 'audioCue.add';
+      channel: GlobalAudioChannel;
+      mode?: AudioCue['mode'];
+      assetId?: string;
+      name?: string;
+      volumeDb?: number;
+      loop?: boolean;
+      fadeIn?: number;
+      fadeOut?: number;
+      crossfade?: number;
+      x?: number;
+      y?: number;
+      width?: number;
+      color?: string;
+      id?: string;
+    }
+  | {
+      type: 'audioCue.patch';
+      cueId: string;
+      patch: Partial<
+        Pick<
+          AudioCue,
+          | 'name'
+          | 'channel'
+          | 'mode'
+          | 'assetId'
+          | 'volumeDb'
+          | 'loop'
+          | 'fadeIn'
+          | 'fadeOut'
+          | 'crossfade'
+          | 'x'
+          | 'y'
+          | 'width'
+        >
+      > & { color?: string | null };
+    }
+  | { type: 'audioCue.delete'; cueId: string }
+  | {
+      type: 'globalAudio.assign';
+      pageIds: string[];
+      channel: GlobalAudioChannel;
+      cueId: string | null;
+    }
+  | {
+      type: 'globalAudio.override';
+      pageId: string;
+      channel: GlobalAudioChannel;
+      override: PageGlobalAudioOverride;
+      duckDb?: number;
+    }
+  | { type: 'audio.split'; pageId: string; clipId: string; at: number }
   | {
       type: 'marker.add';
       pageId: string;
@@ -1064,6 +1353,7 @@ export function validateProject(input: unknown): Project {
     ...p.pages,
     ...p.assets,
     ...p.assetBins,
+    ...p.audioCues,
     ...p.pages.flatMap((x) => [
       ...x.layers,
       ...x.exits,
@@ -1079,6 +1369,22 @@ export function validateProject(input: unknown): Project {
   const pages = new Set(p.pages.map((x) => x.id)),
     assets = new Map(p.assets.map((x) => [x.id, x]));
   if (p.startPageId && !pages.has(p.startPageId)) throw Error('INVALID_START');
+  // Global audio cards must point at real audio assets; stop cards carry none.
+  const cues = new Map<string, AudioCue>();
+  for (const cue of p.audioCues) {
+    if (cue.mode === 'play') {
+      if (!cue.assetId || assets.get(cue.assetId)?.kind !== 'audio') throw Error('INVALID_AUDIO');
+    } else if (cue.assetId !== null) throw Error('INVALID_AUDIO_CUE');
+    cues.set(cue.id, cue);
+  }
+  for (const page of p.pages) {
+    for (const channel of ['bgm', 'ambience'] as const) {
+      const cueId = page.globalAudio?.[channel]?.cueId;
+      if (!cueId) continue;
+      const cue = cues.get(cueId);
+      if (!cue || cue.channel !== channel) throw Error('INVALID_AUDIO_CUE');
+    }
+  }
   // Asset bins stay shallow enough for an author to navigate and never form a
   // cycle; every asset must point at an existing bin (old assets have none).
   const binDepths = new Map<string, number>();
@@ -1261,6 +1567,49 @@ function lockedTrackError(track: { name: string }): Error {
   return Error('LOCKED_TRACK：' + track.name);
 }
 
+/**
+ * Shifts one page-time keyframe track by a clip move. Keys pushed outside the
+ * page are dropped and duplicates at a clamped millisecond are collapsed, so the
+ * strict ascending-order validation always holds.
+ */
+function shiftAudioKeyframes(
+  keys: readonly AudioKeyframe[] | undefined,
+  delta: number,
+): AudioKeyframe[] | undefined {
+  if (!keys) return keys;
+  if (!delta) return keys.map((key) => ({ ...key }));
+  const seen = new Set<number>();
+  const shifted: AudioKeyframe[] = [];
+  for (const key of keys) {
+    const time = roundMilliseconds(key.time + delta);
+    if (time < 0 || time > PAGE_TIME_LIMIT) continue;
+    const slot = Math.round(time * 1000);
+    if (seen.has(slot)) continue;
+    seen.add(slot);
+    shifted.push({ ...key, time });
+  }
+  shifted.sort((left, right) => left.time - right.time);
+  return shifted;
+}
+
+/** Keeps page-time keyframes aligned with the clip when its start moves. */
+function shiftAudioClipKeyframes(clip: AudioClip, delta: number): void {
+  if (!delta || !clip.audioEffects) return;
+  const effects = clip.audioEffects;
+  if (effects.gainKeyframes)
+    effects.gainKeyframes = shiftAudioKeyframes(effects.gainKeyframes, delta);
+  if (effects.panKeyframes) effects.panKeyframes = shiftAudioKeyframes(effects.panKeyframes, delta);
+}
+
+/** Removes one cue binding from a page channel slot and prunes empty slots. */
+function clearGlobalAudioBinding(page: Page, channel: GlobalAudioChannel, cueId: string): void {
+  const audio = page.globalAudio;
+  const slot = audio?.[channel];
+  if (!audio || !slot || slot.cueId !== cueId) return;
+  delete slot.cueId;
+  if (slot.override === undefined && slot.duckDb === undefined) delete audio[channel];
+}
+
 function requireUnlockedClips(page: Page, refs: readonly ClipRef[]): void {
   for (const ref of refs) {
     const track = clipTrack(page, ref);
@@ -1381,8 +1730,10 @@ function applyClipMoves(page: Page, moves: readonly ClipMoveInput[]): void {
       touchedLayers = true;
     } else {
       const clip = page.audioClips.find((item) => item.id === final.ref.id)!;
+      const delta = final.start - clip.startAt;
       clip.startAt = final.start;
       clip.trackId = final.trackId;
+      if (delta) shiftAudioClipKeyframes(clip, delta);
     }
   }
   if (touchedLayers) sortLayersByTrack(page);
@@ -1420,9 +1771,10 @@ export class CommandService {
   }
   pruneAssets(assetIds: readonly string[]): Asset[] {
     if (!assetIds.length) return [];
-    const protectedIds = referencedAssetIdsInPages(this.current.pages);
+    const protectedIds = referencedAssetIdsInPages(this.current.pages, this.current.audioCues);
     for (const version of this.historyVersions) {
-      for (const id of referencedAssetIdsInPages(version.pages)) protectedIds.add(id);
+      for (const id of referencedAssetIdsInPages(version.pages, version.audioCues))
+        protectedIds.add(id);
     }
     const dropIds = new Set(assetIds.filter((id) => !protectedIds.has(id)));
     if (!dropIds.size) return [];
@@ -1490,7 +1842,12 @@ export class CommandService {
         ([key, value]) =>
           value !== undefined && ['name', 'position', 'background', 'transition'].includes(key),
       );
-    const p = { ...previous, pages: [...previous.pages], assets: previous.assets };
+    const p = {
+      ...previous,
+      pages: [...previous.pages],
+      assets: previous.assets,
+      audioCues: previous.audioCues,
+    };
     let resultId: string | undefined;
     const getPage = (i: string) => {
       const index = p.pages.findIndex((page) => page.id === i);
@@ -1748,6 +2105,8 @@ export class CommandService {
           if (command.patch.name !== undefined) track.name = command.patch.name;
           if (command.patch.locked !== undefined) track.locked = command.patch.locked;
           if (command.patch.muted !== undefined) track.muted = command.patch.muted;
+          if (command.patch.solo !== undefined) track.solo = command.patch.solo;
+          if (command.patch.gainDb !== undefined) track.gainDb = command.patch.gainDb;
         }
         break;
       }
@@ -1786,6 +2145,13 @@ export class CommandService {
         if (patch.startAt !== undefined) patch.startAt = roundMilliseconds(patch.startAt);
         if (patch.duration !== undefined) patch.duration = roundMilliseconds(patch.duration);
         if (patch.offset !== undefined) patch.offset = roundMilliseconds(patch.offset);
+        // New dB UI writes also keep the legacy linear `volume` truthful, and a
+        // legacy volume write keeps an already-migrated dB value in sync.
+        if (patch.gainDb !== undefined) {
+          patch.volume = Math.max(0, Math.min(1, dbToGain(patch.gainDb)));
+        } else if (patch.volume !== undefined && clip.gainDb !== undefined) {
+          patch.gainDb = gainToDb(patch.volume);
+        }
         if (patch.trackId !== undefined) {
           if (!pg.audioTracks.some((track) => track.id === patch.trackId))
             throw Error('INVALID_AUDIO_TRACK');
@@ -1814,7 +2180,10 @@ export class CommandService {
         )
           throw Error('CLIP_OVERLAP');
         if (patch.duration !== undefined || patch.loop !== undefined) delete clip.untilPageExit;
+        const startDelta =
+          patch.startAt !== undefined ? roundMilliseconds(patch.startAt) - clip.startAt : 0;
         Object.assign(clip, patch);
+        if (startDelta) shiftAudioClipKeyframes(clip, startDelta);
         break;
       }
       case 'audio.delete': {
@@ -1824,6 +2193,152 @@ export class CommandService {
         if (pg.audioTracks.find((track) => track.id === target.trackId)?.locked)
           throw Error('LOCKED_TRACK');
         pg.audioClips = pg.audioClips.filter((clip) => clip.id !== command.clipId);
+        break;
+      }
+      case 'audioCue.add': {
+        if (p.audioCues.length >= MAX_AUDIO_CUES) throw Error('AUDIO_CUE_LIMIT');
+        const channel = command.channel;
+        const mode = command.mode ?? 'play';
+        const assetId = mode === 'stop' ? null : (command.assetId ?? null);
+        if (
+          mode === 'play' &&
+          (!assetId || p.assets.find((asset) => asset.id === assetId)?.kind !== 'audio')
+        )
+          throw Error('INVALID_AUDIO');
+        const name = command.name?.trim();
+        const cue: AudioCue = {
+          id: command.id ?? uid(),
+          name: name || (mode === 'stop' ? '淡出停止' : channel === 'bgm' ? '背景音乐' : '环境音'),
+          channel,
+          mode,
+          assetId,
+          volumeDb: command.volumeDb ?? 0,
+          loop: command.loop ?? true,
+          fadeIn: command.fadeIn ?? 0.4,
+          fadeOut: command.fadeOut ?? 0.6,
+          crossfade: command.crossfade ?? 0.8,
+          x: command.x ?? 0,
+          y: command.y ?? 0,
+          width: command.width ?? 320,
+          ...(command.color ? { color: command.color } : {}),
+        };
+        p.audioCues = [...p.audioCues, cue];
+        resultId = cue.id;
+        break;
+      }
+      case 'audioCue.patch': {
+        const cue = p.audioCues.find((item) => item.id === command.cueId);
+        if (!cue) throw Error('AUDIO_CUE_NOT_FOUND');
+        const patch = command.patch;
+        const next: AudioCue = { ...cue };
+        if (patch.name !== undefined) {
+          const name = patch.name.trim();
+          if (!name) throw Error('INVALID_CUE_NAME');
+          next.name = name;
+        }
+        if (patch.channel !== undefined) next.channel = patch.channel;
+        if (patch.mode !== undefined) next.mode = patch.mode;
+        if (patch.assetId !== undefined) next.assetId = patch.assetId;
+        if (patch.volumeDb !== undefined) next.volumeDb = patch.volumeDb;
+        if (patch.loop !== undefined) next.loop = patch.loop;
+        if (patch.fadeIn !== undefined) next.fadeIn = patch.fadeIn;
+        if (patch.fadeOut !== undefined) next.fadeOut = patch.fadeOut;
+        if (patch.crossfade !== undefined) next.crossfade = patch.crossfade;
+        if (patch.x !== undefined) next.x = patch.x;
+        if (patch.y !== undefined) next.y = patch.y;
+        if (patch.width !== undefined) next.width = patch.width;
+        if (patch.color !== undefined) {
+          if (patch.color === null) delete next.color;
+          else next.color = patch.color;
+        }
+        if (next.mode === 'stop') next.assetId = null;
+        else if (
+          !next.assetId ||
+          p.assets.find((asset) => asset.id === next.assetId)?.kind !== 'audio'
+        )
+          throw Error('INVALID_AUDIO');
+        p.audioCues = p.audioCues.map((item) => (item.id === cue.id ? next : item));
+        // A channel switch invalidates old-channel page bindings in the same step.
+        if (next.channel !== cue.channel) {
+          for (const pageId of p.pages.map((page) => page.id)) {
+            const page = p.pages.find((item) => item.id === pageId)!;
+            if (page.globalAudio?.[cue.channel]?.cueId === cue.id)
+              clearGlobalAudioBinding(getPage(pageId), cue.channel, cue.id);
+          }
+        }
+        resultId = cue.id;
+        break;
+      }
+      case 'audioCue.delete': {
+        const cue = p.audioCues.find((item) => item.id === command.cueId);
+        if (!cue) throw Error('AUDIO_CUE_NOT_FOUND');
+        p.audioCues = p.audioCues.filter((item) => item.id !== cue.id);
+        for (const pageId of p.pages.map((page) => page.id)) {
+          for (const channel of ['bgm', 'ambience'] as const) {
+            const page = p.pages.find((item) => item.id === pageId)!;
+            if (page.globalAudio?.[channel]?.cueId === cue.id)
+              clearGlobalAudioBinding(getPage(pageId), channel, cue.id);
+          }
+        }
+        resultId = cue.id;
+        break;
+      }
+      case 'globalAudio.assign': {
+        const cue = command.cueId
+          ? (p.audioCues.find((item) => item.id === command.cueId) ?? null)
+          : null;
+        if (command.cueId && !cue) throw Error('AUDIO_CUE_NOT_FOUND');
+        if (cue && cue.channel !== command.channel) throw Error('INVALID_AUDIO_CUE');
+        const seen = new Set<string>();
+        for (const pageId of command.pageIds) {
+          if (seen.has(pageId)) throw Error('DUPLICATE_PAGE');
+          seen.add(pageId);
+          if (!p.pages.some((page) => page.id === pageId)) throw Error('页面不存在');
+        }
+        for (const pageId of command.pageIds) {
+          const page = getPage(pageId);
+          const audio = page.globalAudio ?? (page.globalAudio = {});
+          if (command.cueId) {
+            const slot = audio[command.channel] ?? (audio[command.channel] = {});
+            slot.cueId = command.cueId;
+          } else if (audio[command.channel]) {
+            const slot = audio[command.channel]!;
+            delete slot.cueId;
+            if (slot.override === undefined && slot.duckDb === undefined)
+              delete audio[command.channel];
+          }
+        }
+        resultId = command.cueId ?? undefined;
+        break;
+      }
+      case 'globalAudio.override': {
+        const page = getPage(command.pageId);
+        const audio = page.globalAudio ?? (page.globalAudio = {});
+        const slot = audio[command.channel] ?? (audio[command.channel] = {});
+        slot.override = command.override;
+        if (command.duckDb !== undefined) slot.duckDb = command.duckDb;
+        break;
+      }
+      case 'audio.split': {
+        const page = getPage(command.pageId);
+        const index = page.audioClips.findIndex((clip) => clip.id === command.clipId);
+        if (index < 0) throw Error('音频片段不存在');
+        const clip = page.audioClips[index];
+        if (page.audioTracks.find((track) => track.id === clip.trackId)?.locked)
+          throw Error('LOCKED_TRACK');
+        const assetDuration = p.assets.find((asset) => asset.id === clip.assetId)?.duration;
+        const { left, right } = splitAudioClip(clip, command.at, { assetDuration });
+        const leftRange = { start: left.startAt, end: left.startAt + left.duration };
+        const rightRange = { start: right.startAt, end: right.startAt + right.duration };
+        for (const other of page.audioClips) {
+          if (other.id === clip.id || other.trackId !== clip.trackId) continue;
+          const range = { start: other.startAt, end: other.startAt + other.duration };
+          if (overlaps(leftRange, range) || overlaps(rightRange, range))
+            throw Error('CLIP_OVERLAP');
+        }
+        page.audioClips[index] = left;
+        page.audioClips.push(right);
+        resultId = right.id;
         break;
       }
       case 'marker.add': {
@@ -1918,7 +2433,11 @@ export class CommandService {
             if (layer) layer.appearAt = roundMilliseconds(move.start);
           } else {
             const clip = pg.audioClips.find((item) => item.id === move.id);
-            if (clip) clip.startAt = roundMilliseconds(move.start);
+            if (clip) {
+              const delta = roundMilliseconds(move.start) - clip.startAt;
+              clip.startAt = roundMilliseconds(move.start);
+              if (delta) shiftAudioClipKeyframes(clip, delta);
+            }
           }
         }
         const created: Array<{ kind: 'layer'; layer: Layer } | { kind: 'audio'; clip: AudioClip }> =
@@ -1935,13 +2454,19 @@ export class CommandService {
             pg.layers.push(layer);
             created.push({ kind: 'layer', layer });
           } else {
+            const startAt = roundMilliseconds(slot.startAt);
             const clip: AudioClip = {
               ...structuredClone(slot.audio),
               id: uid(),
               trackId: slot.trackId,
-              startAt: roundMilliseconds(slot.startAt),
+              startAt,
               groupId: null,
             };
+            const delta =
+              slot.sourceStartAt === undefined
+                ? 0
+                : roundMilliseconds(startAt - slot.sourceStartAt);
+            if (delta) shiftAudioClipKeyframes(clip, delta);
             delete clip.legacyCue;
             delete clip.untilPageExit;
             pg.audioClips.push(clip);
@@ -2083,17 +2608,27 @@ export class CommandService {
         const ids = uniqueAssetIds(command.assetIds);
         for (const assetId of ids)
           if (!p.assets.some((asset) => asset.id === assetId)) throw Error('ASSET_NOT_FOUND');
-        const usage = assetUsageInPages(p.pages);
+        const usage = assetUsageInPages(p.pages, p.audioCues);
         const blocked: string[] = [];
         for (const asset of p.assets) {
           if (!ids.has(asset.id)) continue;
           const entry = usage.get(asset.id);
           if (!entry?.totalRefs) continue;
-          const pages = entry.pages.map((page) => page.pageName).join('》《');
-          blocked.push('「' + asset.name + '」正被《' + pages + '》使用');
+          const reasons: string[] = [];
+          if (entry.pages.length)
+            reasons.push(
+              '正被《' + entry.pages.map((page) => page.pageName).join('》《') + '》使用',
+            );
+          const cues = entry.cues ?? [];
+          if (cues.length)
+            reasons.push(
+              '正被全局音频卡「' + cues.map((cue) => cue.cueName).join('」「') + '」使用',
+            );
+          if (!reasons.length) continue;
+          blocked.push('「' + asset.name + '」' + reasons.join('；'));
         }
         if (blocked.length)
-          throw Error('ASSET_IN_USE：' + blocked.join('；') + '，请先移出页面再删除');
+          throw Error('ASSET_IN_USE：' + blocked.join('；') + '，请先移出页面或音频卡再删除');
         // Only the library entry is removed: the disk file stays so Ctrl+Z can
         // restore it, and physical cleanup keeps handling the bytes later.
         p.assets = p.assets.filter((asset) => !ids.has(asset.id));
@@ -2115,6 +2650,7 @@ export class CommandService {
       );
       if (p.assets === previous.assets) validated.assets = previous.assets;
       if (p.assetBins === previous.assetBins) validated.assetBins = previous.assetBins;
+      if (p.audioCues === previous.audioCues) validated.audioCues = previous.audioCues;
     }
     this.past.push(previous);
     if (this.past.length > 100) this.past.shift();

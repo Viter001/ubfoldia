@@ -1,12 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { Project, Page, Layer } from '../core/project';
 import { sampleLayerEffects } from '../core/effects';
-import {
-  layerPlaybackEnd,
-  layerVisibleOnTrack,
-  pagePlaybackDuration,
-  SoundSchedule,
-} from '../core/timeline';
+import { layerPlaybackEnd, layerVisibleOnTrack, pagePlaybackDuration } from '../core/timeline';
+import { AudioPlaybackEngine } from './audio-engine';
 export type ResolveAsset = (project: Project, id: string) => string;
 export function Scene({
   resolveAssetUrl,
@@ -266,7 +262,6 @@ export function Player({
   missing?: string[];
 }) {
   const [muted, setMuted] = useState(false);
-  const mutedNow = useRef(false);
   const [pageId, setPageId] = useState(startId),
     [entry, setEntry] = useState(0),
     [nextId, setNextId] = useState<string | null>(null),
@@ -275,65 +270,38 @@ export function Player({
     [error, setError] = useState('');
   const busy = useRef(false),
     transitionTimer = useRef<ReturnType<typeof setTimeout> | null>(null),
-    clock = useRef<number | null>(null),
-    schedule = useRef<SoundSchedule | null>(null);
-  const audio = useRef<HTMLAudioElement[]>([]);
+    clock = useRef<number | null>(null);
+  const audioEngine = useRef<AudioPlaybackEngine | null>(null);
   const page = snapshot.pages.find((p) => p.id === pageId)!;
 
-  function clearAudio() {
-    audio.current.forEach((a) => {
-      a.pause();
-      a.currentTime = 0;
-      a.removeAttribute('src');
-      a.load();
-    });
-    audio.current = [];
-  }
-  /** Stops current sound and cancels delayed starts; used on navigation and unmount. */
-  function stop() {
-    schedule.current?.dispose();
-    schedule.current = null;
-    clearAudio();
+  /**
+   * One engine lives for the whole reading session so a global BGM/ambience
+   * channel can keep its progress across page changes. Page-local clips are
+   * stopped by navigation; the persistent channels are not.
+   */
+  function audio() {
+    if (!audioEngine.current) {
+      audioEngine.current = new AudioPlaybackEngine({
+        resolveAssetUrl,
+        onError: (message) => setError(message),
+      });
+    }
+    return audioEngine.current;
   }
 
   useEffect(() => {
     if (nextId) return;
-    let cancelled = false;
     setError('');
-    const bag = new SoundSchedule();
-    schedule.current = bag;
-    const audible = new Set(
-      page.audioTracks.filter((track) => !track.muted).map((track) => track.id),
-    );
-    const clips = page.audioClips.filter(
-      (clip) => clip.enabled !== false && (!clip.trackId || audible.has(clip.trackId)),
-    );
-    for (const clip of clips) {
-      const asset = snapshot.assets.find((item) => item.id === clip.assetId);
-      if (!asset) continue;
-      const start = () => {
-        if (cancelled) return;
-        const a = new Audio(resolveAssetUrl(snapshot, clip.assetId));
-        a.muted = mutedNow.current;
-        a.loop = clip.loop;
-        a.volume = clip.volume;
-        if (clip.offset > 0) a.currentTime = clip.offset;
-        audio.current.push(a);
-        a.play().catch(() => {
-          if (!cancelled) setError('部分音频无法播放，请检查素材。');
-        });
-        if (!clip.untilPageExit) bag.after(clip.duration, () => a.pause());
-      };
-      if (clip.startAt > 0) bag.after(clip.startAt, start);
-      else start();
-    }
-    return () => {
-      cancelled = true;
-      if (schedule.current === bag) schedule.current = null;
-      bag.dispose();
-      clearAudio();
-    };
-  }, [pageId, entry, nextId, snapshot, page, resolveAssetUrl]); // Drive only the scene window; delayed audio is handled by SoundSchedule.
+    const engine = audio();
+    engine.setProject(snapshot);
+    engine.startPage(snapshot, page, { includeGlobal: true });
+    // Navigation cleanup only stops this page's local clips; the persistent
+    // global channels live on inside the engine until the reader unmounts.
+    return () => engine.stopLocal();
+    // The engine lives in a ref and keeps its own error closure; page identity
+    // and the snapshot are the real restart keys.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageId, entry, nextId, snapshot, page, resolveAssetUrl]);
   useEffect(() => {
     if (nextId) return;
     if (clock.current !== null) cancelAnimationFrame(clock.current);
@@ -370,7 +338,8 @@ export function Player({
     () => () => {
       if (transitionTimer.current) clearTimeout(transitionTimer.current);
       if (clock.current !== null) cancelAnimationFrame(clock.current);
-      stop();
+      audioEngine.current?.dispose();
+      audioEngine.current = null;
     },
     [],
   );
@@ -379,7 +348,7 @@ export function Player({
     const target = snapshot.pages.find((p) => p.id === id);
     if (!target) return;
     busy.current = true;
-    stop();
+    audio().stopLocal();
     const finish = () => {
       transitionTimer.current = null;
       setElapsed(0);
@@ -408,9 +377,9 @@ export function Player({
             type="button"
             aria-pressed={muted}
             onClick={() => {
-              mutedNow.current = !muted;
-              for (const element of audio.current) element.muted = !muted;
-              setMuted(!muted);
+              const next = !muted;
+              setMuted(next);
+              audio().setMuted(next);
             }}
           >
             {muted ? '取消静音' : '静音'}

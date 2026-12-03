@@ -33,6 +33,24 @@ try {
   await page.getByText('流程工作区', { exact: true }).waitFor();
   await page.evaluate(() => {
     window.__audios = [];
+    const next = new WeakMap(),
+      sources = new WeakMap();
+    const connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function (...args) {
+      next.set(this, args[0]);
+      if (this instanceof MediaElementAudioSourceNode) sources.set(this.mediaElement, this);
+      return Reflect.apply(connect, this, args);
+    };
+    window.__effectiveGain = (element) => {
+      let level = element.volume;
+      let node = sources.get(element);
+      if (!node) return NaN;
+      while (node) {
+        if (node instanceof GainNode) level *= node.gain.value;
+        node = next.get(node);
+      }
+      return level;
+    };
     window.Audio = new Proxy(window.Audio, {
       construct(target, args) {
         const a = Reflect.construct(target, args);
@@ -63,15 +81,13 @@ try {
   await page.waitForFunction(
     () => window.__audios.filter((a) => !a.paused && a.currentTime > 0).length === 2,
   );
-  assert.deepEqual(
-    await page.evaluate(() =>
-      window.__audios.slice(-2).map((a) => ({ loop: a.loop, volume: a.volume })),
-    ),
-    [
-      { loop: true, volume: 0.25 },
-      { loop: false, volume: 0.25 },
-    ],
+  await page.waitForFunction(() =>
+    window.__audios.slice(-2).every((a) => Math.abs(window.__effectiveGain(a) - 0.25) < 0.005),
   );
+  assert.deepEqual(await page.evaluate(() => window.__audios.slice(-2).map((a) => a.loop)), [
+    true,
+    false,
+  ]);
   await page.getByRole('button', { name: '展开信笺', exact: true }).click();
   assert.ok(await page.getByRole('button', { name: '展开信笺', exact: true }).isDisabled());
   assert.ok(await page.evaluate(() => window.__audios.every((a) => a.paused)));

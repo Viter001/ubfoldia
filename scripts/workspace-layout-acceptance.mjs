@@ -102,10 +102,10 @@ try {
   assert.equal(await divider.count(), 0);
   await expand('right');
   await mode('页面编辑');
-  await page.getByRole('tab', { name: '音频', exact: true }).click();
+  await page.getByRole('tab', { name: '转场', exact: true }).click();
   await page
-    .getByRole('tabpanel', { name: '音频', exact: true })
-    .locator('.audio-track')
+    .getByRole('tabpanel', { name: '转场', exact: true })
+    .getByText('页面转场', { exact: true })
     .first()
     .waitFor();
   const left = page.getByTestId('page-h-left-bar');
@@ -130,7 +130,7 @@ try {
   );
   await mode('页面编辑');
   assert.equal(
-    await page.getByRole('tab', { name: '音频', exact: true }).getAttribute('aria-selected'),
+    await page.getByRole('tab', { name: '转场', exact: true }).getAttribute('aria-selected'),
     'true',
   );
   assert.equal((await saved()).page.leftTab, 'assets');
@@ -178,7 +178,7 @@ try {
   await expandPage('left');
   await expandPage('right');
   assert.equal(
-    await page.getByRole('tab', { name: '音频', exact: true }).getAttribute('aria-selected'),
+    await page.getByRole('tab', { name: '转场', exact: true }).getAttribute('aria-selected'),
     'true',
   );
   assert.equal((await saved()).page.leftWidth, 300);

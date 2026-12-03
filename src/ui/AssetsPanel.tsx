@@ -173,9 +173,13 @@ export function AssetsPanel(p: Props) {
   const isBin = !!item && binMap.has(item.id);
   const ids = action && action.kind !== 'new' ? action.ids : [];
   const pages = new Map<string, string>();
+  const cueRefs: Array<{ cueId: string; cueName: string; channel: string }> = [];
   if (action?.kind === 'refs' || action?.kind === 'delete')
-    for (const id of ids)
+    for (const id of ids) {
       for (const page of usage.get(id)?.pages ?? []) pages.set(page.pageId, page.pageName);
+      for (const cue of usage.get(id)?.cues ?? [])
+        if (!cueRefs.some((item) => item.cueId === cue.cueId)) cueRefs.push(cue);
+    }
   useEffect(() => {
     try {
       localStorage.setItem(prefKey, JSON.stringify(pref));
@@ -715,13 +719,19 @@ export function AssetsPanel(p: Props) {
                   </button>
                 </>
               )}
-              {action.kind === 'refs' && !pages.size && (
-                <p>{missing.has(item.id) ? '素材缺失。' : ''}尚无页面引用</p>
+              {action.kind === 'refs' && !pages.size && !cueRefs.length && (
+                <p>{missing.has(item.id) ? '素材缺失。' : ''}尚无页面或音频卡引用</p>
               )}
+              {action.kind === 'refs' &&
+                cueRefs.map((cue) => (
+                  <p key={cue.cueId} className="assets-cue-ref">
+                    正被全局音频卡「{cue.cueName}」使用
+                  </p>
+                ))}
               {action.kind === 'delete' && (
                 <>
-                  {pages.size ? (
-                    <p>所选素材正被以下页面引用，无法移出素材库。</p>
+                  {pages.size || cueRefs.length ? (
+                    <p>所选素材正被以下页面或全局音频卡引用，无法移出素材库。</p>
                   ) : (
                     <>
                       <p>
@@ -820,7 +830,7 @@ export function AssetsPanel(p: Props) {
                   <small className="assets-metric">{metric(a)}</small>
                   <small
                     className="assets-badge"
-                    title={missing.has(a.id) ? '素材缺失' : '页面引用次数'}
+                    title={missing.has(a.id) ? '素材缺失' : '页面／音频卡引用次数'}
                   >
                     {missing.has(a.id) ? '⚠ 缺失' : '用 ' + (usage.get(a.id)?.totalRefs ?? 0)}
                   </small>

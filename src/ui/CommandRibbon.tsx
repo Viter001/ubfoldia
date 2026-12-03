@@ -43,7 +43,7 @@ export type CommandRibbonProps = {
   onPublish?: () => void;
   studioDirty?: boolean;
   onFit: () => void;
-  onArrange: () => void;
+  onArrange?: () => void;
   defaultCollapsed?: boolean;
   workspaceControls?: ReactNode;
   /** Page H-frame controller; the 「面板」 menu uses it for region hide/restore. */
@@ -278,6 +278,7 @@ export function CommandRibbon({
               <button
                 type="button"
                 className="toolbar-btn"
+                disabled={!onArrange}
                 onClick={onArrange}
                 title="按层级整理卡片排序"
               >
