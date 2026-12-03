@@ -45,8 +45,9 @@ function Envelope({
   const sampled = sampleAudioClip(clip, t);
   const base = gain ? (sampled.baseGainDb ?? -60) : sampled.pan;
   const [drag, setDrag] = useState<{ index: number; time: number; value: number } | null>(null);
+  const [sliderDraft, setSliderDraft] = useState<number | null>(null);
   const dragRef = useRef<typeof drag>(null);
-  function dragValue(event: React.PointerEvent<SVGSVGElement>, index: number) {
+  function dragValue(event: React.PointerEvent<HTMLDivElement>, index: number) {
     const r = event.currentTarget.getBoundingClientRect();
     const lower = keys[index - 1] ? keys[index - 1].time + 0.001 : clip.startAt;
     const upper = keys[index + 1] ? keys[index + 1].time - 0.001 : clip.startAt + duration;
@@ -77,6 +78,8 @@ function Envelope({
     ((k.time - clip.startAt) / duration) * 100,
     95 - ((k.value - min) / (max - min)) * 90,
   ];
+  const zeroY = 95 - ((0 - min) / (max - min)) * 90;
+  const playheadX = ((t - clip.startAt) / duration) * 100;
   const shown = drag ? keys.map((k, i) => (i === drag.index ? { ...k, ...drag } : k)) : keys;
   const path = shown
     .map((k, i) => {
@@ -97,32 +100,57 @@ function Envelope({
     .join(' ');
   function setValue(value: number) {
     value = Math.max(min, Math.min(max, value));
+    setSliderDraft(null);
     if (current) change({ value });
     else if (keys.length) save([...keys, { time: t, value, easing: 'linear' }]);
     else patch(gain ? { gainDb: value } : { pan: value });
   }
+  const displayed = sliderDraft ?? current?.value ?? base;
   return (
     <>
       <div className="audio-envelope">
-        <div>
-          <Field
-            label={gain ? '增益（dB）' : '声像（−100% 左 / +100% 右）'}
-            type="number"
-            min={gain ? min : -100}
-            max={gain ? max : 100}
-            step={gain ? 0.1 : 1}
-            value={Number(((current?.value ?? base) * (gain ? 1 : 100)).toFixed(2))}
-            onChange={(v) => setValue(+v / (gain ? 1 : 100))}
-          />
+        <div className="audio-envelope-controls">
+          <div className="audio-envelope-row">
+            <Field
+              label={gain ? '增益（dB）' : '声像（−100% 左 / +100% 右）'}
+              type="number"
+              min={gain ? min : -100}
+              max={gain ? max : 100}
+              step={gain ? 0.1 : 1}
+              value={Number((displayed * (gain ? 1 : 100)).toFixed(2))}
+              onChange={(v) => setValue(+v / (gain ? 1 : 100))}
+            />
+            <div className="audio-envelope-actions">
+              <button
+                type="button"
+                aria-label={gain ? '音量关键帧' : '声像关键帧'}
+                aria-pressed={Boolean(current)}
+                onClick={() =>
+                  current
+                    ? save(keys.filter((k) => k !== current))
+                    : save([...keys, { time: t, value: base, easing: 'linear' }])
+                }
+              >
+                {current ? '◆ 移除关键帧' : '◇ 加关键帧'}
+              </button>
+              <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                曲线
+              </button>
+            </div>
+          </div>
           <input
+            className="audio-range"
             aria-label={gain ? '音量推子' : '声像推子'}
             type="range"
             min={min}
             max={max}
             step={gain ? 0.1 : 0.01}
-            key={[clip.id, t, current?.value ?? base].join(':')}
-            defaultValue={current?.value ?? base}
+            value={displayed}
+            onChange={(e) => setSliderDraft(Number(e.currentTarget.value))}
             onPointerUp={(e) => setValue(Number(e.currentTarget.value))}
+            onBlur={(e) => {
+              if (sliderDraft !== null) setValue(Number(e.currentTarget.value));
+            }}
             onKeyUp={(e) => {
               if (
                 e.key.startsWith('Arrow') ||
@@ -131,33 +159,21 @@ function Envelope({
                 setValue(Number(e.currentTarget.value));
             }}
           />
-          <button
-            aria-label={gain ? '音量关键帧' : '声像关键帧'}
-            onClick={() =>
-              current
-                ? save(keys.filter((k) => k !== current))
-                : save([...keys, { time: t, value: base, easing: 'linear' }])
-            }
-          >
-            {current ? '◆ 移除关键帧' : '◇ 加关键帧'}
-          </button>
-          <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-            曲线
-          </button>
         </div>
-        <svg
+        <div
+          className="audio-envelope-track"
           onPointerDown={(e) => {
-            const index = (e.target as Element).getAttribute('data-key');
-            if (index === null) {
+            const keyIndex = (e.target as Element).getAttribute('data-key');
+            if (keyIndex === null) {
               const r = e.currentTarget.getBoundingClientRect();
               seek(clip.startAt + (duration * (e.clientX - r.left)) / r.width);
               return;
             }
-            const k = keys[+index];
+            const k = keys[+keyIndex];
             seek(k.time);
             if (!expanded) return;
             e.currentTarget.setPointerCapture(e.pointerId);
-            dragRef.current = { index: +index, time: k.time, value: k.value };
+            dragRef.current = { index: +keyIndex, time: k.time, value: k.value };
             setDrag(dragRef.current);
           }}
           onPointerMove={(e) => {
@@ -179,25 +195,51 @@ function Envelope({
               seek(d.time);
             }
           }}
-          role="img"
-          aria-label="片段关键帧时间线"
-          viewBox="0 0 100 100"
-          preserveAspectRatio="none"
         >
-          <path d={path} fill="none" stroke="var(--accent)" vectorEffect="non-scaling-stroke" />
-          <path
-            d={'M ' + ((t - clip.startAt) / duration) * 100 + ' 0 v 100'}
-            stroke="currentColor"
-            vectorEffect="non-scaling-stroke"
-          />
+          <svg
+            role="img"
+            aria-label="片段关键帧时间线"
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+          >
+            <path
+              d={'M 0 ' + zeroY + ' H 100'}
+              stroke="var(--border)"
+              strokeDasharray="3 3"
+              vectorEffect="non-scaling-stroke"
+            />
+            {path && (
+              <path
+                d={path}
+                fill="none"
+                stroke="var(--accent)"
+                strokeWidth={1.6}
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
+            <path
+              d={'M ' + playheadX + ' 0 v 100'}
+              stroke="var(--muted)"
+              vectorEffect="non-scaling-stroke"
+            />
+          </svg>
           {shown.map((k, i) => {
             const [x, y] = point(k);
-            return <circle data-key={i} key={k.time} cx={x} cy={y} r={2.5} fill="var(--accent)" />;
+            const active = i === index;
+            return (
+              <span
+                key={k.time}
+                data-key={i}
+                className={'audio-envelope-key' + (active ? ' active' : '')}
+                style={{ left: x + '%', top: y + '%' }}
+              />
+            );
           })}
-        </svg>
+          <span className="audio-envelope-ref">{gain ? '0 dB' : '居中'}</span>
+        </div>
       </div>
       {expanded && (
-        <div>
+        <div className="audio-envelope-curve">
           {keys.map((k) => (
             <button key={k.time} onClick={() => seek(k.time)}>
               {k.time.toFixed(2)} 秒
@@ -267,7 +309,10 @@ export function AudioEffectsPanel({
   const filter = clip.filter ?? { type: 'none' as const, mix: 0.7, enabled: true };
   return (
     <section className="audio-effects" aria-label="音频效果控件">
-      <strong>{name} · 音频效果</strong>
+      <div className="audio-effects-header">
+        <span className="audio-effects-badge">音频</span>
+        <strong>{name} · 音频效果</strong>
+      </div>
       <fieldset disabled={track.locked}>
         {(['gainKeyframes', 'panKeyframes'] as const).map((prop) => {
           const gain = prop === 'gainKeyframes';
@@ -275,98 +320,104 @@ export function AudioEffectsPanel({
           return (
             <details open key={prop}>
               <summary>fx {gain ? '音量' : '声像'}</summary>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={effects[enable] !== false}
-                  onChange={(e) =>
-                    patch({ audioEffects: { ...effects, [enable]: e.target.checked } })
-                  }
-                />
-                启用效果
-              </label>
-              <Envelope {...{ clip, prop, time, seek, patch }} />
-              {gain && (
-                <label>
+              <div className="audio-effects-inline">
+                <label className="audio-check">
                   <input
                     type="checkbox"
-                    checked={clip.gainDb === null}
-                    onChange={(e) => patch({ gainDb: e.target.checked ? null : 0 })}
+                    checked={effects[enable] !== false}
+                    onChange={(e) =>
+                      patch({ audioEffects: { ...effects, [enable]: e.target.checked } })
+                    }
                   />
-                  静音（−∞ dB）
+                  启用效果
                 </label>
-              )}
+                {gain && (
+                  <label className="audio-check">
+                    <input
+                      type="checkbox"
+                      checked={clip.gainDb === null}
+                      onChange={(e) => patch({ gainDb: e.target.checked ? null : 0 })}
+                    />
+                    静音（−∞ dB）
+                  </label>
+                )}
+              </div>
+              <Envelope {...{ clip, prop, time, seek, patch }} />
             </details>
           );
         })}
         <details open>
           <summary>fx 淡入淡出</summary>
-          {(['fadeIn', 'fadeOut'] as const).map((k) => {
-            const fade = clip[k] ?? { curve: 'equal-power' as const, duration: 0 };
-            return (
-              <div key={k}>
-                <Field
-                  type="number"
-                  min={0}
-                  step={0.05}
-                  label={k === 'fadeIn' ? '片头淡入（秒）' : '片尾淡出（秒）'}
-                  value={fade.duration}
-                  onChange={(v) => patch({ [k]: { ...fade, duration: Math.max(0, +v) } })}
-                />
-                <select
-                  aria-label="淡化曲线"
-                  value={fade.curve}
-                  onChange={(e) => patch({ [k]: { ...fade, curve: e.target.value } })}
-                >
-                  <option value="equal-power">等功率</option>
-                  <option value="linear">线性</option>
-                </select>
-              </div>
-            );
-          })}
+          <div className="audio-effects-fades">
+            {(['fadeIn', 'fadeOut'] as const).map((k) => {
+              const fade = clip[k] ?? { curve: 'equal-power' as const, duration: 0 };
+              return (
+                <div key={k} className="audio-effects-inline">
+                  <Field
+                    type="number"
+                    min={0}
+                    step={0.05}
+                    label={k === 'fadeIn' ? '片头淡入（秒）' : '片尾淡出（秒）'}
+                    value={fade.duration}
+                    onChange={(v) => patch({ [k]: { ...fade, duration: Math.max(0, +v) } })}
+                  />
+                  <select
+                    aria-label="淡化曲线"
+                    value={fade.curve}
+                    onChange={(e) => patch({ [k]: { ...fade, curve: e.target.value } })}
+                  >
+                    <option value="equal-power">等功率</option>
+                    <option value="linear">线性</option>
+                  </select>
+                </div>
+              );
+            })}
+          </div>
         </details>
         <details open>
           <summary>fx 声音滤镜</summary>
-          <label>
-            <input
-              type="checkbox"
-              checked={filter.enabled}
-              onChange={(e) => patch({ filter: { ...filter, enabled: e.target.checked } })}
+          <div className="audio-effects-inline">
+            <label className="audio-check">
+              <input
+                type="checkbox"
+                checked={filter.enabled}
+                onChange={(e) => patch({ filter: { ...filter, enabled: e.target.checked } })}
+              />
+              启用滤镜
+            </label>
+            <select
+              aria-label="滤镜预设"
+              value={filter.type}
+              onChange={(e) =>
+                patch({ filter: { ...filter, type: e.target.value as typeof filter.type } })
+              }
+            >
+              {Object.entries({
+                none: '无',
+                muffled: '隔墙闷声',
+                phone: '电话回忆',
+                reverb: '轻空间回声',
+              }).map(([v, label]) => (
+                <option key={v} value={v}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <Field
+              label="混合度（%）"
+              type="number"
+              min={0}
+              max={100}
+              value={Math.round(filter.mix * 100)}
+              onChange={(v) =>
+                patch({ filter: { ...filter, mix: Math.min(1, Math.max(0, +v / 100)) } })
+              }
             />
-            启用滤镜
-          </label>
-          <select
-            aria-label="滤镜预设"
-            value={filter.type}
-            onChange={(e) =>
-              patch({ filter: { ...filter, type: e.target.value as typeof filter.type } })
-            }
-          >
-            {Object.entries({
-              none: '无',
-              muffled: '隔墙闷声',
-              phone: '电话回忆',
-              reverb: '轻空间回声',
-            }).map(([v, label]) => (
-              <option key={v} value={v}>
-                {label}
-              </option>
-            ))}
-          </select>
-          <Field
-            label="混合度（%）"
-            type="number"
-            min={0}
-            max={100}
-            value={filter.mix * 100}
-            onChange={(v) =>
-              patch({ filter: { ...filter, mix: Math.min(1, Math.max(0, +v / 100)) } })
-            }
-          />
+          </div>
         </details>
         <details>
           <summary>片段基础</summary>
-          <label>
+          <label className="audio-check">
             <input
               type="checkbox"
               checked={clip.enabled}

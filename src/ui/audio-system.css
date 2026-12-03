@@ -101,31 +101,150 @@
 .audio-effects {
   height: 100%;
   overflow: auto;
-  padding: 8px;
+  padding: 0;
   min-height: 0;
+  font-size: 12px;
+  background: var(--panel);
+  color: var(--text);
+}
+.audio-effects-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  background: var(--chrome, var(--panel));
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.audio-effects-badge {
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
 }
 .audio-effects details {
-  border-top: 1px solid var(--border);
-  padding: 6px;
+  border-bottom: 1px solid var(--border);
+  padding: 6px 10px 8px;
 }
 .audio-effects summary {
   cursor: pointer;
   font-weight: 600;
+  padding: 2px 0 6px;
+  color: var(--text);
+}
+.audio-effects-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.audio-effects-fades {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+}
+.audio-effects-fades .audio-effects-inline {
+  margin-bottom: 0;
+}
+.audio-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.audio-effects input[type='checkbox'],
+.audio-range {
+  accent-color: var(--accent);
 }
 .audio-envelope {
   display: grid;
-  grid-template-columns: minmax(130px, 1fr) minmax(135px, 1fr);
+  grid-template-columns: minmax(220px, 320px) minmax(180px, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+.audio-envelope-controls {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.audio-envelope-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.audio-envelope-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.audio-envelope-actions button[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.audio-range {
+  width: 100%;
+  margin: 0;
+}
+.audio-envelope-track {
+  position: relative;
+  height: 74px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: visible;
+  touch-action: none;
+  cursor: crosshair;
+}
+.audio-envelope-track svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.audio-envelope-key {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  background: var(--accent);
+  border: 1px solid var(--bg);
+  transform: translate(-50%, -50%) rotate(45deg);
+  cursor: grab;
+}
+.audio-envelope-key.active {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.audio-envelope-ref {
+  position: absolute;
+  right: 6px;
+  top: 3px;
+  font-size: 10px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.audio-envelope-curve {
+  display: flex;
   align-items: center;
   gap: 8px;
-}
-.audio-envelope svg {
-  background: var(--bg);
-  width: 100%;
-  height: 70px;
-  touch-action: none;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
 }
 .audio-effects input[type='number'] {
   max-width: 7em;
+}
+.audio-effects select {
+  width: auto;
 }
 .audio-effects fieldset {
   border: 0;

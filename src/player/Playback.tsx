@@ -294,7 +294,10 @@ export function Player({
     setError('');
     const engine = audio();
     engine.setProject(snapshot);
-    engine.startPage(snapshot, page, { includeGlobal: true });
+    engine.startPage(snapshot, page, {
+      includeGlobal: true,
+      inheritedGlobal: entry === 0 && pageId === startId && startId !== snapshot.startPageId,
+    });
     // Navigation cleanup only stops this page's local clips; the persistent
     // global channels live on inside the engine until the reader unmounts.
     return () => engine.stopLocal();

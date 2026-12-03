@@ -809,11 +809,17 @@ class FakeParam {
   }
 }
 class FakeNode {
+  disconnected = 0;
   connect() {}
-  disconnect() {}
+  disconnect() {
+    this.disconnected += 1;
+  }
 }
 class FakeGain extends FakeNode {
   gain = new FakeParam();
+}
+class FakeDelay extends FakeNode {
+  delayTime = new FakeParam();
 }
 class FakeBiquad extends FakeGain {
   type = '';
@@ -830,6 +836,7 @@ class FakeContext {
   biquads: FakeBiquad[] = [];
   panners: FakePanner[] = [];
   gains: FakeGain[] = [];
+  delays: FakeDelay[] = [];
   createGain() {
     const node = new FakeGain();
     this.gains.push(node);
@@ -849,7 +856,9 @@ class FakeContext {
     return node;
   }
   createDelay() {
-    return new FakeNode() as unknown as DelayNode;
+    const node = new FakeDelay();
+    this.delays.push(node);
+    return node as unknown as DelayNode;
   }
   async resume() {}
 }
@@ -985,4 +994,93 @@ test('page local clip collection preserves legacy music/voice fallbacks', () => 
   assert.equal(clips[1].startAt, 1);
   // gainToDb is what the engine uses for old volume-only clips.
   assert.equal(gainToDb(0.5), -6.020599913279624);
+});
+
+test('reverb filter disconnects delay/feedback nodes on stopLocal', () => {
+  FakeAudio.created = [];
+  const context = new FakeContext();
+  const clock = { value: 0 };
+  const project = validateProject({
+    schemaVersion: 1,
+    id: 'reverb-cleanup',
+    name: '回声清理',
+    revision: 0,
+    width: 800,
+    height: 600,
+    startPageId: 'p1',
+    pages: [
+      page('p1', 'P1', {
+        audioTracks: [{ id: 'at-main', name: '音频 1', muted: false, locked: false }],
+        audioClips: [
+          clip({
+            assetId: 'a',
+            duration: 3,
+            filter: { type: 'reverb', mix: 0.6, enabled: true },
+          }),
+        ],
+      }),
+    ],
+    assets: [audioAsset('a', 10)],
+  });
+  const engine = new AudioPlaybackEngine({
+    mode: 'webaudio',
+    autoTick: false,
+    now: () => clock.value,
+    resolveAssetUrl: (_project, id) => 'book-asset://local/' + id,
+    createAudio: () => new FakeAudio() as unknown as HTMLAudioElement,
+    createContext: () => context as unknown as AudioContext,
+  });
+  engine.setProject(project);
+  engine.startPage(project, project.pages[0], { includeGlobal: false });
+  assert.equal(context.delays.length, 1);
+  // gains: [master, reverbOutput, dry, wet, feedback, clipGain, trackGain]
+  assert.equal(context.gains.length, 7);
+  engine.stopLocal();
+  assert.equal(context.delays[0].disconnected, 1);
+  for (const node of context.gains.slice(1)) {
+    assert.ok(node.disconnected >= 1, 'every voice/reverb gain node disconnects');
+  }
+  engine.dispose();
+});
+
+test('global audio preview toggle off -> start -> on resumes global track, and offset seeks on loadedmetadata', () => {
+  FakeAudio.created = [];
+  const listeners = new Map<string, Array<() => void>>();
+  class SeekingFakeAudio extends FakeAudio {
+    readyState = 0;
+    addEventListener(type: string, handler: () => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(handler);
+      listeners.set(type, list);
+    }
+  }
+  const clock = { value: 0 };
+  const project = engineProject();
+  project.pages[10].audioTracks = [{ id: 'at-main', name: '音频 1', muted: false, locked: false }];
+  project.pages[10].audioClips = [
+    { ...clip({ assetId: 'a', startAt: 0, duration: 2, offset: 3.5 }), groupId: null },
+  ];
+  const engine = new AudioPlaybackEngine({
+    mode: 'element',
+    autoTick: false,
+    now: () => clock.value,
+    resolveAssetUrl: (_project, id) => 'asset://' + id,
+    createAudio: () => new SeekingFakeAudio() as unknown as HTMLAudioElement,
+  });
+  engine.setGlobalAudioEnabled(false);
+  engine.startPage(project, project.pages[10], {
+    inheritedGlobal: true,
+    includeGlobal: false,
+  });
+  assert.equal(engine.channel('bgm').playing, false);
+  // Simulate a browser ignoring currentTime while readyState === 0, then firing loadedmetadata.
+  const clipAudio = FakeAudio.created[0];
+  clipAudio.currentTime = 0;
+  for (const fn of listeners.get('loadedmetadata') ?? []) fn();
+  assert.equal(clipAudio.currentTime, 3.5);
+  // Re-enabling global preview during playback starts the inherited cue.
+  engine.setGlobalAudioEnabled(true);
+  assert.equal(engine.channel('bgm').playing, true);
+  assert.equal(engine.channel('bgm').cueId, 'cue-a');
+  engine.dispose();
 });

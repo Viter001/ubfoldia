@@ -67,13 +67,14 @@ export function usePagePlayback({
   onTimeRef.current = onTime;
 
   const engineRef = useRef<AudioPlaybackEngine | null>(null);
-  const globalPreviewRef = useRef(true);
+  const globalPreviewRef = useRef(readGlobalAudioPreviewEnabled());
   const getAudioEngine = useCallback(() => {
     if (!engineRef.current) {
       engineRef.current = new AudioPlaybackEngine({
         resolveAssetUrl: assetURL,
         onError: (message) => setAudioNotice(message),
       });
+      engineRef.current.setGlobalAudioEnabled(globalPreviewRef.current);
     }
     return engineRef.current;
   }, []);
@@ -121,6 +122,7 @@ export function usePagePlayback({
     if (from === 0 && timeRef.current >= total) onTimeRef.current(0);
     const audio = getAudioEngine();
     audio.setProject(project);
+    audio.setGlobalAudioEnabled(globalPreviewRef.current);
     audio.startPage(project, page, {
       from,
       rate,

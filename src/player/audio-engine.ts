@@ -50,6 +50,7 @@ type Ramp = { from: number; to: number; start: number; duration: number };
 type WebNodes = {
   source: MediaElementAudioSourceNode;
   output: AudioNode;
+  extraNodes: AudioNode[];
   panner: StereoPannerNode | null;
   clipGain: GainNode;
   trackGain: GainNode;
@@ -488,8 +489,9 @@ export class AudioPlaybackEngine {
     if (!url) return;
     const element = this.createElement(url, clip.loop, session.rate);
     const assetLength = asset.duration && asset.duration > 0 ? asset.duration : 0;
-    element.currentTime =
+    const seekOffset =
       offset > 0 ? (clip.loop && assetLength > 0 ? offset % assetLength : offset) : 0;
+    element.currentTime = seekOffset;
     const voice: Voice = {
       kind: 'clip',
       element,
@@ -505,6 +507,25 @@ export class AudioPlaybackEngine {
       stopAt: null,
       stopTimer: null,
     };
+    if (
+      seekOffset > 0 &&
+      element.readyState === 0 &&
+      typeof element.addEventListener === 'function'
+    ) {
+      element.addEventListener(
+        'loadedmetadata',
+        () => {
+          if (this.clips.has(voice) && Math.abs(element.currentTime - seekOffset) > 0.05) {
+            try {
+              element.currentTime = seekOffset;
+            } catch {
+              // Ignore unseekable media.
+            }
+          }
+        },
+        { once: true },
+      );
+    }
     this.connectVoice(voice, url);
     this.clips.add(voice);
     if (Number.isFinite(end)) {
@@ -550,7 +571,7 @@ export class AudioPlaybackEngine {
     const { context, master } = setup;
     try {
       const source = context.createMediaElementSource(voice.element);
-      const output = this.connectFilter(context, source, voice.clip?.filter);
+      const { output, extraNodes } = this.connectFilter(context, source, voice.clip?.filter);
       const panner =
         typeof context.createStereoPanner === 'function' ? context.createStereoPanner() : null;
       const clipGain = context.createGain();
@@ -565,7 +586,7 @@ export class AudioPlaybackEngine {
       clipGain.connect(trackGain);
       trackGain.connect(master);
       clipGain.gain.value = 0;
-      voice.nodes = { source, output, panner, clipGain, trackGain };
+      voice.nodes = { source, output, extraNodes, panner, clipGain, trackGain };
     } catch {
       // File-based export folders cannot own media through Web Audio: keep the
       // plain element and drive its volume envelope instead of going silent.
@@ -578,9 +599,9 @@ export class AudioPlaybackEngine {
     context: AudioContext,
     source: AudioNode,
     filter: AudioFilter | undefined,
-  ): AudioNode {
+  ): { output: AudioNode; extraNodes: AudioNode[] } {
     if (!filter || filter.enabled === false || filter.type === 'none' || filter.mix <= 0)
-      return source;
+      return { output: source, extraNodes: [] };
     const mix = clamp(filter.mix, 0, 1);
     if (filter.type === 'reverb') {
       const output = context.createGain();
@@ -599,7 +620,7 @@ export class AudioPlaybackEngine {
       wet.connect(output);
       delay.connect(feedback);
       feedback.connect(delay);
-      return output;
+      return { output, extraNodes: [dry, wet, delay, feedback] };
     }
     const biquad = context.createBiquadFilter();
     if (filter.type === 'muffled') {
@@ -612,7 +633,7 @@ export class AudioPlaybackEngine {
       biquad.Q.value = 0.7 + mix * 5.3;
     }
     source.connect(biquad);
-    return biquad;
+    return { output: biquad, extraNodes: [] };
   }
 
   private setVoiceGain(voice: Voice, gain: number): void {
@@ -797,14 +818,21 @@ export class AudioPlaybackEngine {
     this.clips.delete(voice);
     this.globals.delete(voice);
     if (voice.nodes && this.context) {
-      try {
-        voice.nodes.source.disconnect();
-        voice.nodes.output.disconnect();
-        voice.nodes.panner?.disconnect();
-        voice.nodes.clipGain.disconnect();
-        voice.nodes.trackGain.disconnect();
-      } catch {
-        // Already disconnected.
+      const nodes: Array<AudioNode | null> = [
+        voice.nodes.source,
+        voice.nodes.output,
+        ...voice.nodes.extraNodes,
+        voice.nodes.panner,
+        voice.nodes.clipGain,
+        voice.nodes.trackGain,
+      ];
+      for (const node of nodes) {
+        if (!node) continue;
+        try {
+          node.disconnect();
+        } catch {
+          // Already disconnected.
+        }
       }
       voice.nodes = null;
     }
