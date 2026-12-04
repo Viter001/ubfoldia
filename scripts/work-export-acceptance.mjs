@@ -18,7 +18,41 @@ await cp('examples/林间来信', source, { recursive: true });
 const projectFile = join(source, 'project.json');
 const fixture = JSON.parse(await readFile(projectFile, 'utf8'));
 const first = fixture.pages[0];
+const voiceAssetId = first.voice.assetId;
 const privateName = '仅作者可见的草稿';
+const studioDraftName = '仅素材处理可见的草稿';
+const studioDraftDirectory = join(source, 'studio', 'export-private-draft');
+await mkdir(studioDraftDirectory, { recursive: true });
+await writeFile(
+  join(studioDraftDirectory, 'doc.json'),
+  JSON.stringify({
+    version: 1,
+    id: 'export-private-draft',
+    name: studioDraftName,
+    width: 100,
+    height: 100,
+    background: 'transparent',
+    linkedAssetId: null,
+    defaultTargetBinId: null,
+    layers: [],
+    updatedAt: new Date().toISOString(),
+  }),
+);
+first.audioTracks = ['music', 'voice'].map((kind) => ({ id: kind, name: kind }));
+first.audioClips = ['music', 'voice'].map((kind) => ({
+  id: kind + '-clip',
+  trackId: kind,
+  assetId: first[kind].assetId,
+  volume: first[kind].volume,
+  startAt: 0,
+  duration: 2,
+  loop: kind === 'music',
+  legacyCue: kind,
+  untilPageExit: kind === 'music',
+  ...(kind === 'voice' ? { fadeIn: { duration: 0.5, curve: 'linear' } } : {}),
+}));
+first.music = null;
+first.voice = null;
 fixture.pages.push({
   ...fixture.pages.at(-1),
   id: 'draft-only',
@@ -179,6 +213,14 @@ assert.ok(
   book.audioCues.every((cue) => !['x', 'y', 'width', 'color'].some((field) => field in cue)),
 );
 const scorePath = book.assets.find((a) => a.id === ambient.id).path;
+const voicePath = book.assets.find((a) => a.id === voiceAssetId).path;
+for (const output of [standalone, extracted]) {
+  assert.ok(!(await readdir(output)).includes('studio'));
+  assert.doesNotMatch(
+    await readFile(join(output, 'book.json'), 'utf8'),
+    new RegExp(studioDraftName),
+  );
+}
 assert.deepEqual(
   (await readdir(join(standalone, 'assets'))).sort(),
   book.assets.map((a) => a.path.slice(7)).sort(),
@@ -244,6 +286,12 @@ try {
     });
     await page.addInitScript(() => {
       window.testAudio = [];
+      window.testAudioStarts = [];
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        window.testAudioStarts.push({ src: this.src, volume: this.volume });
+        return Reflect.apply(play, this, []);
+      };
       if (location.protocol === 'http:') {
         const connect = AudioNode.prototype.connect;
         AudioNode.prototype.connect = function (...args) {
@@ -283,6 +331,14 @@ try {
         window.testAudio.length === 3 &&
         window.testAudio.every((a) => !a.paused && a.currentTime > 0),
     );
+    if (protocol === 'file') {
+      const voiceStart = await page.evaluate(
+        (path) =>
+          window.testAudioStarts.find((audio) => new URL(audio.src).pathname.endsWith('/' + path)),
+        voicePath,
+      );
+      assert.equal(voiceStart?.volume, 0, '离线播放中，旁白淡入从静音起播');
+    }
     await page.evaluate((path) => {
       window.globalVoice = window.testAudio.find((a) =>
         new URL(a.src).pathname.endsWith('/' + path),

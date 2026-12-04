@@ -3,6 +3,7 @@ import {
   useState,
   useRef,
   useEffect,
+  useLayoutEffect,
   useImperativeHandle,
   type ReactNode,
 } from 'react';
@@ -155,13 +156,19 @@ export const StudioWorkspace = forwardRef<StudioWorkspaceHandle, StudioWorkspace
     useEffect(() => {
       if (active) void refresh().catch((e) => events.current.onError(String(e)));
     }, [active, project.id]);
-    useEffect(() => {
-      events.current.onStatus({
-        dirty: history.dirty,
-        canUndo: history.canUndo,
-        canRedo: history.canRedo,
-      });
-    }, [history, history.dirty, history.canUndo, history.canRedo]);
+    const [hasSelection, setHasSelection] = useState(false);
+    useLayoutEffect(() => {
+      const report = () => {
+        window.studio.reportStudioDirty?.(history.dirty);
+        events.current.onStatus({
+          dirty: history.dirty,
+          canUndo: history.canUndo,
+          canRedo: history.canRedo,
+        });
+      };
+      report();
+      return history.subscribe(report);
+    }, [history]);
     function error(e: unknown) {
       events.current.onError(e instanceof Error ? e.message : String(e));
     }
@@ -199,12 +206,14 @@ export const StudioWorkspace = forwardRef<StudioWorkspaceHandle, StudioWorkspace
         document.activeElement.blur();
       const d = history.draft;
       if (!d || !history.dirty) return true;
-      return perform(async () => {
+      const saved = await perform(async () => {
         await request('studio-save', d);
         history.markSaved(d);
         await refresh();
-        setNotice('处理稿已保存');
+        window.studio.reportStudioDirty?.(history.dirty);
+        setNotice(history.dirty ? '已保存先前版本，处理稿还有新更改' : '处理稿已保存');
       });
+      return saved && !history.dirty;
     }
     function switchTo(next: () => void) {
       if (locked.current) return;
@@ -514,12 +523,14 @@ export const StudioWorkspace = forwardRef<StudioWorkspaceHandle, StudioWorkspace
             <StudioCanvas
               ref={canvas}
               key={draft.doc.id}
+              active={active}
               draft={draft}
               project={project}
               missing={missing}
               selectedId={layer?.id ?? null}
               onSelect={setSelected}
               onChange={(d) => history.edit(d)}
+              onSelectionChange={setHasSelection}
               onDropImage={addImage}
               tool={tool}
               options={options}
@@ -692,10 +703,10 @@ export const StudioWorkspace = forwardRef<StudioWorkspaceHandle, StudioWorkspace
                 <button disabled={busy || !linked} onClick={() => publish('update')}>
                   更新已链接成品
                 </button>
-                <button disabled={!layer} onClick={() => publish('selection')}>
+                <button disabled={busy || !hasSelection} onClick={() => publish('selection')}>
                   抠出选区
                 </button>
-                <button disabled={!layer} onClick={() => publish('layer')}>
+                <button disabled={busy || !layer} onClick={() => publish('layer')}>
                   导出当前图层
                 </button>
               </div>
@@ -826,9 +837,11 @@ export const StudioWorkspace = forwardRef<StudioWorkspaceHandle, StudioWorkspace
               if (!busy) setPublishMode(null);
             }}
           >
-            <StudioField label="素材名称">
-              <input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} />
-            </StudioField>
+            {publishMode !== 'update' && (
+              <StudioField label="素材名称">
+                <input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} />
+              </StudioField>
+            )}
             <label>
               <input type="checkbox" checked={trim} onChange={(e) => setTrim(e.target.checked)} />{' '}
               自动裁去透明边
@@ -848,7 +861,10 @@ export const StudioWorkspace = forwardRef<StudioWorkspaceHandle, StudioWorkspace
                 发布后挖空当前层
               </label>
             )}
-            <button disabled={busy || !name.trim()} onClick={() => void finishPublish()}>
+            <button
+              disabled={busy || (publishMode !== 'update' && !name.trim())}
+              onClick={() => void finishPublish()}
+            >
               确认发布
             </button>
           </StudioDialog>

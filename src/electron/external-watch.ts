@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import { watch as nodeWatch } from 'node:fs';
 import type { Command, Project } from '../core/project';
+import type { SerialQueue } from './queue';
 import { checkedAssetPath } from './storage';
 
 /**
@@ -38,6 +39,7 @@ export type WatchFactory = (
 
 export type ExternalWatchDeps = {
   session: ExternalWatchSession;
+  queue: Pick<SerialQueue, 'run'>;
   decoder: ExternalWatchDecoder;
   /** 主进程状态广播；成功刷新后调用一次。 */
   publish: (options?: { refreshMedia?: boolean }) => Promise<unknown>;
@@ -51,7 +53,6 @@ export type ExternalWatchDeps = {
 
 type WatchRecord = {
   handle: WatchHandle;
-  name: string;
   timer: ReturnType<typeof setTimeout> | null;
   running: boolean;
   pending: boolean;
@@ -59,6 +60,8 @@ type WatchRecord = {
 
 const defaultWatch: WatchFactory = (directory, listener) =>
   nodeWatch(directory, { persistent: false }, listener);
+
+const watchName = (name: string) => (process.platform === 'win32' ? name.toLowerCase() : name);
 
 /** 成品每次外部热刷新递增；撤销历史只回退 Asset.contentVersion。 */
 export function nextContentVersion(asset: Project['assets'][number]): number {
@@ -94,18 +97,18 @@ export class ExternalWatchService {
   private start(assetId: string, file: string): void {
     this.stop(assetId);
     const directory = dirname(file);
-    const name = basename(file);
+    const name = watchName(basename(file));
     let handle: WatchHandle;
     try {
       handle = this.watchFactory(directory, (event, filename) => {
         // 目录里其他素材、临时文件与自身写入都不应触发刷新。
-        if (filename && filename.toString() !== name) return;
+        if (filename && watchName(filename.toString()) !== name) return;
         this.schedule(assetId);
       });
     } catch (error) {
       throw Error('无法监听外部文件：' + (error instanceof Error ? error.message : String(error)));
     }
-    const record: WatchRecord = { handle, name, timer: null, running: false, pending: false };
+    const record: WatchRecord = { handle, timer: null, running: false, pending: false };
     this.records.set(assetId, record);
     handle.on('error', () => this.stop(assetId));
   }
@@ -128,27 +131,29 @@ export class ExternalWatchService {
     const record = this.records.get(assetId);
     if (!record || record.running) return;
     record.running = true;
+    const refresh = () => this.deps.queue.run(() => this.refresh(assetId, record));
     try {
-      await this.refresh(assetId);
+      await refresh();
     } catch {
       // 外部软件可能仍在写盘；短暂等待后重试一次。最终失败保持旧图，
       // 但绝不因读取半截文件覆盖 Asset 元数据。
       await new Promise((resolve) => setTimeout(resolve, this.debounceMs));
       try {
-        await this.refresh(assetId);
+        await refresh();
       } catch {
         // 保持 watcher；下一次文件事件会再次尝试。
       }
     } finally {
       record.running = false;
-      if (record.pending) {
+      if (record.pending && this.records.get(assetId) === record) {
         record.pending = false;
         this.schedule(assetId);
       }
     }
   }
 
-  private async refresh(assetId: string): Promise<void> {
+  private async refresh(assetId: string, record: WatchRecord): Promise<void> {
+    if (this.records.get(assetId) !== record) return;
     const project = this.deps.session.project;
     const asset = project?.assets.find((item) => item.id === assetId);
     if (!asset) {
@@ -162,6 +167,7 @@ export class ExternalWatchService {
     const path = await checkedAssetPath(this.deps.session.projectRoot, asset.path);
     const bytes = await this.read(path);
     const size = await this.deps.decoder.decodeImage(bytes, asset.mime);
+    if (this.records.get(assetId) !== record) return;
     if (
       !Number.isFinite(size.width) ||
       !Number.isFinite(size.height) ||

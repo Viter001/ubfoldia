@@ -546,6 +546,26 @@ test('lastMode is explicit and storage failures keep the session usable', () => 
   assert.equal(next.page.leftWidth, 320);
 });
 
+test('the selected studio preset and last workspace survive reloading', () => {
+  const layout = patchLayout(factoryLayouts(), 'studio', { leftWidth: 260 });
+  const preset = savePresetAsToStore(layout, 'studio', '我的素材处理');
+  assert.ok(preset);
+  const store = rememberModeInStore(preset.store, 'studio');
+  let value: string | null = null;
+  writeLayouts(
+    {
+      setItem: (_key, raw) => {
+        value = raw;
+      },
+    },
+    store,
+  );
+  const restored = readLayouts({ getItem: () => value });
+  assert.equal(restored.lastMode, 'studio');
+  assert.equal(restored.activePreset.studio, preset.id);
+  assert.equal(restored.studio.leftWidth, 260);
+});
+
 function splitWithBlank(region: 'left' | 'right' | 'bottom', leafId = 'blank-1'): LabNode {
   const contentId = 'content-' + region;
   return splitPanel(

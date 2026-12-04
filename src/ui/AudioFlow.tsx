@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Background,
   Controls,
@@ -13,6 +13,7 @@ import {
   type ReactFlowInstance,
 } from '@xyflow/react';
 import type { AudioCue, Command, Project } from '../core/project';
+import { audioCueCenter, clampAudioCuePatch, mergeAudioFlowNodes } from './audio-flow-model';
 import { snapXToColumn } from './flow-layout';
 import { FlowColumns } from './FlowWorkspace';
 import { Field } from './RibbonControls';
@@ -21,6 +22,7 @@ import './audio-system.css';
 type Props = {
   project: Project;
   cueId: string;
+  cueFocusEpoch?: number;
   pages: string[];
   selectCue: (id: string) => void;
   selectPages: (ids: string[]) => void;
@@ -31,6 +33,9 @@ type Props = {
 type Channel = AudioCue['channel'];
 const channels = ['bgm', 'ambience'] as const;
 const labels = { bgm: 'BGM', ambience: '环境音' };
+function cueColor(cue: Pick<AudioCue, 'channel' | 'color'>) {
+  return cue.color ?? (cue.channel === 'bgm' ? 'var(--accent)' : 'var(--edge-branch, #399caa)');
+}
 type CueNode = Node<
   {
     cue: AudioCue;
@@ -40,7 +45,7 @@ type CueNode = Node<
   },
   'cue'
 >;
-type PageNode = Node<{ name: string; bound: boolean }, 'audioPage'>;
+type PageNode = Node<{ name: string; bound: boolean; boundColor?: string }, 'audioPage'>;
 type FlowNode = CueNode | PageNode;
 
 function CueCard({ data, selected }: NodeProps<CueNode>) {
@@ -65,7 +70,9 @@ function CueCard({ data, selected }: NodeProps<CueNode>) {
       </small>
       <strong>{cue.name}</strong>
       <span>
-        {cue.volumeDb} dB · 交叉淡化 {cue.crossfade} 秒
+        {cue.mode === 'stop'
+          ? '淡出 ' + cue.fadeOut + ' 秒'
+          : cue.volumeDb + ' dB · 交叉淡化 ' + cue.crossfade + ' 秒'}
       </span>
       {cue.assetId && (
         <button className="nodrag" aria-label="试听音频卡" onClick={data.listen}>
@@ -78,7 +85,14 @@ function CueCard({ data, selected }: NodeProps<CueNode>) {
 }
 function AudioPage({ data, selected }: NodeProps<PageNode>) {
   return (
-    <div className={'cue-page' + (selected ? ' chosen' : '') + (data.bound ? ' bound' : '')}>
+    <div
+      className={'cue-page' + (selected ? ' chosen' : '') + (data.bound ? ' bound' : '')}
+      style={
+        data.boundColor
+          ? { borderColor: data.boundColor, boxShadow: 'inset 4px 0 ' + data.boundColor }
+          : undefined
+      }
+    >
       <Handle type="target" position={Position.Top} />
       {data.name}
       <Handle
@@ -136,40 +150,61 @@ function BindPages({
   );
 }
 export function AudioFlow(props: Props) {
-  const { project, cueId, pages, selectCue, selectPages, command, audition, playingId } = props;
+  const {
+    project,
+    cueId,
+    cueFocusEpoch,
+    pages,
+    selectCue,
+    selectPages,
+    command,
+    audition,
+    playingId,
+  } = props;
   const [flow, setFlow] = useState<ReactFlowInstance<FlowNode> | null>(null);
-  const initialFocus = useRef(cueId);
+  // Center the requested card after React Flow has mounted/measured it. Focusing
+  // here (instead of racing fitView during card creation) also makes a second
+  // jump from the timeline recenter an already-open audio view.
   useEffect(() => {
-    const cue = project.audioCues.find((c) => c.id === initialFocus.current);
-    if (!cue || !flow) return;
-    initialFocus.current = '';
-    void flow.setCenter(cue.x + cue.width / 2, cue.y + 40, { zoom: 1, duration: 150 });
-  }, [flow, project.audioCues]);
-  const lastCount = useRef(project.audioCues.length);
-  useEffect(() => {
-    if (flow && project.audioCues.length > lastCount.current) {
-      const frame = requestAnimationFrame(() => void flow.fitView({ padding: 0.12 }));
-      lastCount.current = project.audioCues.length;
-      return () => cancelAnimationFrame(frame);
-    }
-    lastCount.current = project.audioCues.length;
-  }, [flow, project.audioCues.length]);
+    if (!flow || !cueId) return;
+    const cue = project.audioCues.find((item) => item.id === cueId);
+    if (!cue) return;
+    const frame = requestAnimationFrame(() => {
+      const node = flow.getNode(cueId);
+      const center = audioCueCenter(cue, node?.measured?.width ?? node?.width);
+      void flow.setCenter(center.x, center.y, { zoom: 1, duration: 150 });
+    });
+    return () => cancelAnimationFrame(frame);
+    // The cue id is the real focus intent; card geometry changes should not
+    // recenter a card while the author is dragging it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flow, cueId, cueFocusEpoch]);
   const [asset, setAsset] = useState('');
   const audio = project.assets.filter((a) => a.kind === 'audio');
   const source = audio.find((a) => a.id === asset) ?? audio[0];
   const initial = useMemo<FlowNode[]>(
     () => [
-      ...project.pages.map((p) => ({
-        id: p.id,
-        type: 'audioPage' as const,
-        position: { x: snapXToColumn(p.position.x), y: p.position.y },
-        draggable: false,
-        selected: pages.includes(p.id),
-        data: {
-          name: p.name,
-          bound: !!cueId && channels.some((c) => p.globalAudio?.[c]?.cueId === cueId),
-        },
-      })),
+      ...project.pages.map((p) => {
+        const boundCue = cueId
+          ? project.audioCues.find(
+              (cue) =>
+                cue.id === cueId &&
+                channels.some((channel) => p.globalAudio?.[channel]?.cueId === cue.id),
+            )
+          : undefined;
+        return {
+          id: p.id,
+          type: 'audioPage' as const,
+          position: { x: snapXToColumn(p.position.x), y: p.position.y },
+          draggable: false,
+          selected: pages.includes(p.id),
+          data: {
+            name: p.name,
+            bound: !!boundCue,
+            boundColor: boundCue && cueColor(boundCue),
+          },
+        };
+      }),
       ...project.audioCues.map((cue) => ({
         id: cue.id,
         type: 'cue' as const,
@@ -181,23 +216,32 @@ export function AudioFlow(props: Props) {
           playing: !!cue.assetId && playingId === cue.assetId,
           listen: () => cue.assetId && audition(cue.assetId),
           resize: (x: number, width: number) =>
-            command({ type: 'audioCue.patch', cueId: cue.id, patch: { x, width } }),
+            command({
+              type: 'audioCue.patch',
+              cueId: cue.id,
+              patch: clampAudioCuePatch({ x, width }),
+            }),
         },
       })),
     ],
     [project, pages, cueId, playingId, audition, command],
   );
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(initial);
-  useEffect(() => setNodes(initial), [initial, setNodes]);
+  useEffect(
+    () => setNodes((current) => mergeAudioFlowNodes(current, initial)),
+    [initial, setNodes],
+  );
   useEffect(() => {
     const focus = (e: Event) => {
       const id = (e as CustomEvent<string>).detail;
       const n = flow?.getNode(id);
-      if (n)
-        void flow?.setCenter(n.position.x + (n.width ?? 180) / 2, n.position.y + 40, {
+      if (n) {
+        const width = n.measured?.width ?? n.width ?? 180;
+        void flow?.setCenter(n.position.x + width / 2, n.position.y + 40, {
           zoom: 1,
           duration: 180,
         });
+      }
     };
     const fit = () => void flow?.fitView({ padding: 0.12 });
     window.addEventListener('studio:fit-audio-flow', fit);
@@ -219,16 +263,17 @@ export function AudioFlow(props: Props) {
       })),
     ...channels.flatMap((channel) => {
       const id = p.globalAudio?.[channel]?.cueId;
-      return id
-        ? [
-            {
-              id: channel + p.id,
-              source: id,
-              target: p.id,
-              style: { stroke: 'var(--accent)', opacity: id === cueId ? 1 : 0.5 },
-            },
-          ]
-        : [];
+      if (!id) return [];
+      const cue = project.audioCues.find((item) => item.id === id);
+      const color = cueColor(cue ?? { channel });
+      return [
+        {
+          id: channel + p.id,
+          source: id,
+          target: p.id,
+          style: { stroke: color, opacity: id === cueId ? 1 : 0.5 },
+        },
+      ];
     }),
   ]);
   function add(channel: Channel, mode: AudioCue['mode']) {
@@ -311,7 +356,12 @@ export function AudioFlow(props: Props) {
         }}
         onPaneClick={() => selectPages([])}
         onNodeDragStop={(_, n) => {
-          if (n.type === 'cue') command({ type: 'audioCue.patch', cueId: n.id, patch: n.position });
+          if (n.type === 'cue')
+            command({
+              type: 'audioCue.patch',
+              cueId: n.id,
+              patch: clampAudioCuePatch(n.position),
+            });
         }}
         onConnect={({ source, target }) => {
           const cue = project.audioCues.find((c) => c.id === source);
@@ -425,7 +475,7 @@ export function AudioFlowInspector(props: Props) {
           min={key === 'volumeDb' ? -60 : 0}
           max={key === 'volumeDb' ? 6 : 15}
           value={cue[key]}
-          onChange={(v) => patch({ [key]: Number(v) })}
+          onChange={(v) => patch(clampAudioCuePatch({ [key]: Number(v) } as Partial<AudioCue>))}
         />
       ))}
       <label>

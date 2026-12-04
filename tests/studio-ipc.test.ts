@@ -4,11 +4,14 @@ import { registerStudioIpc } from '../src/electron/ipc.ts';
 
 type Listener = (event: unknown, ...args: unknown[]) => void;
 
-function harness() {
+function harness(savePending = false) {
   const listeners = new Map<string, Listener>();
+  const handlers = new Map<string, (event: unknown, action: string) => Promise<unknown>>();
+  let queueRuns = 0;
   const ipcMain = {
     on: (channel: string, listener: Listener) => listeners.set(channel, listener),
-    handle: () => undefined,
+    handle: (channel: string, handler: (event: unknown, action: string) => Promise<unknown>) =>
+      handlers.set(channel, handler),
   };
   let trusted = true;
   const dirt = { value: null as boolean | null };
@@ -16,7 +19,12 @@ function harness() {
   registerStudioIpc({
     ipcMain: ipcMain as never,
     trusted: () => trusted,
-    queue: { run: <T>(task: () => T) => Promise.resolve(task()) } as never,
+    queue: {
+      run: <T>(task: () => T) => {
+        queueRuns++;
+        return Promise.resolve(task());
+      },
+    } as never,
     flusher: { flush: async () => {}, waitForQueue: async () => {} } as never,
     leave: { respond: () => {} } as never,
     router: { dispatch: async () => undefined } as never,
@@ -26,16 +34,29 @@ function harness() {
       },
     },
     studioSaver: { settle: (id: string, error?: string) => settled.push({ id, error }) },
+    studioSavePending: () => savePending,
   });
   return {
     listeners,
     dirt,
     settled,
+    invoke: (action: string) => handlers.get('studio')!({}, action),
+    queueRuns: () => queueRuns,
     trust: (value: boolean) => {
       trusted = value;
     },
   };
 }
+
+test('only draft save and list can bypass the queue during the leave save', async () => {
+  const h = harness(true);
+  await h.invoke('studio-save');
+  await h.invoke('studio-list');
+  assert.equal(h.queueRuns(), 0);
+  await h.invoke('studio-publish');
+  await h.invoke('studio-delete');
+  assert.equal(h.queueRuns(), 2);
+});
 
 test('studio-dirty accepts only trusted boolean payloads', () => {
   const h = harness();

@@ -35,6 +35,19 @@ function clamp(value: number, minimum: number, maximum: number): number {
   return Math.max(minimum, Math.min(maximum, value));
 }
 
+/**
+ * Parses the duck-dB draft only on blur/Enter. A lone minus sign, an empty
+ * field or any non-number keeps the previous value instead of collapsing to 0
+ * mid-typing, and the result is clamped to the schema range.
+ */
+export function commitDuckDbDraft(draft: string, fallback: number): number {
+  const text = draft.trim();
+  const parsed = text ? Number(text) : Number.NaN;
+  const base = Number.isFinite(fallback) ? fallback : -8;
+  const value = Number.isFinite(parsed) ? parsed : base;
+  return clamp(Math.round(value), -40, 0);
+}
+
 /** True once the project has cards or the page carries a global-audio slot. */
 export function globalAudioConfigured(project: Project, page: Page): boolean {
   return (
@@ -63,7 +76,7 @@ export function globalAudioSourceText(
   }
   if (resolution.kind === 'inherited') {
     return (
-      CHANNEL_ICON[channel] +
+      (resolution.cue.mode === 'stop' ? '🔇' : CHANNEL_ICON[channel]) +
       ' ' +
       resolution.cue.name +
       ' · 沿用自《' +
@@ -75,6 +88,7 @@ export function globalAudioSourceText(
     const names = resolution.candidates.map((candidate) => candidate.cue.name).join(' / ');
     return '多分支汇合：' + names + ' · 播放时按实际来路续播';
   }
+  if (resolution.slot.override === 'ignore') return '🔇 本页忽略全局音频';
   return '无全局配乐';
 }
 
@@ -134,24 +148,22 @@ function DuckInput({
   label: string;
   onCommit: (value: number) => void;
 }) {
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => setDraft(String(value)), [value]);
   function commit() {
-    const next = clamp(Math.round(Number.isFinite(draft) ? draft : value), -40, 0);
-    setDraft(next);
+    const next = commitDuckDbDraft(draft, value);
+    setDraft(String(next));
     if (next !== value) onCommit(next);
   }
   return (
     <input
-      type="number"
+      type="text"
+      inputMode="decimal"
       className="timeline-global-duck"
-      min={-40}
-      max={0}
-      step={1}
       value={draft}
       aria-label={label}
       title="压低分贝（-40 ～ 0 dB）"
-      onChange={(event) => setDraft(Number(event.currentTarget.value))}
+      onChange={(event) => setDraft(event.currentTarget.value)}
       onBlur={commit}
       onKeyDown={(event) => {
         event.stopPropagation();
@@ -222,15 +234,16 @@ function GlobalAudioHead({
                   ? '本页忽略全局音频'
                   : '跟随上一页/音频卡'
             }
-            onClick={() =>
+            onClick={() => {
+              if (item.value === override) return;
               onCommand({
                 type: 'globalAudio.override',
                 pageId: page.id,
                 channel,
                 override: item.value,
                 ...(item.value === 'duck' ? { duckDb } : {}),
-              })
-            }
+              });
+            }}
           >
             {item.label}
           </button>

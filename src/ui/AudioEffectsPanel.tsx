@@ -1,5 +1,10 @@
 import { useRef, useState } from 'react';
-import type { AudioClip, AudioTrack, KeyframeEasing } from '../core/project';
+import {
+  PAGE_TIME_LIMIT,
+  type AudioClip,
+  type AudioTrack,
+  type KeyframeEasing,
+} from '../core/project';
 import { sampleAudioClip } from '../core/audio-effects';
 import { Field } from './RibbonControls';
 import { AudioClipControls } from './TimelineInspectorControls';
@@ -20,6 +25,15 @@ const bezierPresets: Partial<Record<KeyframeEasing, number[]>> = {
   'ease-out': [0, 0, 0.58, 1],
   'ease-in-out': [0.42, 0, 0.58, 1],
 };
+const MAX_AUDIO_KEYFRAMES = 64;
+
+function clamp(value: number, minimum: number, maximum: number): number {
+  return Math.max(minimum, Math.min(maximum, value));
+}
+
+function finite(value: number, fallback = 0): number {
+  return Number.isFinite(value) ? value : fallback;
+}
 function Envelope({
   clip,
   prop,
@@ -71,12 +85,20 @@ function Envelope({
   }
   const [expanded, setExpanded] = useState(false);
   const save = (next: Key[]) =>
-    patch({ audioEffects: { ...clip.audioEffects, [prop]: next.sort((a, b) => a.time - b.time) } });
+    patch({
+      audioEffects: {
+        ...clip.audioEffects,
+        [prop]: next
+          .slice(0, MAX_AUDIO_KEYFRAMES)
+          .map((key) => ({ ...key, time: clamp(finite(key.time), 0, PAGE_TIME_LIMIT) }))
+          .sort((a, b) => a.time - b.time),
+      },
+    });
   const change = (part: Partial<Key>) =>
     save(keys.map((k, i) => (i === index ? { ...k, ...part } : k)));
   const point = (k: Key) => [
-    ((k.time - clip.startAt) / duration) * 100,
-    95 - ((k.value - min) / (max - min)) * 90,
+    clamp(((k.time - clip.startAt) / duration) * 100, 0, 100),
+    95 - ((clamp(finite(k.value), min, max) - min) / (max - min)) * 90,
   ];
   const zeroY = 95 - ((0 - min) / (max - min)) * 90;
   const playheadX = ((t - clip.startAt) / duration) * 100;
@@ -99,12 +121,17 @@ function Envelope({
     })
     .join(' ');
   function setValue(value: number) {
-    value = Math.max(min, Math.min(max, value));
+    value = clamp(finite(value), min, max);
     setSliderDraft(null);
     if (current) change({ value });
-    else if (keys.length) save([...keys, { time: t, value, easing: 'linear' }]);
-    else patch(gain ? { gainDb: value } : { pan: value });
+    else if (keys.length) {
+      if (keys.length < MAX_AUDIO_KEYFRAMES) save([...keys, { time: t, value, easing: 'linear' }]);
+    } else {
+      // Writing a real envelope lifts a previous -Infinity mute in the same step.
+      patch(gain ? { gainDb: value } : { pan: value });
+    }
   }
+  const keyLimitReached = !current && keys.length >= MAX_AUDIO_KEYFRAMES;
   const displayed = sliderDraft ?? current?.value ?? base;
   return (
     <>
@@ -125,6 +152,8 @@ function Envelope({
                 type="button"
                 aria-label={gain ? '音量关键帧' : '声像关键帧'}
                 aria-pressed={Boolean(current)}
+                disabled={keyLimitReached}
+                title={keyLimitReached ? '关键帧上限 64' : undefined}
                 onClick={() =>
                   current
                     ? save(keys.filter((k) => k !== current))
@@ -170,14 +199,16 @@ function Envelope({
               return;
             }
             const k = keys[+keyIndex];
+            if (!k) return;
             seek(k.time);
-            if (!expanded) return;
             e.currentTarget.setPointerCapture(e.pointerId);
             dragRef.current = { index: +keyIndex, time: k.time, value: k.value };
             setDrag(dragRef.current);
           }}
           onPointerMove={(e) => {
-            if (dragRef.current) dragValue(e, dragRef.current.index);
+            if (dragRef.current && keys[dragRef.current.index]) {
+              dragValue(e, dragRef.current.index);
+            }
           }}
           onPointerCancel={() => {
             dragRef.current = null;
@@ -185,10 +216,11 @@ function Envelope({
           }}
           onPointerUp={() => {
             const d = dragRef.current;
-            if (!d) return;
             dragRef.current = null;
             setDrag(null);
-            if (keys[d.index].time !== d.time || keys[d.index].value !== d.value) {
+            const key = d ? keys[d.index] : undefined;
+            if (!d || !key) return;
+            if (key.time !== d.time || key.value !== d.value) {
               save(
                 keys.map((k, i) => (i === d.index ? { ...k, time: d.time, value: d.value } : k)),
               );
@@ -235,7 +267,9 @@ function Envelope({
               />
             );
           })}
-          <span className="audio-envelope-ref">{gain ? '0 dB' : '居中'}</span>
+          <span className="audio-envelope-ref" style={{ top: zeroY + '%' }}>
+            {gain ? '0 dB' : '居中'}
+          </span>
         </div>
       </div>
       {expanded && (
@@ -261,22 +295,29 @@ function Envelope({
                 </select>
               </label>
               {current.easing === 'bezier' &&
-                (['X₁', 'Y₁', 'X₂', 'Y₂'] as const).map((label, i) => (
-                  <Field
-                    key={label}
-                    type="number"
-                    step={0.05}
-                    label={label}
-                    value={(current.bezier ?? [0.25, 0.1, 0.25, 1])[i]}
-                    onChange={(v) => {
-                      const curve: [number, number, number, number] = [
-                        ...(current.bezier ?? ([0.25, 0.1, 0.25, 1] as const)),
-                      ];
-                      curve[i] = Math.max(0, Math.min(1, +v));
-                      change({ bezier: curve });
-                    }}
-                  />
-                ))}
+                (['X₁', 'Y₁', 'X₂', 'Y₂'] as const).map((label, i) => {
+                  const y = i % 2 === 1;
+                  const min = y ? -2 : 0;
+                  const max = y ? 3 : 1;
+                  return (
+                    <Field
+                      key={label}
+                      type="number"
+                      step={0.05}
+                      min={min}
+                      max={max}
+                      label={label}
+                      value={(current.bezier ?? [0.25, 0.1, 0.25, 1])[i]}
+                      onChange={(v) => {
+                        const curve: [number, number, number, number] = [
+                          ...(current.bezier ?? ([0.25, 0.1, 0.25, 1] as const)),
+                        ];
+                        curve[i] = clamp(finite(+v), min, max);
+                        change({ bezier: curve });
+                      }}
+                    />
+                  );
+                })}
             </>
           )}
         </div>
@@ -356,10 +397,18 @@ export function AudioEffectsPanel({
                   <Field
                     type="number"
                     min={0}
+                    max={PAGE_TIME_LIMIT}
                     step={0.05}
                     label={k === 'fadeIn' ? '片头淡入（秒）' : '片尾淡出（秒）'}
                     value={fade.duration}
-                    onChange={(v) => patch({ [k]: { ...fade, duration: Math.max(0, +v) } })}
+                    onChange={(v) =>
+                      patch({
+                        [k]: {
+                          ...fade,
+                          duration: clamp(finite(+v), 0, PAGE_TIME_LIMIT),
+                        },
+                      })
+                    }
                   />
                   <select
                     aria-label="淡化曲线"
@@ -409,9 +458,7 @@ export function AudioEffectsPanel({
               min={0}
               max={100}
               value={Math.round(filter.mix * 100)}
-              onChange={(v) =>
-                patch({ filter: { ...filter, mix: Math.min(1, Math.max(0, +v / 100)) } })
-              }
+              onChange={(v) => patch({ filter: { ...filter, mix: clamp(finite(+v) / 100, 0, 1) } })}
             />
           </div>
         </details>

@@ -1849,6 +1849,7 @@ export class CommandService {
       audioCues: previous.audioCues,
     };
     let resultId: string | undefined;
+    let noChange = false;
     const getPage = (i: string) => {
       const index = p.pages.findIndex((page) => page.id === i);
       if (index < 0) throw Error('页面不存在');
@@ -2182,8 +2183,23 @@ export class CommandService {
         if (patch.duration !== undefined || patch.loop !== undefined) delete clip.untilPageExit;
         const startDelta =
           patch.startAt !== undefined ? roundMilliseconds(patch.startAt) - clip.startAt : 0;
+        // Dragging the left edge advances startAt and offset together: the source
+        // content stays anchored, so only the difference moves the keyframes.
+        const offsetDelta =
+          patch.offset !== undefined ? roundMilliseconds(patch.offset) - clip.offset : 0;
         Object.assign(clip, patch);
-        if (startDelta) shiftAudioClipKeyframes(clip, startDelta);
+        const keyShift = roundMilliseconds(startDelta - offsetDelta);
+        if (keyShift) shiftAudioClipKeyframes(clip, keyShift);
+        // A non-empty gain envelope is an explicit request to hear the clip, so it
+        // lifts a previous -Infinity mute even when the caller only writes keys.
+        if (
+          patch.gainDb === undefined &&
+          clip.gainDb === null &&
+          (patch.audioEffects?.gainKeyframes?.length ?? 0) > 0
+        ) {
+          clip.gainDb = 0;
+          clip.volume = 1;
+        }
         break;
       }
       case 'audio.delete': {
@@ -2313,6 +2329,13 @@ export class CommandService {
       }
       case 'globalAudio.override': {
         const page = getPage(command.pageId);
+        const existing = page.globalAudio?.[command.channel];
+        const sameOverride = (existing?.override ?? 'follow') === command.override;
+        const sameDuck = command.duckDb === undefined || existing?.duckDb === command.duckDb;
+        if (sameOverride && sameDuck) {
+          noChange = true;
+          break;
+        }
         const audio = page.globalAudio ?? (page.globalAudio = {});
         const slot = audio[command.channel] ?? (audio[command.channel] = {});
         slot.override = command.override;
@@ -2641,6 +2664,16 @@ export class CommandService {
         break;
       default:
         throw Error('未知命令');
+    }
+    if (noChange) {
+      const result = { revision: this.version.revision };
+      if (envelope)
+        this.receipts.set(
+          envelope.requestId,
+          { signature, expectedRevision: envelope.expectedRevision, result },
+          this.version.revision,
+        );
+      return result;
     }
     p.revision++;
     const validated = metadataOnly ? p : validateProject(p);

@@ -7,6 +7,7 @@ import {
   trackGap,
   type ClipRef,
 } from '../core/timeline-model';
+import { MIN_AUDIO_SPLIT_SECONDS } from '../core/audio-effects';
 import { snapEdges } from './timeline-snap';
 import { clamp } from './timeline-scale';
 
@@ -242,10 +243,14 @@ export function computeClipGesturePreview({
       ? gap.start
       : Math.max(gap.start, gesture.originalStart - gesture.offset);
     const snappedStart = snap(
-      clamp(gesture.originalStart + delta, sourceFloor, gesture.originalEnd - MIN_CLIP_SECONDS),
+      clamp(
+        gesture.originalStart + delta,
+        sourceFloor,
+        gesture.originalEnd - MIN_AUDIO_SPLIT_SECONDS,
+      ),
       gesture.originalEnd,
       sourceFloor,
-      gesture.originalEnd - MIN_CLIP_SECONDS,
+      gesture.originalEnd - MIN_AUDIO_SPLIT_SECONDS,
       'trim-start',
     ).start;
     const offset = Math.max(0, gesture.offset + (snappedStart - gesture.originalStart));
@@ -264,11 +269,15 @@ export function computeClipGesturePreview({
   let maxEnd = Math.min(gap.end, PAGE_TIME_LIMIT);
   if (!gesture.loop && gesture.assetDuration > 0)
     maxEnd = Math.min(maxEnd, gesture.originalStart + gesture.assetDuration - gesture.offset);
-  const clampedMaxEnd = Math.max(gesture.originalStart + MIN_CLIP_SECONDS, maxEnd);
+  const clampedMaxEnd = Math.max(gesture.originalStart + MIN_AUDIO_SPLIT_SECONDS, maxEnd);
   const end = snap(
     gesture.originalStart,
-    clamp(gesture.originalEnd + delta, gesture.originalStart + MIN_CLIP_SECONDS, clampedMaxEnd),
-    gesture.originalStart + MIN_CLIP_SECONDS,
+    clamp(
+      gesture.originalEnd + delta,
+      gesture.originalStart + MIN_AUDIO_SPLIT_SECONDS,
+      clampedMaxEnd,
+    ),
+    gesture.originalStart + MIN_AUDIO_SPLIT_SECONDS,
     clampedMaxEnd,
     'trim-end',
   ).end;

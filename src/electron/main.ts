@@ -225,6 +225,7 @@ else {
 
       const externalWatch = new ExternalWatchService({
         session,
+        queue,
         decoder: mediaDecoder,
         publish,
         openPath: (path) => shell.openPath(path),

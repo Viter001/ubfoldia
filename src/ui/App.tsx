@@ -64,6 +64,7 @@ export function App() {
     project?.pages.filter((candidate) => selectedPageIds.includes(candidate.id)) ?? [];
   const [audioView, setAudioView] = useState(false);
   const [cueId, setCueId] = useState('');
+  const [cueFocusEpoch, setCueFocusEpoch] = useState(0);
   const [audioPages, setAudioPages] = useState<string[]>([]);
   useEffect(() => {
     setAudioView(false);
@@ -71,9 +72,19 @@ export function App() {
     setAudioPages([]);
   }, [project?.id, state.root]);
   useEffect(() => {
+    const validPages = new Set(project?.pages.map((item) => item.id));
+    setAudioPages((ids) =>
+      ids.every((id) => validPages.has(id)) ? ids : ids.filter((id) => validPages.has(id)),
+    );
+  }, [project?.pages]);
+  useEffect(() => {
+    setCueId((id) => (project?.audioCues.some((cue) => cue.id === id) ? id : ''));
+  }, [project?.audioCues]);
+  useEffect(() => {
     function focus(event: Event) {
       const id = (event as CustomEvent<string>).detail;
       setCueId(id);
+      setCueFocusEpoch((epoch) => epoch + 1);
       setAudioView(true);
       dispatch({ type: 'mode', mode: 'flow' });
     }
@@ -124,10 +135,6 @@ export function App() {
     setStudioStatus({ dirty: false, canUndo: false, canRedo: false });
   }, [project?.id]);
 
-  // 主进程用 projectDirty || studioDirty 决定关闭/切换工程是否弹保存确认。
-  useEffect(() => {
-    window.studio.reportStudioDirty?.(!!project && studioStatus.dirty);
-  }, [project?.id, studioStatus.dirty]);
   useEffect(
     () => () => {
       window.studio.reportStudioDirty?.(false);
@@ -146,14 +153,11 @@ export function App() {
 
   const saveAll = useCallback(async () => {
     if (!project) return;
-    if (mode === 'studio') {
-      const saved = studioRef.current ? await studioRef.current.save() : true;
-      if (!saved) return;
-      if (state.dirty) void invoke('save');
-      return;
+    if ((mode === 'studio' || studioStatus.dirty) && studioRef.current) {
+      if (!(await studioRef.current.save())) return;
     }
-    void invoke('save');
-  }, [project, mode, state.dirty, invoke]);
+    if (mode !== 'studio' || state.dirty) await invoke('save');
+  }, [project, mode, studioStatus.dirty, state.dirty, invoke]);
   const undo = useCallback(() => {
     if (mode === 'studio') studioRef.current?.undo();
     else void invoke('undo');
@@ -166,10 +170,14 @@ export function App() {
     stopAudition();
     dispatch({ type: 'mode', mode: 'studio' });
   }, [stopAudition]);
-  const sendToStudio = useCallback((assetId: string) => {
-    dispatch({ type: 'mode', mode: 'studio' });
-    studioRef.current?.sendImage(assetId);
-  }, []);
+  const sendToStudio = useCallback(
+    (assetId: string) => {
+      stopAudition();
+      dispatch({ type: 'mode', mode: 'studio' });
+      studioRef.current?.sendImage(assetId);
+    },
+    [stopAudition],
+  );
   const openExternalAsset = useCallback(
     (assetId: string) => {
       void invoke('studio-open-external', { assetId });
@@ -201,7 +209,7 @@ export function App() {
     restoredWorkspace.current = true;
     if (workspace.initialMode === 'page' && project.pages.length) {
       dispatch({ type: 'edit-page', pageId: project.startPageId ?? project.pages[0].id });
-    }
+    } else if (workspace.initialMode === 'studio') dispatch({ type: 'mode', mode: 'studio' });
   }, [project]);
   useEffect(() => {
     if (project && interaction.projectId === project.id && restoredWorkspace.current)
@@ -432,6 +440,7 @@ export function App() {
   const audioFlowProps = project && {
     project,
     cueId,
+    cueFocusEpoch,
     pages: audioPages,
     selectCue: setCueId,
     selectPages: (ids: string[]) => {
@@ -495,25 +504,9 @@ export function App() {
     />
   ) : null;
 
-  if (preview)
-    return (
-      <div className="app player-shell">
-        <WindowTitleBar projectName={project?.name} dirty={state.dirty} />
-        <Player
-          snapshot={preview.snapshot}
-          startId={preview.startId}
-          currentRevision={project?.revision ?? 0}
-          missing={state.missing}
-          onClose={() => setPreview(null)}
-        />
-        {error && <div className="toast error">{error}</div>}
-        {leaveDialog}
-      </div>
-    );
-
   return (
     <div
-      className="app"
+      className={preview ? 'app player-shell' : 'app'}
       onFocusCapture={(event) => {
         activeField.current = event.target;
       }}
@@ -528,7 +521,19 @@ export function App() {
       }}
     >
       <WindowTitleBar projectName={project?.name} dirty={state.dirty || studioStatus.dirty} />
-      {(error || message) && (
+      {preview && (
+        <>
+          <Player
+            snapshot={preview.snapshot}
+            startId={preview.startId}
+            currentRevision={project?.revision ?? 0}
+            missing={state.missing}
+            onClose={() => setPreview(null)}
+          />
+          {error && <div className="toast error">{error}</div>}
+        </>
+      )}
+      {!preview && (error || message) && (
         <div role="status" className={`banner ${error ? 'error' : ''}`}>
           <span>{error || message}</span>
           <button onClick={clearBanner}>关闭</button>
@@ -566,149 +571,152 @@ export function App() {
         </main>
       ) : (
         <>
-          <CommandRibbon
-            workspaceControls={workspaceControls}
-            workspace={workspace}
-            group={commandGroup}
-            theme={theme}
-            onTheme={(next) => setTheme(next)}
-            onGroup={(group) => dispatch({ type: 'command-group', group })}
-            mode={mode}
-            page={page ?? null}
-            layer={layer ?? null}
-            project={project}
-            canUndo={mode === 'studio' ? studioStatus.canUndo : state.canUndo}
-            canRedo={mode === 'studio' ? studioStatus.canRedo : state.canRedo}
-            onCommand={command}
-            onNew={openNew}
-            onOpen={openProject}
-            onSave={() => void saveAll()}
-            onExport={() => setExportOpen(true)}
-            onUndo={undo}
-            onRedo={redo}
-            onAddPage={addPage}
-            onAddText={addText}
-            onAddImage={addImage}
-            onImport={() => importAssets(null, mode !== 'studio')}
-            onImportFolder={() => importAssetFolder(null, mode !== 'studio')}
-            importBusy={importView.busy}
-            onPreview={start}
-            onShowFlow={showFlow}
-            onShowStudio={showStudio}
-            onShowPage={() => {
-              if (page) dispatch({ type: 'mode', mode: 'page' });
-            }}
-            onNewDoc={() => studioRef.current?.newDoc()}
-            onExternalEdit={() => studioRef.current?.openExternal()}
-            onPublish={() => studioRef.current?.publish()}
-            studioDirty={studioStatus.dirty}
-            onFit={
-              audioView
-                ? () => window.dispatchEvent(new Event('studio:fit-audio-flow'))
-                : flowView.requestFit
-            }
-            onArrange={audioView ? undefined : flowView.requestArrange}
-          />
-          <ImportProgress view={importView} />
-          {mode === 'flow' ? (
-            <WorkspaceFrame mode="flow" {...workspace}>
-              {flowGroup('left')}
-              <div className="flow-view-host">
-                <div className="flow-view-switch" aria-label="编排视图">
-                  {(['流程视图', '音频视图'] as const).map((name, index) => (
-                    <button
-                      key={name}
-                      aria-pressed={audioView === Boolean(index)}
-                      onClick={() => {
-                        setAudioView(Boolean(index));
-                        audition.stop();
-                      }}
-                    >
-                      {name}
-                    </button>
-                  ))}
+          {!preview && (
+            <CommandRibbon
+              workspaceControls={workspaceControls}
+              workspace={workspace}
+              group={commandGroup}
+              theme={theme}
+              onTheme={(next) => setTheme(next)}
+              onGroup={(group) => dispatch({ type: 'command-group', group })}
+              mode={mode}
+              page={page ?? null}
+              layer={layer ?? null}
+              project={project}
+              canUndo={mode === 'studio' ? studioStatus.canUndo : state.canUndo}
+              canRedo={mode === 'studio' ? studioStatus.canRedo : state.canRedo}
+              onCommand={command}
+              onNew={openNew}
+              onOpen={openProject}
+              onSave={() => void saveAll()}
+              onExport={() => setExportOpen(true)}
+              onUndo={undo}
+              onRedo={redo}
+              onAddPage={addPage}
+              onAddText={addText}
+              onAddImage={addImage}
+              onImport={() => importAssets(null, mode !== 'studio')}
+              onImportFolder={() => importAssetFolder(null, mode !== 'studio')}
+              importBusy={importView.busy}
+              onPreview={start}
+              onShowFlow={showFlow}
+              onShowStudio={showStudio}
+              onShowPage={() => {
+                if (page) dispatch({ type: 'mode', mode: 'page' });
+              }}
+              onNewDoc={() => studioRef.current?.newDoc()}
+              onExternalEdit={() => studioRef.current?.openExternal()}
+              onPublish={() => studioRef.current?.publish()}
+              studioDirty={studioStatus.dirty}
+              onFit={
+                audioView
+                  ? () => window.dispatchEvent(new Event('studio:fit-audio-flow'))
+                  : flowView.requestFit
+              }
+              onArrange={audioView ? undefined : flowView.requestArrange}
+            />
+          )}
+          {!preview && <ImportProgress view={importView} />}
+          {!preview &&
+            (mode === 'flow' ? (
+              <WorkspaceFrame mode="flow" {...workspace}>
+                {flowGroup('left')}
+                <div className="flow-view-host">
+                  <div className="flow-view-switch" aria-label="编排视图">
+                    {(['流程视图', '音频视图'] as const).map((name, index) => (
+                      <button
+                        key={name}
+                        aria-pressed={audioView === Boolean(index)}
+                        onClick={() => {
+                          setAudioView(Boolean(index));
+                          audition.stop();
+                        }}
+                      >
+                        {name}
+                      </button>
+                    ))}
+                  </div>
+                  {audioView && audioFlowProps ? (
+                    <AudioFlow {...audioFlowProps} />
+                  ) : (
+                    <FlowWorkspace
+                      project={project}
+                      selectedPageId={pageId}
+                      selectedPageIds={selectedPageIds}
+                      selectedEdgeId={edgeId}
+                      missing={state.missing}
+                      view={flowView.view}
+                      flowRef={flowRef}
+                      fitEpoch={flowView.fitEpoch}
+                      arrangeEpoch={flowView.arrangeEpoch}
+                      onSelectPage={(id, additive) =>
+                        dispatch({ type: 'select-page', pageId: id, additive })
+                      }
+                      onSelectPages={(pageIds) => dispatch({ type: 'select-pages', pageIds })}
+                      onClearSelection={() => dispatch({ type: 'clear-selection' })}
+                      onEditPage={edit}
+                      onSelectEdge={(id, pageId) =>
+                        dispatch({ type: 'select-edge', pageId, edgeId: id })
+                      }
+                      onMovePages={(updates) => command({ type: 'pages.move', updates })}
+                      onConnect={(source, exitId, target) =>
+                        command({ type: 'exit.patch', pageId: source, exitId, target })
+                      }
+                      onAddPage={addPage}
+                    />
+                  )}
                 </div>
-                {audioView && audioFlowProps ? (
-                  <AudioFlow {...audioFlowProps} />
-                ) : (
-                  <FlowWorkspace
-                    project={project}
-                    selectedPageId={pageId}
-                    selectedPageIds={selectedPageIds}
-                    selectedEdgeId={edgeId}
-                    missing={state.missing}
-                    view={flowView.view}
-                    flowRef={flowRef}
-                    fitEpoch={flowView.fitEpoch}
-                    arrangeEpoch={flowView.arrangeEpoch}
-                    onSelectPage={(id, additive) =>
-                      dispatch({ type: 'select-page', pageId: id, additive })
-                    }
-                    onSelectPages={(pageIds) => dispatch({ type: 'select-pages', pageIds })}
-                    onClearSelection={() => dispatch({ type: 'clear-selection' })}
-                    onEditPage={edit}
-                    onSelectEdge={(id, pageId) =>
-                      dispatch({ type: 'select-edge', pageId, edgeId: id })
-                    }
-                    onMovePages={(updates) => command({ type: 'pages.move', updates })}
-                    onConnect={(source, exitId, target) =>
-                      command({ type: 'exit.patch', pageId: source, exitId, target })
-                    }
-                    onAddPage={addPage}
-                  />
-                )}
-              </div>
-              {flowGroup('right')}
-            </WorkspaceFrame>
-          ) : mode === 'page' ? (
-            page && (
-              <PageWorkspace
-                key={JSON.stringify([state.root, project.id])}
-                onJumpPage={edit}
-                playingId={audition.playingId}
-                onToggle={audition.toggle}
-                onGlobalKey={key}
-                project={project}
-                page={page}
-                layer={layer}
-                selectedLayerId={layerId}
-                selectedTrackId={selectedTrackId}
-                time={playhead}
-                onTime={setPlayhead}
-                onSelectTrack={setSelectedTrackId}
-                workspace={workspace}
-                missing={state.missing}
-                onSelectLayer={(id) => dispatch({ type: 'select-layer', layerId: id })}
-                onAddLayer={addLayer}
-                onImport={(bin) => importAssets(bin, false)}
-                onImportFolder={(bin) => importAssetFolder(bin, false)}
-                onSendToStudio={sendToStudio}
-                onOpenExternal={openExternalAsset}
-                onCleanupAssets={async () => {
-                  const previewResult = await invoke('cleanup-assets-preview');
-                  if (previewResult) setCleanupPreview(previewResult);
-                }}
-                importBusy={importView.busy}
-                importHint={importProgressLabel(importView)}
-                importPercent={importProgressPercent(importView)}
-                onPlay={audition.play}
-                onStop={audition.stop}
-                onCommand={command}
-              />
-            )
-          ) : null}
+                {flowGroup('right')}
+              </WorkspaceFrame>
+            ) : mode === 'page' ? (
+              page && (
+                <PageWorkspace
+                  key={JSON.stringify([state.root, project.id])}
+                  onJumpPage={edit}
+                  playingId={audition.playingId}
+                  onToggle={audition.toggle}
+                  onGlobalKey={key}
+                  project={project}
+                  page={page}
+                  layer={layer}
+                  selectedLayerId={layerId}
+                  selectedTrackId={selectedTrackId}
+                  time={playhead}
+                  onTime={setPlayhead}
+                  onSelectTrack={setSelectedTrackId}
+                  workspace={workspace}
+                  missing={state.missing}
+                  onSelectLayer={(id) => dispatch({ type: 'select-layer', layerId: id })}
+                  onAddLayer={addLayer}
+                  onImport={(bin) => importAssets(bin, false)}
+                  onImportFolder={(bin) => importAssetFolder(bin, false)}
+                  onSendToStudio={sendToStudio}
+                  onOpenExternal={openExternalAsset}
+                  onCleanupAssets={async () => {
+                    const previewResult = await invoke('cleanup-assets-preview');
+                    if (previewResult) setCleanupPreview(previewResult);
+                  }}
+                  importBusy={importView.busy}
+                  importHint={importProgressLabel(importView)}
+                  importPercent={importProgressPercent(importView)}
+                  onPlay={audition.play}
+                  onStop={audition.stop}
+                  onCommand={command}
+                />
+              )
+            ) : null)}
           {/*
             处理稿工作区在工程打开期间常驻挂载：切去页面/流程再切回来时，
             内存中的图层、像素与专属撤销栈保持原样。
           */}
           {project && (
-            <StudioFrame workspace={workspace} hidden={mode !== 'studio'}>
+            <StudioFrame workspace={workspace} hidden={!!preview || mode !== 'studio'}>
               <StudioWorkspace
                 key={JSON.stringify([state.root, project.id])}
                 ref={studioRef}
                 project={project}
                 missing={state.missing}
-                active={mode === 'studio'}
+                active={!preview && mode === 'studio'}
                 onStatus={setStudioStatus}
                 onError={setError}
                 renderAssets={(onAddImage) => (
@@ -738,15 +746,17 @@ export function App() {
               />
             </StudioFrame>
           )}
-          <footer className="statusbar">
-            <span>{state.root}</span>
-            <span>
-              {state.missing.length
-                ? `⚠ ${state.missing.length} 个素材缺失 · 请替换引用`
-                : `${project.assets.length} 个素材`}
-              {!project.startPageId ? ' · 尚未设置起点' : ''}
-            </span>
-          </footer>
+          {!preview && (
+            <footer className="statusbar">
+              <span>{state.root}</span>
+              <span>
+                {state.missing.length
+                  ? `⚠ ${state.missing.length} 个素材缺失 · 请替换引用`
+                  : `${project.assets.length} 个素材`}
+                {!project.startPageId ? ' · 尚未设置起点' : ''}
+              </span>
+            </footer>
+          )}
         </>
       )}
       {newDialog && (

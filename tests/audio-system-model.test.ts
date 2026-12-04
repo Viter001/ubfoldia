@@ -23,6 +23,8 @@ import {
 } from '../src/core/assets-cleanup.ts';
 import { buildAssetUsageMap } from '../src/core/assets-model.ts';
 import { captureClipboard } from '../src/core/timeline-clipboard.ts';
+import { audioClipPlayable } from '../src/core/timeline-model.ts';
+import { pagePlaybackDuration } from '../src/core/timeline.ts';
 
 const close = (actual: number, expected: number, tolerance = 1e-6) =>
   assert.ok(Math.abs(actual - expected) <= tolerance, `expected ${expected}, got ${actual}`);
@@ -948,4 +950,158 @@ test('old projects stay byte-compatible apart from the default cue list', () => 
   const saved = JSON.parse(JSON.stringify(service.project));
   assert.deepEqual(saved.audioCues, []);
   assert.equal('globalAudio' in saved.pages[0], false);
+});
+
+test('trim-start keeps page-time keyframes on the same content while moves shift them', () => {
+  const service = makeService();
+  const pageId = addPage(service, 'A');
+  const clipId = service.execute({
+    type: 'audio.add',
+    pageId,
+    assetId: 'aud-bgm',
+    at: 2,
+    duration: 6,
+  }).id!;
+  service.execute({
+    type: 'audio.patch',
+    pageId,
+    clipId,
+    patch: {
+      audioEffects: {
+        gainKeyframes: [
+          { time: 2, value: 0 },
+          { time: 8, value: -6, easing: 'linear' },
+        ],
+      },
+    },
+  });
+  const keys = () =>
+    (service.project.pages[0].audioClips[0].audioEffects?.gainKeyframes ?? []).map(
+      (key) => key.time,
+    );
+
+  // Dragging the left edge moves startAt and offset by the same amount: the
+  // audible content does not move, so the page-time keys must stay put.
+  service.execute({
+    type: 'audio.patch',
+    pageId,
+    clipId,
+    patch: { startAt: 3, offset: 1 },
+  });
+  assert.deepEqual(keys(), [2, 8]);
+  assert.equal(service.project.pages[0].audioClips[0].duration, 6);
+
+  // A real move (startAt changes without offset) still carries the curves.
+  service.execute({
+    type: 'audio.patch',
+    pageId,
+    clipId,
+    patch: { startAt: 5 },
+  });
+  assert.deepEqual(keys(), [4, 10]);
+});
+
+test('writing a volume keyframe clears a previous -Infinity mute', () => {
+  const service = makeService();
+  const pageId = addPage(service, 'A');
+  const clipId = service.execute({
+    type: 'audio.add',
+    pageId,
+    assetId: 'aud-bgm',
+    at: 0,
+    duration: 4,
+  }).id!;
+  service.execute({ type: 'audio.patch', pageId, clipId, patch: { gainDb: null } });
+  assert.equal(sampleAudioClip(service.project.pages[0].audioClips[0], 0).gain, 0);
+
+  service.execute({
+    type: 'audio.patch',
+    pageId,
+    clipId,
+    patch: {
+      audioEffects: {
+        gainKeyframes: [{ time: 0, value: 0, easing: 'linear' }],
+      },
+    },
+  });
+  const clip = service.project.pages[0].audioClips[0];
+  assert.notEqual(clip.gainDb, null);
+  assert.ok(sampleAudioClip(clip, 0).gain > 0.99);
+});
+
+test('an ignore override stops reverse inheritance from that page onward', () => {
+  const service = makeService();
+  const cueId = service.execute({
+    type: 'audioCue.add',
+    channel: 'bgm',
+    assetId: 'aud-bgm',
+    name: '森林夜曲',
+  }).id!;
+  const p1 = addPage(service, '入林');
+  const p2 = addPage(service, '静默');
+  const p3 = addPage(service, '深处');
+  service.execute({ type: 'exit.add', pageId: p1, label: '进', target: p2 });
+  service.execute({ type: 'exit.add', pageId: p2, label: '进', target: p3 });
+  service.execute({ type: 'globalAudio.assign', pageIds: [p1], channel: 'bgm', cueId });
+  service.execute({
+    type: 'globalAudio.override',
+    pageId: p2,
+    channel: 'bgm',
+    override: 'ignore',
+  });
+
+  assert.equal(resolvePageGlobalAudio(service.project, p2, 'bgm').kind, 'none');
+  // Real playback fades the channel at p2; p3 must not resurrect the card that
+  // the ignored page deliberately silenced.
+  assert.equal(resolvePageGlobalAudio(service.project, p3, 'bgm').kind, 'none');
+});
+
+test('audio clips on a non-solo track do not count toward page playback duration', () => {
+  const service = makeService();
+  const pageId = addPage(service, 'A');
+  const page = service.project.pages[0];
+  const [soloTrack, otherTrack] = page.audioTracks;
+  service.execute({
+    type: 'audio.add',
+    pageId,
+    assetId: 'aud-bgm',
+    at: 0,
+    duration: 30,
+    trackId: otherTrack.id,
+  });
+  service.execute({
+    type: 'audio.add',
+    pageId,
+    assetId: 'aud-bgm',
+    at: 0,
+    duration: 1,
+    trackId: soloTrack.id,
+  });
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'audio',
+    trackId: soloTrack.id,
+    patch: { solo: true },
+  });
+  const current = service.project.pages[0];
+  const longClip = current.audioClips.find((item) => item.trackId === otherTrack.id)!;
+  const soloClip = current.audioClips.find((item) => item.trackId === soloTrack.id)!;
+  assert.equal(audioClipPlayable(current, longClip), false);
+  assert.equal(audioClipPlayable(current, soloClip), true);
+  assert.equal(pagePlaybackDuration(service.project, current), 1);
+});
+
+test('re-selecting follow is a no-op and never creates an undo step', () => {
+  const service = new CommandService(createProject('空撤销', 1280, 720));
+  const pageId = addPage(service, 'A');
+  const before = service.project.revision;
+  service.execute({
+    type: 'globalAudio.override',
+    pageId,
+    channel: 'bgm',
+    override: 'follow',
+  });
+  assert.equal(service.project.revision, before);
+  assert.equal(service.project.pages[0].globalAudio, undefined);
 });

@@ -415,11 +415,14 @@ class FakeAudio {
   playCalls = 0;
   pauseCalls = 0;
   loadCalls = 0;
+  volumeAtPlay = 1;
+  duration = 0;
   constructor() {
     FakeAudio.created.push(this);
   }
   async play() {
     this.playCalls += 1;
+    this.volumeAtPlay = this.volume;
     this.paused = false;
   }
   pause() {
@@ -831,6 +834,7 @@ class FakePanner extends FakeNode {
 }
 class FakeContext {
   state = 'running';
+  resumeCalls = 0;
   currentTime = 1;
   destination = new FakeNode();
   biquads: FakeBiquad[] = [];
@@ -860,7 +864,10 @@ class FakeContext {
     this.delays.push(node);
     return node as unknown as DelayNode;
   }
-  async resume() {}
+  async resume() {
+    this.resumeCalls += 1;
+    this.state = 'running';
+  }
 }
 
 test('Web Audio builds filter, pan and clip/track gain nodes', () => {
@@ -1082,5 +1089,174 @@ test('global audio preview toggle off -> start -> on resumes global track, and o
   engine.setGlobalAudioEnabled(true);
   assert.equal(engine.channel('bgm').playing, true);
   assert.equal(engine.channel('bgm').cueId, 'cue-a');
+  engine.dispose();
+});
+
+function singleClipProject(extraClip: Record<string, unknown> = {}) {
+  return validateProject({
+    schemaVersion: 1,
+    id: 'single-clip',
+    name: '单片段',
+    revision: 0,
+    width: 800,
+    height: 600,
+    startPageId: 'p1',
+    pages: [
+      page('p1', 'P1', {
+        audioTracks: [{ id: 'at-main', name: '主', muted: false }],
+        audioClips: [
+          clip({
+            id: 'clip-main',
+            trackId: 'at-main',
+            assetId: 'a',
+            startAt: 0,
+            duration: 5,
+            ...extraClip,
+          }),
+        ],
+      }),
+    ],
+    assets: [audioAsset('a', 20)],
+  });
+}
+
+test('a suspended AudioContext is resumed again on the next play', () => {
+  FakeAudio.created = [];
+  const context = new FakeContext();
+  const clock = { value: 0 };
+  const project = singleClipProject({ gainDb: 0 });
+  const engine = new AudioPlaybackEngine({
+    mode: 'webaudio',
+    autoTick: false,
+    now: () => clock.value,
+    resolveAssetUrl: (_project, id) => 'asset://' + id,
+    createAudio: () => new FakeAudio() as unknown as HTMLAudioElement,
+    createContext: () => context as unknown as AudioContext,
+  });
+  engine.setProject(project);
+  engine.startPage(project, project.pages[0], { includeGlobal: false });
+  assert.equal(context.resumeCalls, 0, 'a running context needs no resume');
+  context.state = 'suspended';
+  engine.startPage(project, project.pages[0], { includeGlobal: false });
+  assert.ok(context.resumeCalls >= 1, 'the cached master must resume a suspended context');
+  engine.dispose();
+});
+
+test('element fallback applies the clip envelope before play starts', () => {
+  FakeAudio.created = [];
+  const clock = { value: 0 };
+  const project = singleClipProject({
+    gainDb: 0,
+    fadeIn: { duration: 1, curve: 'linear' },
+  });
+  const engine = elementEngine(clock);
+  engine.setProject(project);
+  engine.startPage(project, project.pages[0], { includeGlobal: false });
+  const voice = FakeAudio.created[0];
+  assert.equal(voice.volumeAtPlay, 0, 'play() must never start at full volume before the fade');
+  engine.dispose();
+});
+
+test('loadedmetadata seeks by elapsed playback and wraps looped media without an asset duration', () => {
+  FakeAudio.created = [];
+  const listeners = new Map<string, Array<() => void>>();
+  class SeekingFakeAudio extends FakeAudio {
+    readyState = 0;
+    duration = 2.5;
+    addEventListener(type: string, handler: () => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(handler);
+      listeners.set(type, list);
+    }
+  }
+  const clock = { value: 0 };
+  const project = validateProject({
+    schemaVersion: 1,
+    id: 'loop-seek',
+    name: '循环定位',
+    revision: 0,
+    width: 800,
+    height: 600,
+    startPageId: 'p1',
+    pages: [
+      page('p1', 'P1', {
+        audioTracks: [{ id: 'at-main', name: '主', muted: false }],
+        audioClips: [
+          clip({
+            id: 'clip-loop',
+            trackId: 'at-main',
+            assetId: 'a',
+            startAt: 0,
+            duration: 5,
+            offset: 3.5,
+            loop: true,
+          }),
+        ],
+      }),
+    ],
+    assets: [{ ...audioAsset('a', 20), duration: 0 }],
+  });
+  const engine = new AudioPlaybackEngine({
+    mode: 'element',
+    autoTick: false,
+    now: () => clock.value,
+    resolveAssetUrl: (_project, id) => 'asset://' + id,
+    createAudio: () => new SeekingFakeAudio() as unknown as HTMLAudioElement,
+  });
+  engine.setProject(project);
+  engine.startLocal(project.pages[0], 0, 1);
+  const audio = FakeAudio.created[0];
+  audio.currentTime = 0;
+  clock.value = 1;
+  for (const fn of listeners.get('loadedmetadata') ?? []) fn();
+  approx(audio.currentTime, 2, 'seek target adds elapsed time and wraps by element.duration');
+  engine.dispose();
+});
+
+test('a failed global voice start clears the channel state', () => {
+  FakeAudio.created = [];
+  const clock = { value: 0 };
+  const project = engineProject();
+  const engine = new AudioPlaybackEngine({
+    mode: 'element',
+    autoTick: false,
+    now: () => clock.value,
+    resolveAssetUrl: (_project, id) => (id === 'b' ? '' : 'asset://' + id),
+    createAudio: () => new FakeAudio() as unknown as HTMLAudioElement,
+  });
+  engine.setProject(project);
+  engine.startPage(project, project.pages[0], { includeGlobal: true });
+  clock.value = 0.4;
+  engine.pump();
+  assert.equal(engine.channel('bgm').playing, true);
+
+  clock.value = 5;
+  engine.startPage(project, project.pages[2], { includeGlobal: true });
+  const snapshot = engine.channel('bgm');
+  assert.equal(snapshot.playing, false);
+  assert.equal(snapshot.cueId, null);
+  assert.equal(snapshot.assetId, null);
+  engine.dispose();
+});
+
+test('reapplyGlobal accepts a fresh project/page snapshot while playing', () => {
+  FakeAudio.created = [];
+  const clock = { value: 0 };
+  const project = engineProject();
+  const engine = elementEngine(clock);
+  engine.setProject(project);
+  engine.startPage(project, project.pages[0], { includeGlobal: true });
+  clock.value = 0.4;
+  engine.pump();
+  const createdBefore = FakeAudio.created.length;
+
+  const updated = structuredClone(project);
+  updated.pages[0].globalAudio = { bgm: { cueId: 'cue-b' } };
+  const next = validateProject(updated);
+  engine.setProject(next);
+  engine.reapplyGlobal(next, next.pages[0]);
+  assert.equal(engine.channel('bgm').cueId, 'cue-b');
+  assert.equal(engine.channel('bgm').assetId, 'b');
+  assert.equal(FakeAudio.created.length, createdBefore + 1);
   engine.dispose();
 });

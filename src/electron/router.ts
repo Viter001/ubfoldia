@@ -275,8 +275,7 @@ export class StudioRouter {
       case 'studio-save': {
         this.deps.session.active();
         await saveStudioDraft(this.deps.session.projectRoot, readDraft(payload));
-        // 成功落盘即不再脏；渲染端稍后也会上报 false，主进程先清零避免竞态。
-        this.deps.studioDirty?.reset();
+        // 渲染端的历史决定当前草稿是否仍脏，落盘的版本可能已不是当前版本。
         return undefined;
       }
       case 'studio-delete':
@@ -285,9 +284,7 @@ export class StudioRouter {
         return undefined;
       case 'studio-publish': {
         this.deps.session.active();
-        const result = await this.studioPublisher.publish(payload);
-        this.deps.studioDirty?.reset();
-        return result;
+        return this.studioPublisher.publish(payload);
       }
       case 'studio-open-external': {
         const assetId = payloadString(payload, 'assetId');

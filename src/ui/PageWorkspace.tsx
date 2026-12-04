@@ -183,7 +183,7 @@ export function PageWorkspace({
             track={audioTrack}
             name={project.assets.find((a) => a.id === audioClip.assetId)?.name ?? '缺失音频'}
             time={time}
-            seek={onTime}
+            seek={playback.seek}
             patch={(patch) =>
               onCommand({ type: 'audio.patch', pageId: page.id, clipId: audioClip.id, patch })
             }

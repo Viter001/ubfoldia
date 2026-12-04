@@ -147,7 +147,7 @@ export class StudioPublishService {
       throw error;
     }
 
-    if (mode === 'new' && !saved.linkedAssetId) {
+    if (mode === 'new' && !project.assets.some((asset) => asset.id === saved.linkedAssetId)) {
       try {
         saved = await saveStudioDocumentMetadata(root, { ...saved, linkedAssetId: assetId });
       } catch (error) {

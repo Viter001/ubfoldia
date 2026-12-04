@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { SerialQueue } from '../src/electron/queue.ts';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -95,6 +96,7 @@ async function fixture(
   };
   const watcher = new ExternalWatchService({
     session,
+    queue: new SerialQueue(),
     decoder,
     publish: async (options) => {
       published.push(options);

@@ -308,8 +308,9 @@ export function CommandRibbon({
               </button>
               <button
                 type="button"
-                className="toolbar-btn"
+                className="toolbar-btn studio-compact-action"
                 onClick={onExternalEdit}
+                aria-label="外部编辑"
                 title="用外部程序打开当前图片的源文件并监听保存"
               >
                 <Icon name="arrow-up-right" size={13} />
@@ -317,8 +318,9 @@ export function CommandRibbon({
               </button>
               <button
                 type="button"
-                className="toolbar-btn subtle"
+                className="toolbar-btn subtle studio-compact-action"
                 onClick={onPublish}
+                aria-label="发布到素材库"
                 title="把当前处理稿发布或更新到素材库"
               >
                 <Icon name="image" size={13} />

@@ -127,21 +127,25 @@ async function existingDocDir(
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY']);
 const RENAME_ATTEMPTS = 6;
 
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!code || !RENAME_RETRY_CODES.has(code) || attempt === RENAME_ATTEMPTS - 1) throw error;
+      // Windows 上浏览器或索引器可能短暂占用目标。
+      await new Promise((resolve) => setTimeout(resolve, 15 * 2 ** attempt));
+    }
+  }
+}
+
 async function atomicWrite(file: string, data: Buffer | string): Promise<void> {
   const temp = file + '.' + randomUUID().slice(0, 8) + '.tmp';
   try {
     await writeFile(temp, data);
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await rename(temp, file);
-        return;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (!code || !RENAME_RETRY_CODES.has(code) || attempt === RENAME_ATTEMPTS - 1) throw error;
-        // Windows 上浏览器/索引器可能短暂占用目标；有界重试后仍失败则保留 temp 清理。
-        await new Promise((resolve) => setTimeout(resolve, 15 * 2 ** attempt));
-      }
-    }
+    await renameWithRetry(temp, file);
   } finally {
     await unlink(temp).catch(() => {});
   }
@@ -192,7 +196,7 @@ async function recoverDrafts(base: string) {
       await lstat(live);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
-      await rename(previous, live);
+      await renameWithRetry(previous, live);
       continue;
     }
     await rm(previous, { recursive: true });
@@ -206,8 +210,6 @@ async function containedFile(dir: string, path: string, maxBytes: number) {
   return full;
 }
 async function readTextLimited(file: string): Promise<string> {
-  const info = await stat(file);
-  if (!info.isFile() || info.size > MAX_DOC_BYTES) throw Error('INVALID_STUDIO_DOC');
   return readFile(await containedFile(dirname(file), file, MAX_DOC_BYTES), 'utf8');
 }
 
@@ -378,11 +380,11 @@ async function saveStudioDraftUnlocked(root: string, draft: StudioDraft): Promis
     await mkdir(join(stage, 'paint'));
     for (const write of writes) await writeFile(join(stage, write.file), write.bytes);
     await writeFile(join(stage, 'doc.json'), JSON.stringify(next, null, 2));
-    if (existing) await rename(live, previous);
+    if (existing) await renameWithRetry(live, previous);
     try {
-      await rename(stage, live);
+      await renameWithRetry(stage, live);
     } catch (e) {
-      if (existing) await rename(previous, live);
+      if (existing) await renameWithRetry(previous, live);
       throw e;
     }
     if (existing) await rm(previous, { recursive: true }).catch(() => {});

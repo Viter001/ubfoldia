@@ -17,6 +17,7 @@ export function StudioNumber({
   min,
   max,
   step = 1,
+  precision,
 }: {
   label: string;
   value: number;
@@ -24,9 +25,11 @@ export function StudioNumber({
   min?: number;
   max?: number;
   step?: number;
+  precision?: number;
 }) {
-  const [text, setText] = useState(String(value));
-  useEffect(() => setText(String(value)), [value]);
+  const display = String(precision === undefined ? value : Number(value.toFixed(precision)));
+  const [text, setText] = useState(display);
+  useEffect(() => setText(display), [display]);
   return (
     <StudioField label={label}>
       <input
@@ -42,10 +45,11 @@ export function StudioNumber({
         onBlur={() => {
           const n = Number(text);
           if (text.trim() && Number.isFinite(n)) {
-            const next = Math.max(min ?? -Infinity, Math.min(max ?? Infinity, n));
-            if (next !== value) onChange(next);
+            const bounded = Math.max(min ?? -Infinity, Math.min(max ?? Infinity, n));
+            const next = precision === undefined ? bounded : Number(bounded.toFixed(precision));
+            if (next !== Number(display)) onChange(next);
             setText(String(next));
-          } else setText(String(value));
+          } else setText(display);
         }}
       />
     </StudioField>
@@ -141,12 +145,23 @@ export function StudioLayerInspector({
         value={layer.name}
         onChange={(name) => update({ name: name.trim() || layer.name })}
       />
-      <div className="studio-pairs">
-        {(['x', 'y', 'width', 'height', 'rotation'] as const).map((key, i) => (
+      <div className="studio-pairs studio-transform-fields">
+        {(
+          [
+            ['x', 'X', -100000, 100000],
+            ['y', 'Y', -100000, 100000],
+            ['width', '宽', 0.1, 20000],
+            ['height', '高', 0.1, 20000],
+            ['rotation', '旋转 °', -3600, 3600],
+          ] as const
+        ).map(([key, label, min, max]) => (
           <StudioNumber
             key={key}
-            label={['X', 'Y', '宽', '高', '旋转 °'][i]}
-            min={key === 'width' || key === 'height' ? 1 : undefined}
+            label={label}
+            min={min}
+            max={max}
+            step={0.01}
+            precision={2}
             value={layer[key]}
             onChange={(n) => update({ [key]: n })}
           />
@@ -288,6 +303,7 @@ export function StudioLayerInspector({
             <StudioNumber
               label="圆角"
               min={0}
+              max={1024}
               value={layer.cornerRadius}
               onChange={(cornerRadius) => replace({ ...layer, cornerRadius })}
             />

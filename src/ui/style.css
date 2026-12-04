@@ -3043,6 +3043,17 @@ input[type='color']::-webkit-color-swatch {
 }
 
 /* Responsive compact toolbar: zero horizontal overflow at 1000px / 150% zoom */
+@media (max-width: 1460px) {
+  .workspace-toolbar:has(.studio-compact-action) .workspace-context {
+    flex: none;
+  }
+  .studio-compact-action > span {
+    display: none;
+  }
+  .command-tools:has(.studio-compact-action) > .toolbar-btn {
+    flex-shrink: 0;
+  }
+}
 @media (max-width: 1240px) {
   .workspace-context {
     display: none;

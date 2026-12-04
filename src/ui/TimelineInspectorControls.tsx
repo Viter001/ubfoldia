@@ -1,5 +1,6 @@
 import type { AudioClip, Layer } from '../core/project';
 import { PAGE_TIME_LIMIT } from '../core/project';
+import { MIN_AUDIO_SPLIT_SECONDS } from '../core/audio-effects';
 import { Field } from './RibbonControls';
 import { clamp, finite, roundTime } from './timeline-scale';
 
@@ -52,14 +53,18 @@ export function AudioClipControls({
       <Field
         label="片段时长（秒）"
         type="number"
-        min={0.1}
+        min={MIN_AUDIO_SPLIT_SECONDS}
         max={PAGE_TIME_LIMIT}
         step={0.05}
         value={clip.duration}
         disabled={locked}
         onChange={(value) =>
           onPatch({
-            duration: clamp(roundTime(finite(Number(value)), 0.001), 0.1, PAGE_TIME_LIMIT),
+            duration: clamp(
+              roundTime(finite(Number(value)), 0.001),
+              MIN_AUDIO_SPLIT_SECONDS,
+              PAGE_TIME_LIMIT,
+            ),
           })
         }
       />

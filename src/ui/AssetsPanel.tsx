@@ -722,7 +722,7 @@ export function AssetsPanel(p: Props) {
               {action.kind === 'refs' && !pages.size && !cueRefs.length && (
                 <p>{missing.has(item.id) ? '素材缺失。' : ''}尚无页面或音频卡引用</p>
               )}
-              {action.kind === 'refs' &&
+              {(action.kind === 'refs' || action.kind === 'delete') &&
                 cueRefs.map((cue) => (
                   <p key={cue.cueId} className="assets-cue-ref">
                     正被全局音频卡「{cue.cueName}」使用

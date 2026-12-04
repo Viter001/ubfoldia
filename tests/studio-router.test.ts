@@ -114,7 +114,11 @@ test('router studio-list/open/save/delete operate on the open project', async (t
   const f = await fixture(t);
   assert.deepEqual(await f.router.handle('studio-list'), []);
   assert.equal(await f.router.handle('studio-save', draft()), undefined);
-  assert.equal(f.resets.count, 1, 'a successful save clears the dirty flag');
+  assert.equal(
+    f.resets.count,
+    0,
+    'only the renderer knows whether edits made during a save remain',
+  );
   const list = await f.router.handle('studio-list');
   assert.deepEqual(
     list.map((item) => item.id),

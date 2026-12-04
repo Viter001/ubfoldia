@@ -106,6 +106,31 @@ try {
       (await window.studio.invoke('state')).value.project.pages[0].globalAudio?.bgm?.override ===
       'duck',
   );
+  // A number draft must accept a leading minus and commit the clamped dB.
+  const duckInput = page.getByLabel('全局 BGM 压低分贝');
+  await duckInput.click();
+  await duckInput.press('Control+a');
+  await duckInput.press('Backspace');
+  await duckInput.pressSequentially('-15');
+  assert.equal(await duckInput.inputValue(), '-15');
+  await duckInput.press('Enter');
+  await waitForPredicate(
+    page,
+    async () =>
+      (await window.studio.invoke('state')).value.project.pages[0].globalAudio?.bgm?.duckDb === -15,
+  );
+  // Re-clicking the already-selected follow button must not create an undo step.
+  const follow = button('全局 BGM 跟随');
+  await follow.click();
+  await waitForPredicate(
+    page,
+    async () =>
+      (await window.studio.invoke('state')).value.project.pages[0].globalAudio?.bgm?.override ===
+      'follow',
+  );
+  const followRevision = (await snapshot()).project.revision;
+  await follow.click();
+  assert.equal((await snapshot()).project.revision, followRevision);
   const clip = page.getByTestId('timeline-audio-clip').first();
   await clip.focus();
   await clip.press('Enter');
@@ -136,6 +161,40 @@ try {
   );
   await clipRow.focus();
   await clipRow.press('Enter');
+  // Solo switch and the fade-out corner handle are real pointer interactions.
+  const solo = page.getByRole('button', { name: /^(关闭)?独奏音频轨 1$/ });
+  await solo.click();
+  await waitForPredicate(
+    page,
+    async () =>
+      (await window.studio.invoke('state')).value.project.pages[0].audioTracks[0].solo === true,
+  );
+  assert.equal(await solo.getAttribute('aria-pressed'), 'true');
+  await solo.click();
+  await waitForPredicate(
+    page,
+    async () =>
+      (await window.studio.invoke('state')).value.project.pages[0].audioTracks[0].solo !== true,
+  );
+  const fadeHandle = clipRow.locator('[data-fade-handle="out"]');
+  const fadeBox = await fadeHandle.boundingBox();
+  assert.ok(fadeBox, '淡出角拖手应可见');
+  const initialFade = target.fadeOut?.duration ?? 0;
+  await page.mouse.move(fadeBox.x + fadeBox.width / 2, fadeBox.y + fadeBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(fadeBox.x + fadeBox.width / 2 - 60, fadeBox.y + fadeBox.height / 2, {
+    steps: 8,
+  });
+  await page.mouse.up();
+  await waitForPredicate(
+    page,
+    async ({ id, initial }) => {
+      const state = (await window.studio.invoke('state')).value;
+      const clip = state.project.pages[0].audioClips.find((c) => c.id === id);
+      return (clip?.fadeOut?.duration ?? 0) > initial + 0.01;
+    },
+    { id: target.id, initial: initialFade },
+  );
   const clock = page.getByTestId('timeline-timecode');
   await clock.fill(String(target.startAt + 0.5));
   await clock.press('Enter');

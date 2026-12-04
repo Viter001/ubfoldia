@@ -253,14 +253,7 @@ export function studioDocToSourceTransform(
   const inverse = invertMatrix(studioLayerMatrix(layer));
   const scaleX = rect.width / Math.max(1e-6, layer.width);
   const scaleY = rect.height / Math.max(1e-6, layer.height);
-  return {
-    a: inverse.a * scaleX,
-    b: inverse.b * scaleX,
-    c: inverse.c * scaleY,
-    d: inverse.d * scaleY,
-    e: inverse.e * scaleX + rect.x,
-    f: inverse.f * scaleY + rect.y,
-  };
+  return composeMatrix({ a: scaleX, b: 0, c: 0, d: scaleY, e: rect.x, f: rect.y }, inverse);
 }
 
 /** Affine mapping the mask's source pixels to document pixels (selection erase). */
@@ -301,8 +294,8 @@ export function adjustmentsFilter(adjustments: StudioAdjustments | undefined): s
     parts.push('saturate(' + (1 + (temperature / 100) * 0.35) + ')');
   } else if (temperature < 0) {
     const amount = -temperature / 100;
-    parts.push('sepia(' + amount * 0.5 + ')');
-    parts.push('hue-rotate(180deg)');
+    // Apply the complementary tint while preserving the original hues near zero.
+    parts.push('invert(1) sepia(' + amount * 0.5 + ') invert(1)');
     parts.push('saturate(' + (1 - amount * 0.15) + ')');
   }
   return parts.length ? parts.join(' ') : 'none';
@@ -426,6 +419,8 @@ export function solveStudioResize(
   const threshold = finite(options.snapThresholdPage ?? 0);
   // Axis-aligned edges can snap directly; rotated boxes keep their own axes.
   if (targets && threshold > 0 && Math.abs(angle) < 1e-6) {
+    const rightEdge = signX * flipX > 0;
+    const bottomEdge = signY * flipY > 0;
     const nearest = (value: number, lines: SnapTargets['vertical']) => {
       let best: { at: number; line: (typeof lines)[number] } | null = null;
       for (const line of lines) {
@@ -437,10 +432,10 @@ export function solveStudioResize(
       return best;
     };
     if (horizontal) {
-      const edgeX = movesRight ? patch.x! + patch.width! : patch.x!;
+      const edgeX = rightEdge ? patch.x! + patch.width! : patch.x!;
       const snap = nearest(edgeX, targets.vertical);
       if (snap) {
-        if (movesRight) patch.width = round2(Math.max(minSize, snap.at - patch.x!));
+        if (rightEdge) patch.width = round2(Math.max(minSize, snap.at - patch.x!));
         else {
           const right = patch.x! + patch.width!;
           patch.x = round2(snap.at);
@@ -455,10 +450,10 @@ export function solveStudioResize(
       }
     }
     if (vertical) {
-      const edgeY = movesBottom ? patch.y! + patch.height! : patch.y!;
+      const edgeY = bottomEdge ? patch.y! + patch.height! : patch.y!;
       const snap = nearest(edgeY, targets.horizontal);
       if (snap) {
-        if (movesBottom) patch.height = round2(Math.max(minSize, snap.at - patch.y!));
+        if (bottomEdge) patch.height = round2(Math.max(minSize, snap.at - patch.y!));
         else {
           const bottom = patch.y! + patch.height!;
           patch.y = round2(snap.at);
@@ -715,18 +710,15 @@ export class StudioRenderer {
   ): HTMLCanvasElement {
     const width = clamp(Math.round(crop.width), 1, DEFAULT_SURFACE_LIMIT);
     const height = clamp(Math.round(crop.height), 1, DEFAULT_SURFACE_LIMIT);
-    const key =
-      asset.version +
-      ':' +
-      Math.round(crop.x) +
-      ',' +
-      Math.round(crop.y) +
-      ',' +
-      width +
-      ',' +
-      height +
-      ':' +
-      mask.revision;
+    const key = JSON.stringify([
+      layer.assetId,
+      asset.version,
+      crop.x,
+      crop.y,
+      crop.width,
+      crop.height,
+      mask.revision,
+    ]);
     const cached = this.surfaces.get(layer.id);
     if (cached && cached.key === key) return cached.canvas;
     // Reuse the same offscreen canvas while painting so a live stroke does not
@@ -743,7 +735,19 @@ export class StudioRenderer {
     ctx.clearRect(0, 0, width, height);
     ctx.drawImage(asset.image, crop.x, crop.y, crop.width, crop.height, 0, 0, width, height);
     ctx.globalCompositeOperation = 'destination-in';
-    ctx.drawImage(mask.canvas, 0, 0, mask.width, mask.height, 0, 0, width, height);
+    const scaleX = mask.width / asset.width;
+    const scaleY = mask.height / asset.height;
+    ctx.drawImage(
+      mask.canvas,
+      crop.x * scaleX,
+      crop.y * scaleY,
+      crop.width * scaleX,
+      crop.height * scaleY,
+      0,
+      0,
+      width,
+      height,
+    );
     this.surfaces.set(layer.id, { key, canvas });
     return canvas;
   }

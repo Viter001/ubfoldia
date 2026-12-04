@@ -88,8 +88,7 @@ export function registerStudioIpc(options: {
       if (typeof action === 'string' && FLUSH_ACTIONS.has(action)) await options.flusher.flush();
       // 处理稿保存成功后宿主还会刷新 studio-list；两者都必须绕过被离开任务占用的队列。
       const bypassQueue =
-        typeof action === 'string' &&
-        action.startsWith('studio-') &&
+        (action === 'studio-save' || action === 'studio-list') &&
         options.studioSavePending?.() === true;
       const value = bypassQueue
         ? await options.router.dispatch(action, payload)

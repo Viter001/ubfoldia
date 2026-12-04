@@ -9,8 +9,14 @@ import {
   selectedAudioClipId,
   timelineSplitState,
 } from '../src/ui/PageTimeline.tsx';
-import { focusAudioCue } from '../src/ui/TimelineGlobalAudio.tsx';
+import { commitDuckDbDraft, focusAudioCue } from '../src/ui/TimelineGlobalAudio.tsx';
 import { setGlobalAudioPreviewEnabled } from '../src/ui/global-audio-preview.ts';
+import { computeClipGesturePreview, type Gesture } from '../src/ui/timeline-gestures.ts';
+import {
+  audioCueCenter,
+  clampAudioCuePatch,
+  mergeAudioFlowNodes,
+} from '../src/ui/audio-flow-model.ts';
 
 const audio: Asset = {
   id: 'audio-timeline',
@@ -224,6 +230,132 @@ test('selectedAudioClipId reports a valid primary audio clip and clears for ever
   assert.equal(selectedAudioClipId(page, { kind: 'audio', id: 'missing' }), '');
   assert.equal(selectedAudioClipId(page, { kind: 'layer', id: 'layer' }), '');
   assert.equal(selectedAudioClipId(page, null), '');
+});
+
+function audioGesture(page: Page, clipId: string, mode: 'trim-start' | 'trim-end'): Gesture {
+  const clip = page.audioClips.find((item) => item.id === clipId)!;
+  return {
+    refs: [{ kind: 'audio', id: clipId }],
+    kind: 'audio',
+    id: clipId,
+    mode,
+    startX: 0,
+    startY: 0,
+    pps: 100,
+    originalStart: clip.startAt,
+    originalEnd: clip.startAt + clip.duration,
+    originalTrackId: clip.trackId,
+    offset: clip.offset,
+    loop: true,
+    assetDuration: 8,
+    openEnded: false,
+    moved: false,
+    preview: {
+      kind: 'audio',
+      id: clipId,
+      trackId: clip.trackId,
+      start: clip.startAt,
+      end: clip.startAt + clip.duration,
+      offset: clip.offset,
+    },
+  };
+}
+
+test('audio edge gestures stop at the 0.05s minimum piece instead of 0.1s', () => {
+  const { service, clipId } = sampleWithClip();
+  const page = service.project.pages[0];
+  const trimStart = computeClipGesturePreview({
+    page,
+    duration: 10,
+    time: 2,
+    snapEnabled: false,
+    cssPx: 1,
+    gesture: audioGesture(page, clipId, 'trim-start'),
+    clientX: 1000,
+    hoveredTrackId: null,
+  });
+  assert.ok(trimStart);
+  assert.ok(
+    Math.abs(trimStart!.preview.start - 4.95) < 1e-9,
+    'left trim keeps a legal 0.05s piece, got ' + trimStart!.preview.start,
+  );
+
+  const trimEnd = computeClipGesturePreview({
+    page,
+    duration: 10,
+    time: 2,
+    snapEnabled: false,
+    cssPx: 1,
+    gesture: audioGesture(page, clipId, 'trim-end'),
+    clientX: -1000,
+    hoveredTrackId: null,
+  });
+  assert.ok(trimEnd);
+  assert.ok(
+    Math.abs(trimEnd!.preview.end - 1.05) < 1e-9,
+    'right trim keeps a legal 0.05s piece, got ' + trimEnd!.preview.end,
+  );
+});
+
+test('audio flow geometry clamps to schema and keeps drag/resize state', () => {
+  assert.deepEqual(clampAudioCuePatch({ x: Number.NaN, y: Infinity, width: 9999 }), {
+    x: 0,
+    y: 0,
+    width: 2400,
+  });
+  assert.deepEqual(clampAudioCuePatch({ width: 10, volumeDb: -100, fadeIn: 99 }), {
+    width: 180,
+    volumeDb: -60,
+    fadeIn: 15,
+  });
+  assert.deepEqual(audioCueCenter({ x: 100, y: 20, width: 320 }), { x: 260, y: 60 });
+  assert.deepEqual(audioCueCenter({ x: 100, y: 20, width: 320 }, 640), { x: 420, y: 60 });
+
+  type TestNode = {
+    id: string;
+    position: { x: number; y: number };
+    width?: number;
+    measured?: { width?: number; height?: number };
+    dragging?: boolean;
+    data: { label: string };
+  };
+  const current: TestNode[] = [
+    {
+      id: 'cue',
+      position: { x: 50, y: 70 },
+      width: 500,
+      measured: { width: 500, height: 80 },
+      dragging: true,
+      data: { label: 'old' },
+    },
+    { id: 'page', position: { x: 0, y: 0 }, data: { label: 'old' } },
+  ];
+  const initial: TestNode[] = [
+    {
+      id: 'cue',
+      position: { x: 10, y: 10 },
+      width: 320,
+      data: { label: 'new' },
+    },
+    { id: 'page', position: { x: 30, y: 40 }, data: { label: 'new' } },
+  ];
+  const merged = mergeAudioFlowNodes(current, initial);
+  assert.equal(merged[0].position.x, 50, 'a dragging card keeps its live position');
+  assert.equal(merged[0].width, 500);
+  assert.deepEqual(merged[0].measured, { width: 500, height: 80 });
+  assert.deepEqual(merged[0].data, { label: 'new' });
+  assert.equal(merged[1].position.x, 30, 'page nodes follow the project');
+  assert.equal(merged.length, 2);
+});
+
+test('duck dB draft keeps minus/empty input while typing and clamps on commit', () => {
+  assert.equal(commitDuckDbDraft('-', -8), -8);
+  assert.equal(commitDuckDbDraft('', -8), -8);
+  assert.equal(commitDuckDbDraft('  ', -8), -8);
+  assert.equal(commitDuckDbDraft('-12.6', -8), -13);
+  assert.equal(commitDuckDbDraft('-100', -8), -40);
+  assert.equal(commitDuckDbDraft('5', -8), 0);
+  assert.equal(commitDuckDbDraft('abc', -8), -8);
 });
 
 test('jump and preview session events expose the runtime contract', () => {

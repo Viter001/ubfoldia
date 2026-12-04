@@ -271,7 +271,23 @@ test('source geometry respects non-destructive crop', () => {
   close(roundTrip.y, sourcePoint.y, 0.01);
 });
 
-test('rotated layer bounds and handles follow the centre transform', () => {
+test('rotated and flipped crop maps document coordinates to source pixels', () => {
+  const image: StudioImageLayer = {
+    ...imageLayer('rotated', 'asset', 15, 35, 100, 50),
+    rotation: 90,
+    flipX: true,
+    crop: { left: 0.25, top: 0.25, right: 0.75, bottom: 0.75 },
+  };
+  const asset = { width: 400, height: 100 };
+  const transform = studioDocToSourceTransform(image, asset);
+  // The layer's top-left maps to (90, 110) and its centre to (65, 60).
+  close(transform.a * 90 + transform.c * 110 + transform.e, 100);
+  close(transform.b * 90 + transform.d * 110 + transform.f, 25);
+  close(transform.a * 65 + transform.c * 60 + transform.e, 200);
+  close(transform.b * 65 + transform.d * 60 + transform.f, 50);
+});
+
+test('rotated layer bounds follow the centre transform', () => {
   const layer: StudioLayer = { ...imageLayer('a', 'asset', 0, 0, 100, 50), rotation: 90 };
   const aabb = studioLayerAabb(layer);
   close(aabb.x, 25);
@@ -374,6 +390,16 @@ test('hidden and transparent layers are skipped', () => {
   assert.equal(recorder(ctx).calls.filter((call) => call.op === 'drawImage').length, 1);
 });
 
+test('small negative temperatures do not rotate the original hues by 180 degrees', () => {
+  const cold = (temperature: number) =>
+    adjustmentsFilter({
+      ...defaultAdjustments(),
+      temperature,
+    });
+  assert.doesNotMatch(cold(-1), /hue-rotate\(180deg\)/);
+  assert.notEqual(cold(-1), cold(-80));
+});
+
 test('missing assets render a labelled placeholder', () => {
   const doc = makeDoc([imageLayer('a', 'gone', 0, 0, 100, 100)]);
   const ctx = context();
@@ -384,7 +410,12 @@ test('missing assets render a labelled placeholder', () => {
 });
 
 test('masked images composite image and mask into an offscreen surface', () => {
-  const doc = makeDoc([{ ...imageLayer('a', 'asset', 0, 0, 100, 100), hasMask: true }]);
+  const layer: StudioImageLayer = {
+    ...imageLayer('a', 'asset', 0, 0, 100, 100),
+    hasMask: true,
+    crop: { left: 0.25, top: 0.25, right: 0.75, bottom: 0.75 },
+  };
+  const doc = makeDoc([layer]);
   const inner = context();
   const factory = (width: number, height: number) =>
     ({
@@ -407,6 +438,12 @@ test('masked images composite image and mask into an offscreen surface', () => {
     innerCalls.some(
       (call) => call.op === 'drawImage' && call.state.globalCompositeOperation === 'destination-in',
     ),
+  );
+  assert.deepEqual(
+    innerCalls.find(
+      (call) => call.op === 'drawImage' && call.state.globalCompositeOperation === 'destination-in',
+    )?.args,
+    [maskCanvas, 25, 25, 50, 50, 0, 0, 50, 50],
   );
   assert.ok(recorder(ctx).calls.some((call) => call.op === 'drawImage'));
 });

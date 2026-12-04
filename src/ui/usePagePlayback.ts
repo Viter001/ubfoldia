@@ -18,6 +18,41 @@ import { clamp, timelineExtent } from './timeline-scale';
 export const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4] as const;
 export type PlaybackRate = (typeof PLAYBACK_RATES)[number];
 
+/** Compact signature of the live local mix: mute, solo and the track fader. */
+function pageAudioMixSignature(page: Page): string {
+  return JSON.stringify({
+    tracks: page.audioTracks.map((track) => ({
+      id: track.id,
+      muted: track.muted === true,
+      solo: track.solo === true,
+      gainDb: track.gainDb ?? 0,
+    })),
+    clips: page.audioClips,
+  });
+}
+
+/** Compact signature of the global cards and this page's override slot. */
+function projectGlobalAudioSignature(project: Project): string {
+  return JSON.stringify({
+    cues: project.audioCues.map((cue) => ({
+      id: cue.id,
+      channel: cue.channel,
+      mode: cue.mode,
+      assetId: cue.assetId,
+      volumeDb: cue.volumeDb,
+      loop: cue.loop,
+      fadeIn: cue.fadeIn,
+      fadeOut: cue.fadeOut,
+      crossfade: cue.crossfade,
+    })),
+    routes: project.pages.map((page) => [
+      page.id,
+      page.globalAudio ?? null,
+      page.exits.map((exit) => exit.target),
+    ]),
+  });
+}
+
 export type PagePlayback = {
   time: number;
   duration: number;
@@ -67,6 +102,11 @@ export function usePagePlayback({
   onTimeRef.current = onTime;
 
   const engineRef = useRef<AudioPlaybackEngine | null>(null);
+  const audioMixRef = useRef<{
+    pageId: string;
+    global: string;
+    tracks: string;
+  } | null>(null);
   const globalPreviewRef = useRef(readGlobalAudioPreviewEnabled());
   const getAudioEngine = useCallback(() => {
     if (!engineRef.current) {
@@ -129,6 +169,11 @@ export function usePagePlayback({
       inheritedGlobal: true,
       includeGlobal: globalPreviewRef.current,
     });
+    audioMixRef.current = {
+      pageId: page.id,
+      global: projectGlobalAudioSignature(project),
+      tracks: pageAudioMixSignature(page),
+    };
     const started = performance.now();
     let frame = 0;
     const tick = (now: number) => {
@@ -150,7 +195,35 @@ export function usePagePlayback({
     // `timeRef` supplies the clock origin at play/rate-change time; ticking must not
     // restart the effect. The engine is a ref so its onError closure stays stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, playing, duration, rate, project.id, page.id]);
+  }, [enabled, playing, rate, project.id, page.id]);
+
+  // While the clock runs, keep the engine pointed at the latest snapshots and
+  // push mute/solo/fader or global-card edits through without restarting the
+  // transport. Local clips restart at the current page time only for mix edits.
+  useEffect(() => {
+    if (!enabled || !playing) return;
+    const audio = engineRef.current;
+    if (!audio) return;
+    const global = projectGlobalAudioSignature(project);
+    const tracks = pageAudioMixSignature(page);
+    const previous = audioMixRef.current;
+    if (!previous || previous.pageId !== page.id) {
+      // A page/project switch is handled by the play-start effect; do not
+      // resurrect the previous page's audio from this update pass.
+      audioMixRef.current = { pageId: page.id, global, tracks };
+      return;
+    }
+    audio.setProject(project);
+    if (previous.tracks !== tracks) {
+      audio.startLocal(page, timeRef.current, rate);
+    }
+    if (previous.tracks !== tracks || previous.global !== global) {
+      audio.reapplyGlobal(project, page);
+    }
+    audioMixRef.current = { pageId: page.id, global, tracks };
+    // The clock and engine refs are intentionally read live; only real snapshot
+    // or mix changes should re-settle the audio graph.
+  }, [enabled, playing, project, page, rate]);
 
   const pause = useCallback(() => {
     setPlaying(false);

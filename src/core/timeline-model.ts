@@ -131,12 +131,20 @@ export function audioTrackMuted(page: Page, trackId: string): boolean {
   return page.audioTracks.find((track) => track.id === trackId)?.muted ?? false;
 }
 
-/** A disabled clip or muted track keeps its slot but never sounds. */
+/** True when the track is neither muted nor excluded by another solo track. */
+export function audioTrackAudible(page: Page, trackId: string): boolean {
+  const track = page.audioTracks.find((item) => item.id === trackId);
+  if (track?.muted) return false;
+  const hasSolo = page.audioTracks.some((item) => item.solo === true);
+  return !hasSolo || track?.solo === true;
+}
+
+/** A disabled clip, a muted track or a non-solo track during solo never sounds. */
 export function audioClipPlayable(
   page: Page,
   clip: Pick<AudioClip, 'trackId' | 'enabled'>,
 ): boolean {
-  return clip.enabled && !audioTrackMuted(page, clip.trackId);
+  return clip.enabled && audioTrackAudible(page, clip.trackId);
 }
 
 export function objectTrackIndex(page: Page, trackId: string): number {

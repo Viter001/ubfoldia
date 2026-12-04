@@ -342,9 +342,15 @@ export class AudioPlaybackEngine {
     this.stopTickIfIdle();
   }
 
-  /** Re-settles the persistent global channels for the current page. */
-  reapplyGlobal(): void {
-    if (!this.page || !this.project || this.disposed) return;
+  /**
+   * Re-settles the persistent global channels for the current page. The editor
+   * passes its latest immutable project/page snapshots during playback so the
+   * live channels never read the state captured when play began.
+   */
+  reapplyGlobal(project?: Project, page?: Page): void {
+    if (project) this.project = project;
+    if (page) this.page = page;
+    if (!this.page || !this.project || this.disposed || !this.globalAudioEnabled) return;
     this.applyGlobalPage(this.page, true);
   }
 
@@ -426,7 +432,12 @@ export class AudioPlaybackEngine {
   }
 
   private ensureMaster(): { context: AudioContext; master: GainNode } | null {
-    if (this.context && this.master) return { context: this.context, master: this.master };
+    if (this.context && this.master) {
+      // Browsers may suspend the shared context after a call/background tab.
+      // Cached graph nodes stay valid, but the context must be resumed again.
+      if (this.context.state === 'suspended') void this.context.resume().catch(() => {});
+      return { context: this.context, master: this.master };
+    }
     if (this.webAudioBlocked) return null;
     const context = this.options.createContext
       ? this.options.createContext()
@@ -470,6 +481,9 @@ export class AudioPlaybackEngine {
     element.preload = 'auto';
     if (rate !== 1) element.playbackRate = rate;
     element.muted = this.muted;
+    // The HTMLAudio fallback needs a silent start until the sampled envelope is
+    // applied below; a media-element source ignores this volume on Web Audio.
+    if (!this.supportsWebAudio(url)) element.volume = 0;
     return element;
   }
 
@@ -491,7 +505,11 @@ export class AudioPlaybackEngine {
     const assetLength = asset.duration && asset.duration > 0 ? asset.duration : 0;
     const seekOffset =
       offset > 0 ? (clip.loop && assetLength > 0 ? offset % assetLength : offset) : 0;
-    element.currentTime = seekOffset;
+    try {
+      element.currentTime = seekOffset;
+    } catch {
+      // Some media rejects a seek before metadata; loadedmetadata retries below.
+    }
     const voice: Voice = {
       kind: 'clip',
       element,
@@ -515,9 +533,21 @@ export class AudioPlaybackEngine {
       element.addEventListener(
         'loadedmetadata',
         () => {
-          if (this.clips.has(voice) && Math.abs(element.currentTime - seekOffset) > 0.05) {
+          if (!this.clips.has(voice)) return;
+          const elapsed = (this.now() - voice.originNow) * voice.rate;
+          let target = seekOffset + Math.max(0, elapsed);
+          if (clip.loop) {
+            const mediaLength =
+              assetLength > 0
+                ? assetLength
+                : Number.isFinite(element.duration) && element.duration > 0
+                  ? element.duration
+                  : 0;
+            if (mediaLength > 0) target = target % mediaLength;
+          }
+          if (Math.abs(element.currentTime - target) > 0.05) {
             try {
-              element.currentTime = seekOffset;
+              element.currentTime = target;
             } catch {
               // Ignore unseekable media.
             }
@@ -536,10 +566,12 @@ export class AudioPlaybackEngine {
       }, delay);
       session.timers.add(voice.stopTimer);
     }
+    // Apply the sampled fade/gain before play so a silent head never leaks one
+    // full-volume frame in the file:// element fallback.
+    this.applyClipSample(voice, start);
     element.play().catch(() => {
       if (!this.disposed) this.options.onError?.('无法播放素材：' + asset.name);
     });
-    this.applyClipSample(voice, start);
     this.scheduleTick();
   }
 
@@ -670,6 +702,13 @@ export class AudioPlaybackEngine {
         if (resolution.kind === 'direct' || resolution.kind === 'inherited') cue = resolution.cue;
         else if (resolution.kind === 'ambiguous') cue = resolution.candidates[0]?.cue ?? null;
       }
+      if (inherited && !cue && slot.override !== 'ignore') {
+        // A single-page preview is resolved from the current graph. A card
+        // removed during editing cannot keep playing as if it were inherited.
+        this.fadeOutChannel(channel, 0.25);
+        this.channels[channel] = { voice: null, cueId: null, assetId: null, baseDb: 0 };
+        continue;
+      }
       this.settleChannel(channel, slot, cue);
     }
   }
@@ -704,7 +743,10 @@ export class AudioPlaybackEngine {
       const previous = state.voice;
       if (previous) this.fadeOutVoice(previous, cue.crossfade);
       const voice = this.startGlobalVoice(cue, 0);
-      if (!voice) return;
+      if (!voice) {
+        this.channels[channel] = { voice: null, cueId: null, assetId: null, baseDb: 0 };
+        return;
+      }
       this.rampVoice(voice, targetGain, previous ? cue.crossfade : cue.fadeIn);
       this.channels[channel] = {
         voice,

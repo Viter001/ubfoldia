@@ -41,7 +41,7 @@ import {
   setGlobalAudioPreviewEnabled,
   subscribeGlobalAudioPreview,
 } from './global-audio-preview';
-import { canSplitAudioClip } from '../core/audio-effects';
+import { canSplitAudioClip, MIN_AUDIO_SPLIT_SECONDS } from '../core/audio-effects';
 import { uniformShift } from './timeline-move';
 import { assetURL } from './api';
 import type { LayerPatch } from './TimelineInspectorControls';
@@ -986,7 +986,8 @@ export function PageTimeline({
       return;
     }
     const start = clamp(roundTime(preview.start, 0.001), 0, PAGE_TIME_LIMIT);
-    const end = clamp(roundTime(preview.end, 0.001), start + MIN_CLIP_SECONDS, PAGE_TIME_LIMIT);
+    const minimum = gesture.kind === 'audio' ? MIN_AUDIO_SPLIT_SECONDS : MIN_CLIP_SECONDS;
+    const end = clamp(roundTime(preview.end, 0.001), start + minimum, PAGE_TIME_LIMIT);
     if (gesture.kind === 'layer') {
       const patch: LayerPatch = { appearAt: start, trackId: preview.trackId };
       const openEndedMove = gesture.mode === 'move' && gesture.openEnded;
@@ -1005,7 +1006,7 @@ export function PageTimeline({
       startAt: start,
     };
     if (gesture.mode !== 'move') {
-      patch.duration = Math.max(MIN_CLIP_SECONDS, end - start);
+      patch.duration = Math.max(MIN_AUDIO_SPLIT_SECONDS, end - start);
       patch.offset = Math.max(0, roundTime(preview.offset ?? gesture.offset, 0.001));
     }
     const sameTrack = preview.trackId === gesture.originalTrackId;
@@ -1409,6 +1410,14 @@ export function PageTimeline({
         refs.length === 1 && refs[0].kind === 'audio'
           ? page.audioClips.find((item) => item.id === refs[0].id)
           : undefined;
+      if (audio && onOpenEffects)
+        actions.push({
+          label: '在效果控件中编辑',
+          run: () => {
+            selectAudioClip(audio);
+            onOpenEffects();
+          },
+        });
       if (audio)
         actions.push({
           label: '在播放头处剪开',

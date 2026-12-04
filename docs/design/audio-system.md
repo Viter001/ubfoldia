@@ -188,8 +188,8 @@ type AudioTrackExtension = {
 
 ### 4.2 单页编辑态预览与「从当前页预览」的继承推导
 纯函数 `resolvePageGlobalAudio(project, pageId, channel)`（位于 `src/core/audio-effects.ts`）：
-1. 本页显式绑定了 `cueId` → 返回 `{ kind: 'direct', cue, slot }`；
-2. 本页未绑定 `cueId` → 沿全书 `pages[*].exits` 反向查找上游到达本页的路径上最近一次显式分配的音频卡：
+1. 本页设为 `ignore` → 返回 `{ kind: 'none', slot }`。其余情况下，本页显式绑定 `cueId` → 返回 `{ kind: 'direct', cue, slot }`。
+2. 本页未绑定 `cueId` → 沿 `pages[*].exits` 反向查找来路上最近分配的音频卡。经过 `ignore` 页时停止搜索该分支，遇到已访问的页面则跳过。
    - 若所有可达上游收敛到同一张卡 → 返回 `{ kind: 'inherited', cue, fromPageName, slot }`（在单页编辑预览与「从当前页预览」中直接按该继承曲起播，并提示“沿用自《某某页》”）；
    - 若多条上游分支带入不同曲目 → 返回 `{ kind: 'ambiguous', candidates, slot }`（时间线全局轨清晰提示“多分支汇合：播放时按实际来路续播”，单页试听默认取首个候选或允许作者临时切试听项）；
    - 若上游全程无配乐 → 返回 `{ kind: 'none', slot }`。

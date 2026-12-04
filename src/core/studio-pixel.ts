@@ -35,8 +35,8 @@ function clampUnit(value: number): number {
 }
 
 export function createCoverage(width: number, height: number): Coverage {
-  const w = Math.max(0, Math.round(width));
-  const h = Math.max(0, Math.round(height));
+  const w = Math.max(0, Math.round(finite(width)));
+  const h = Math.max(0, Math.round(finite(height)));
   return { width: w, height: h, data: new Uint8Array(w * h) };
 }
 
@@ -54,8 +54,8 @@ export function isEmptyCoverage(coverage: Coverage): boolean {
 export function coverageAt(coverage: Coverage, x: number, y: number): number {
   const px = Math.floor(x);
   const py = Math.floor(y);
-  if (px < 0 || py < 0 || px >= coverage.width || py >= coverage.height) return 0;
-  return coverage.data[py * coverage.width + px];
+  if (!(px >= 0 && py >= 0 && px < coverage.width && py < coverage.height)) return 0;
+  return coverage.data[py * coverage.width + px] ?? 0;
 }
 
 /** Nearest-neighbour coverage lookup in 0..1 space, used by render clipping. */
@@ -63,7 +63,7 @@ export function coverageAt01(coverage: Coverage, u: number, v: number): number {
   if (u < 0 || v < 0 || u > 1 || v > 1) return 0;
   const x = Math.min(coverage.width - 1, Math.floor(u * coverage.width));
   const y = Math.min(coverage.height - 1, Math.floor(v * coverage.height));
-  return coverage.data[y * coverage.width + x];
+  return coverageAt(coverage, x, y);
 }
 
 export function coverageBounds(coverage: Coverage): Rect | null {
@@ -103,19 +103,16 @@ export function combineCoverage(
   mode: SelectionMode,
 ): Coverage {
   const next = createCoverage(patch.width, patch.height);
-  if (mode === 'replace' || !base || base.width !== patch.width || base.height !== patch.height) {
-    if (mode === 'subtract' && base) {
-      for (let index = 0; index < next.data.length; index += 1) {
-        next.data[index] = Math.max(0, base.data[index] - patch.data[index]);
-      }
-      return next;
-    }
-    next.data.set(patch.data);
+  if (mode === 'replace' || !base) {
+    if (mode !== 'subtract') next.data.set(patch.data.subarray(0, next.data.length));
     return next;
   }
+  const sameSize = base.width === patch.width && base.height === patch.height;
   for (let index = 0; index < next.data.length; index += 1) {
-    const before = base.data[index];
-    const after = patch.data[index];
+    const before = sameSize
+      ? (base.data[index] ?? 0)
+      : coverageAt(base, index % patch.width, Math.floor(index / patch.width));
+    const after = patch.data[index] ?? 0;
     next.data[index] = mode === 'add' ? Math.max(before, after) : Math.max(0, before - after);
   }
   return next;
@@ -220,12 +217,19 @@ export type WandOptions = {
  */
 export function magicWandCoverage(image: PixelPlane, seed: Point, options: WandOptions): Coverage {
   const { width, height } = image;
+  if (
+    !Number.isSafeInteger(width) ||
+    !Number.isSafeInteger(height) ||
+    width < 0 ||
+    height < 0 ||
+    width * height > image.data.length / 4
+  )
+    return createCoverage(0, 0);
   const coverage = createCoverage(width, height);
   const sx = Math.floor(seed.x);
   const sy = Math.floor(seed.y);
-  if (sx < 0 || sy < 0 || sx >= width || sy >= height) return coverage;
-  const pixels = image.data;
-  const bytes = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.length);
+  if (!(sx >= 0 && sy >= 0 && sx < width && sy < height)) return coverage;
+  const bytes = image.data.byteOffset % 4 === 0 ? image.data : image.data.slice();
   const words = new Uint32Array(bytes.buffer, bytes.byteOffset, width * height);
   const tolerance = Math.round(clamp(finite(options.tolerance, 24), 0, 255));
   const seedWord = words[sy * width + sx];
@@ -297,12 +301,13 @@ export function applyCoverageToMask(
   height: number,
   mode: 'erase' | 'restore',
 ): void {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0)
+    return;
   const count = Math.min(plane.length, width * height);
-  const covWidth = coverage.width;
   for (let index = 0; index < count; index += 1) {
     const y = Math.floor(index / width);
     const x = index - y * width;
-    const value = coverage.data[y * covWidth + x];
+    const value = coverageAt(coverage, x, y);
     if (!value) continue;
     const before = plane[index];
     plane[index] =

@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -75,6 +76,7 @@ import {
   studioRotationHandle,
   studioSourceToDocTransform,
   studioSourceScale,
+  studioSourceRect,
   StudioRenderer,
   type StudioAssetImage,
   type StudioPixelImage,
@@ -82,6 +84,8 @@ import {
 } from './studio-render';
 import { dragAssetId, isAssetDrag, previewDragAssetId } from './asset-drag';
 import { assetURL } from './api';
+import { hasWorkbenchModal } from './shortcut-routing';
+import { ownsNativeSpace } from './shortcuts';
 import './studio-canvas.css';
 
 /** Tool parameters shared with the right-hand inspector (owned by the workspace). */
@@ -108,12 +112,14 @@ export type StudioToolOptions = {
 };
 
 export type StudioCanvasProps = {
+  active: boolean;
   draft: StudioDraft;
   project: Project;
   missing: string[];
   selectedId: string | null;
   onSelect: (id: string | null) => void;
   onChange: (draft: StudioDraft) => void;
+  onSelectionChange: (hasSelection: boolean) => void;
   onDropImage: (assetId: string) => void;
   tool: StudioTool;
   options: StudioToolOptions;
@@ -129,7 +135,7 @@ export type StudioCanvasHandle = {
   /** Delete selected pixels from the active mask/paint layer. */
   eraseSelection(): void;
   /** Crop the canvas to the visible content's transparent bounds. */
-  trimCanvas(): void;
+  trimCanvas(): Promise<void>;
   /** Reset zoom/pan to fit the viewport. */
   fit(): void;
   /** Delete key routing: a live selection takes precedence over layer delete. */
@@ -376,6 +382,7 @@ function imageDropSize(asset: Asset, doc: StudioDocument): { width: number; heig
 export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
   function StudioCanvas(props, ref) {
     const {
+      active,
       draft,
       project,
       missing,
@@ -383,6 +390,7 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
       tool,
       options,
       onChange,
+      onSelectionChange,
       onSelect,
       onError,
       onColor,
@@ -395,23 +403,27 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
     const rendererRef = useRef<StudioRenderer | null>(null);
     if (!rendererRef.current) rendererRef.current = new StudioRenderer();
     const pixelStore = useRef(new Map<string, PixelEntry>());
-    const pendingPixels = useRef(new Set<string>());
+    const pendingPixels = useRef(new Map<string, Promise<void>>());
     const pixelEpoch = useRef(0);
     const assetStore = useRef(new Map<string, StudioAssetImage>());
+    const pendingAssets = useRef(new Map<string, Promise<void>>());
     const sourcePixelCache = useRef(new Map<string, { version: number; plane: PixelPlane }>());
     const stampCache = useRef(new Map<string, HTMLCanvasElement>());
     const tintRef = useRef<HTMLCanvasElement | null>(null);
     const selectionRef = useRef<Coverage | null>(null);
     const dragRef = useRef<DraftPatch | null>(null);
+    const brushLayerRef = useRef<{ layer: StudioPaintLayer; index: number } | null>(null);
     const viewRef = useRef<ReturnType<typeof computeViewportTransform> | null>(null);
     const sizeRef = useRef({ width: 720, height: 420 });
     const spaceRef = useRef(false);
     const textEditRef = useRef<TextEdit | null>(null);
     const hoverCursorRef = useRef<string>('');
-    const latest = useRef({ onChange, onSelect, onError, onColor });
-    latest.current = { onChange, onSelect, onError, onColor };
+    const latest = useRef({ onChange, onSelect, onError, onColor, onSelectionChange });
+    latest.current = { onChange, onSelect, onError, onColor, onSelectionChange };
     const latestDraft = useRef<StudioDraft>(draft);
     latestDraft.current = draft;
+    const latestProject = useRef(project);
+    latestProject.current = project;
 
     const [size, setSize] = useState({ width: 720, height: 420 });
     const [zoomMode, setZoomMode] = useState<'fit' | 'custom'>('fit');
@@ -508,109 +520,131 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
 
     // ---- assets -------------------------------------------------------------
 
-    const assetKey = useMemo(
-      () =>
-        project.assets
-          .filter((asset) => asset.kind === 'image')
-          .map((asset) => asset.id + '@' + (asset.contentVersion ?? 0))
-          .join('|'),
-      [project.assets],
+    const assetKey = JSON.stringify(
+      project.assets
+        .filter((asset) => asset.kind === 'image' && !missing.includes(asset.id))
+        .map((asset) => [asset.id, asset.contentVersion ?? 0]),
     );
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       let cancelled = false;
-      const wanted = new Set<string>();
-      for (const asset of project.assets) {
-        if (asset.kind !== 'image' || missing.includes(asset.id)) continue;
-        wanted.add(asset.id);
-        const version = asset.contentVersion ?? 0;
-        const current = assetStore.current.get(asset.id);
+      const entries = JSON.parse(assetKey) as [string, number][];
+      const wanted = new Set(entries.map(([id]) => id));
+      const pending = pendingAssets.current;
+      const project = latestProject.current;
+      for (const [id, version] of entries) {
+        const current = assetStore.current.get(id);
         if (current && current.version === version) continue;
-        const url = assetURL(project, asset.id);
+        sourcePixelCache.current.delete(id);
+        const url = assetURL(project, id);
         // Prefer a CORS-clean image so the canvas stays readable for export.
         // A protocol without Access-Control-Allow-Origin still gets a plain
         // (tainted) image for preview; export reports the limitation instead of
         // failing silently.
-        const load = (cors: boolean) => {
+        const load = async (cors: boolean): Promise<HTMLImageElement> => {
           const image = new Image();
-          image.decoding = 'async';
           if (cors) image.crossOrigin = 'anonymous';
-          image.onload = () => {
+          image.src = url;
+          await image.decode();
+          return image;
+        };
+        const request = load(true)
+          .catch((error) => {
+            if (cancelled) throw error;
+            return load(false);
+          })
+          .then((image) => {
             if (cancelled) return;
-            assetStore.current.set(asset.id, {
+            assetStore.current.set(id, {
               image,
               width: image.naturalWidth,
               height: image.naturalHeight,
               version,
             });
+            sourcePixelCache.current.delete(id);
             setAssetRevision((value) => value + 1);
-          };
-          image.onerror = () => {
+          })
+          .catch(() => {
             if (cancelled) return;
-            if (cors) {
-              load(false);
-              return;
-            }
-            assetStore.current.delete(asset.id);
+            assetStore.current.delete(id);
+            sourcePixelCache.current.delete(id);
             setAssetRevision((value) => value + 1);
-          };
-          image.src = url;
-        };
-        load(true);
+          })
+          .finally(() => {
+            if (pending.get(id) === request) pending.delete(id);
+          });
+        pending.set(id, request);
       }
       for (const id of [...assetStore.current.keys()]) {
-        if (!wanted.has(id)) assetStore.current.delete(id);
+        if (!wanted.has(id)) {
+          assetStore.current.delete(id);
+          sourcePixelCache.current.delete(id);
+          setAssetRevision((value) => value + 1);
+        }
       }
       return () => {
         cancelled = true;
+        pending.clear();
       };
-    }, [assetKey, missing, project]);
+    }, [assetKey]);
 
     // ---- pixel planes -------------------------------------------------------
 
     const bumpPixels = useCallback(() => setPixelRevision((value) => value + 1), []);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       let cancelled = false;
       const pixels = draft.pixels;
+      const pending = pendingPixels.current;
+      const started = new Map<string, Promise<void>>();
+      let removed = false;
+      for (const [key, entry] of pixelStore.current) {
+        if (pixels[key] !== entry.source) {
+          pixelStore.current.delete(key);
+          removed = true;
+        }
+      }
+      if (removed) bumpPixels();
       for (const [key, url] of Object.entries(pixels)) {
         const existing = pixelStore.current.get(key);
         if (existing && existing.source === url) continue;
-        pendingPixels.current.add(key);
         const image = new Image();
-        image.onload = () => {
-          if (cancelled) return;
-          pendingPixels.current.delete(key);
-          const canvas = createSurface(image.naturalWidth, image.naturalHeight);
-          context2d(canvas).drawImage(image, 0, 0);
-          pixelEpoch.current += 1;
-          pixelStore.current.set(key, {
-            canvas,
-            source: url,
-            width: canvas.width,
-            height: canvas.height,
-            revision: pixelEpoch.current,
-          });
-          bumpPixels();
-        };
-        image.onerror = () => {
-          pendingPixels.current.delete(key);
-        };
         image.src = url;
-      }
-      for (const key of [...pixelStore.current.keys()]) {
-        if (!(key in pixels)) {
-          pixelStore.current.delete(key);
-          pendingPixels.current.delete(key);
-        }
+        const decoding = image
+          .decode()
+          .then(() => {
+            if (cancelled || latestDraft.current.pixels[key] !== url) return;
+            const canvas = createSurface(image.naturalWidth, image.naturalHeight);
+            context2d(canvas).drawImage(image, 0, 0);
+            pixelStore.current.set(key, {
+              canvas,
+              source: url,
+              width: canvas.width,
+              height: canvas.height,
+              revision: ++pixelEpoch.current,
+            });
+            bumpPixels();
+          })
+          .catch(() => {
+            if (!cancelled) latest.current.onError('无法载入处理稿的像素图层');
+          })
+          .finally(() => {
+            if (pending.get(key) === decoding) pending.delete(key);
+          });
+        started.set(key, decoding);
+        pending.set(key, decoding);
       }
       return () => {
         cancelled = true;
+        for (const [key, decoding] of started) {
+          if (pending.get(key) === decoding) pending.delete(key);
+        }
       };
     }, [draft.pixels, bumpPixels]);
 
     useEffect(() => {
       selectionRef.current = null;
+      latest.current.onSelectionChange(false);
       tintRef.current = null;
       setSelectionVersion((value) => value + 1);
       setTextEdit(null);
@@ -728,7 +762,11 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
         dpr * current.originY,
       );
       const compareLayerId = options.compare ? selectedIdRef.current : null;
-      rendererRef.current?.draw(ctx, displayDocRef.current, renderSourceRef.current, {
+      const doc = displayDocRef.current;
+      const brushLayer = brushLayerRef.current;
+      const layers = brushLayer ? [...doc.layers] : doc.layers;
+      if (brushLayer) layers.splice(brushLayer.index, 0, brushLayer.layer);
+      rendererRef.current?.draw(ctx, { ...doc, layers }, renderSourceRef.current, {
         compareLayerId,
       });
       drawOverlay(overlayCtx, dpr);
@@ -761,6 +799,7 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
     const commitSelection = useCallback((next: Coverage | null) => {
       const empty = next ? isEmptyCoverage(next) : true;
       selectionRef.current = empty ? null : next;
+      latest.current.onSelectionChange(!empty);
       tintRef.current = empty || !next ? null : buildTintCanvas(next);
       setSelectionVersion((value) => value + 1);
     }, []);
@@ -904,9 +943,30 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
 
     // ---- output -------------------------------------------------------------
 
+    const awaitPixels = useCallback(async (base: StudioDraft) => {
+      const assetIds = base.doc.layers.flatMap((layer) =>
+        layer.type === 'image' ? [layer.assetId] : [],
+      );
+      const collect = () => [
+        ...pendingPixels.current.values(),
+        ...assetIds.map((id) => pendingAssets.current.get(id)).filter((promise) => !!promise),
+      ];
+      let pending = collect();
+      while (pending.length && base === latestDraft.current) {
+        await Promise.all(pending);
+        pending = collect();
+      }
+      if (base !== latestDraft.current) throw Error('处理稿已更改，请重试');
+      for (const [key, url] of Object.entries(base.pixels)) {
+        if (pixelStore.current.get(key)?.source !== url)
+          throw Error('处理稿像素未能载入，请重新打开后重试');
+      }
+    }, []);
+
     const output = useCallback(
       async (scope: 'all' | 'layer' | 'selection', trim: boolean, padding: number) => {
         const base = latestDraft.current;
+        await awaitPixels(base);
         const activeDoc = base.doc;
         const layer = selectedIdRef.current
           ? (activeDoc.layers.find((item) => item.id === selectedIdRef.current) ?? null)
@@ -927,6 +987,19 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
           const right = clamp(Math.ceil(aabb.x + aabb.width), left + 1, single.width);
           const bottom = clamp(Math.ceil(aabb.y + aabb.height), top + 1, single.height);
           rect = { x: left, y: top, width: right - left, height: bottom - top };
+          if (!trim) {
+            const ink = alphaBounds(readCanvasPlane(single));
+            if (ink) {
+              const x = Math.min(rect.x, ink.x);
+              const y = Math.min(rect.y, ink.y);
+              rect = {
+                x,
+                y,
+                width: Math.max(right, ink.x + ink.width) - x,
+                height: Math.max(bottom, ink.y + ink.height) - y,
+              };
+            }
+          }
           canvas = single;
         } else if (scope === 'selection') {
           const cover = selectionRef.current;
@@ -961,7 +1034,7 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
           throw Error('导出失败：画面含跨域受限素材，主进程 book-asset 需允许 CORS 后才能写入 PNG');
         }
       },
-      [readCanvasPlane],
+      [awaitPixels, readCanvasPlane],
     );
 
     // ---- selection actions --------------------------------------------------
@@ -996,6 +1069,10 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
         latest.current.onError('请先选择图层');
         return;
       }
+      if (layer.locked) {
+        latest.current.onError('图层已锁定');
+        return;
+      }
       if (layer.type === 'image') {
         const asset = assetFor(layer.assetId);
         const entry = ensureMask(layer);
@@ -1012,7 +1089,7 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
           entry.width,
           entry.height,
           cover,
-          studioSourceToDocTransform(layer, asset),
+          studioSourceToDocTransform(layer, entry),
           'erase',
         );
         const encoded = maskPlaneToImageData(plane, entry.width, entry.height);
@@ -1100,16 +1177,17 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
       [commitSelection, emit],
     );
 
-    const trimCanvas = useCallback(() => {
+    const trimCanvas = useCallback(async () => {
       const base = latestDraft.current;
-      const canvas = renderStudioDocument(
-        base.doc,
-        renderSourceRef.current,
-        {},
-        rendererRef.current ?? undefined,
-      );
       let bounds;
       try {
+        await awaitPixels(base);
+        const canvas = renderStudioDocument(
+          base.doc,
+          renderSourceRef.current,
+          {},
+          rendererRef.current ?? undefined,
+        );
         bounds = alphaBounds(readCanvasPlane(canvas));
       } catch (failure) {
         latest.current.onError(failure instanceof Error ? failure.message : String(failure));
@@ -1125,7 +1203,7 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
       }
       applyCrop(bounds);
       notify('已裁去透明边（可撤销）');
-    }, [applyCrop, notify, readCanvasPlane]);
+    }, [applyCrop, awaitPixels, notify, readCanvasPlane]);
 
     const fit = useCallback(() => {
       setZoomMode('fit');
@@ -1176,21 +1254,18 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
 
     const beginBrush = useCallback(
       (mode: StrokeMode, startDoc: Point, event: ReactPointerEvent) => {
+        if (brushLayerRef.current) return;
         const base = latestDraft.current;
         let layer = selectedIdRef.current
           ? (base.doc.layers.find((item) => item.id === selectedIdRef.current) ?? null)
           : null;
+        let insertIndex: number | null = null;
 
         if (mode === 'paint' && layer?.type !== 'paint') {
-          const created = createPaintLayer(base.doc);
-          const index = layer
+          insertIndex = layer
             ? base.doc.layers.findIndex((item) => item.id === layer?.id) + 1
             : base.doc.layers.length;
-          const layers = [...base.doc.layers];
-          layers.splice(index, 0, created);
-          emit({ ...base, doc: { ...base.doc, layers } });
-          latest.current.onSelect(created.id);
-          layer = created;
+          layer = createPaintLayer(base.doc);
         }
         if (mode === 'eraser' && layer?.type !== 'paint') {
           latest.current.onError('像素橡皮只作用于补色层');
@@ -1218,10 +1293,10 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
           const asset = assetFor(layer.assetId);
           entry = ensureMask(layer);
           if (!asset || !entry) return;
-          const scale = studioSourceScale(layer, asset);
+          const scale = studioSourceScale(layer, entry);
           radius = Math.max(0.5, (options.size * scale) / 2);
           stamp = brushStamps(options.size * scale, '#ffffff');
-          const transform = studioDocToSourceTransform(layer, asset);
+          const transform = studioDocToSourceTransform(layer, entry);
           toTarget = (point) => ({
             x: transform.a * point.x + transform.c * point.y + transform.e,
             y: transform.b * point.x + transform.d * point.y + transform.f,
@@ -1244,6 +1319,9 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
           };
         }
         if (!entry) return;
+        if (insertIndex !== null && layer.type === 'paint') {
+          brushLayerRef.current = { index: insertIndex, layer };
+        }
         const ctx = context2d(entry.canvas);
         const composite: GlobalCompositeOperation =
           mode === 'mask-erase' || mode === 'eraser' ? 'destination-out' : 'source-over';
@@ -1251,7 +1329,7 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
           const local = toTarget(point);
           ctx.save();
           ctx.globalCompositeOperation = composite;
-          ctx.drawImage(stamp, local.x - radius, local.y - radius, stamp.width, stamp.height);
+          ctx.drawImage(stamp, local.x - radius, local.y - radius, radius * 2, radius * 2);
           ctx.restore();
         };
         stampAt(startDoc);
@@ -1281,7 +1359,7 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
             };
             ctx.save();
             ctx.globalCompositeOperation = composite;
-            ctx.drawImage(stamp, at.x - radius, at.y - radius, stamp.width, stamp.height);
+            ctx.drawImage(stamp, at.x - radius, at.y - radius, radius * 2, radius * 2);
             ctx.restore();
           }
           stroke.last = point;
@@ -1297,6 +1375,9 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
           entry.revision = pixelEpoch.current;
           const url = encodeEntry(entry);
           const fresh = latestDraft.current;
+          const layers = [...fresh.doc.layers];
+          if (insertIndex !== null) layers.splice(insertIndex, 0, layer);
+          brushLayerRef.current = null;
           const key =
             (mode === 'paint' || mode === 'eraser' ? 'paint/' : 'masks/') + layer.id + '.png';
           emit({
@@ -1304,7 +1385,7 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
             pixels: { ...fresh.pixels, [key]: url },
             doc: {
               ...fresh.doc,
-              layers: fresh.doc.layers.map((item) =>
+              layers: layers.map((item) =>
                 item.id === layer.id
                   ? layer.type === 'image'
                     ? ({ ...item, hasMask: true } as StudioLayer)
@@ -1313,6 +1394,7 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
               ),
             },
           });
+          if (insertIndex !== null) latest.current.onSelect(layer.id);
           bumpPixels();
         };
         window.addEventListener('pointermove', onMove);
@@ -1353,7 +1435,10 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
           return;
         }
         const source = studioDocToSourcePoint(layer, asset, docPoint);
-        if (source.x < 0 || source.y < 0 || source.x >= pixels.width || source.y >= pixels.height) {
+        const crop = studioSourceRect(layer, asset);
+        const inCrop = (x: number, y: number) =>
+          x >= crop.x && y >= crop.y && x < crop.x + crop.width && y < crop.y + crop.height;
+        if (!inCrop(source.x, source.y)) {
           return;
         }
         const coverage = magicWandCoverage(pixels, source, {
@@ -1370,9 +1455,9 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
         const bottom = clamp(Math.ceil(aabb.y + aabb.height), 0, base.doc.height);
         for (let y = top; y < bottom; y += 1) {
           for (let x = left; x < right; x += 1) {
-            const sx = Math.floor(transform.a * (x + 0.5) + transform.c * (y + 0.5) + transform.e);
-            const sy = Math.floor(transform.b * (x + 0.5) + transform.d * (y + 0.5) + transform.f);
-            const value = coverageAt(coverage, sx, sy);
+            const sx = transform.a * (x + 0.5) + transform.c * (y + 0.5) + transform.e;
+            const sy = transform.b * (x + 0.5) + transform.d * (y + 0.5) + transform.f;
+            const value = inCrop(sx, sy) ? coverageAt(coverage, sx, sy) : 0;
             if (value) documentCoverage.data[y * base.doc.width + x] = value;
           }
         }
@@ -1435,7 +1520,8 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
           dragRef.current = null;
           setDragPatch(null);
           setGuides([]);
-          if (moved && patch) commitLayer({ ...layer, ...patch } as StudioLayer);
+          if (moved && patch?.id === layer.id)
+            commitLayer({ ...layer, ...patch.patch } as StudioLayer);
         };
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
@@ -1760,11 +1846,13 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
             window.removeEventListener('pointermove', onMove);
             window.removeEventListener('pointerup', onEnd);
             window.removeEventListener('pointercancel', onEnd);
+            window.removeEventListener('blur', onEnd);
             setPanning(false);
           };
           window.addEventListener('pointermove', onMove);
           window.addEventListener('pointerup', onEnd);
           window.addEventListener('pointercancel', onEnd);
+          window.addEventListener('blur', onEnd);
           return;
         }
         if (event.button !== 0) return;
@@ -1916,12 +2004,6 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
     const onKeyDown = useCallback(
       (event: ReactKeyboardEvent<HTMLDivElement>) => {
         if (isTypingTarget(event.target)) return;
-        if (event.code === 'Space' && !spaceRef.current) {
-          spaceRef.current = true;
-          setSpaceHeld(true);
-          event.preventDefault();
-          return;
-        }
         if (event.key === 'Escape') {
           if (selectionRef.current) {
             clearSelection();
@@ -1936,12 +2018,43 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
       [clearSelection, commitTextEdit],
     );
 
-    const onKeyUp = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (event.code === 'Space') {
+    useEffect(() => {
+      const release = () => {
         spaceRef.current = false;
         setSpaceHeld(false);
+      };
+      if (!active) {
+        release();
+        return;
       }
-    }, []);
+      const onDown = (event: KeyboardEvent) => {
+        if (
+          event.code !== 'Space' ||
+          event.defaultPrevented ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.altKey ||
+          ownsNativeSpace(event.target) ||
+          textEditRef.current ||
+          hasWorkbenchModal(document)
+        )
+          return;
+        event.preventDefault();
+        spaceRef.current = true;
+        setSpaceHeld(true);
+      };
+      const onUp = (event: KeyboardEvent) => {
+        if (event.code === 'Space') release();
+      };
+      window.addEventListener('keydown', onDown);
+      window.addEventListener('keyup', onUp);
+      window.addEventListener('blur', release);
+      return () => {
+        window.removeEventListener('keydown', onDown);
+        window.removeEventListener('keyup', onUp);
+        window.removeEventListener('blur', release);
+      };
+    }, [active]);
 
     // ---- drag & drop --------------------------------------------------------
 
@@ -2064,7 +2177,6 @@ export const StudioCanvas = forwardRef<StudioCanvasHandle, StudioCanvasProps>(
         onDoubleClick={onDoubleClick}
         onWheel={onWheel}
         onKeyDown={onKeyDown}
-        onKeyUp={onKeyUp}
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}

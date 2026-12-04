@@ -708,7 +708,8 @@ function normalizeActivePreset(
     }
     return presets.find((preset) => preset.builtin && preset.mode === mode)?.id ?? '';
   };
-  return { page: pick('page'), flow: pick('flow') };
+  const studio = pick('studio');
+  return { page: pick('page'), flow: pick('flow'), ...(studio ? { studio } : {}) };
 }
 
 function normalizeStore(raw: Record<string, unknown>): WorkspaceStore {

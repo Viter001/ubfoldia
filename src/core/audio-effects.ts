@@ -382,6 +382,11 @@ export function resolvePageGlobalAudio(
   const slot: PageGlobalAudioSlot = page?.globalAudio?.[channel] ?? {};
   if (!page) return { kind: 'none', slot };
 
+  // An ignored page silences the channel by design, so neither its explicit card
+  // nor an upstream card may surface here. It also cuts the reverse walk: the
+  // page would not carry the inherited card forward.
+  if (slot.override === 'ignore') return { kind: 'none', slot };
+
   const cues = new Map(project.audioCues.map((cue) => [cue.id, cue]));
   const directId = slot.cueId;
   if (directId) {
@@ -410,7 +415,11 @@ export function resolvePageGlobalAudio(
       if (visited.has(id)) continue;
       visited.add(id);
       const previous = byId.get(id)!;
-      const cue = cues.get(previous.globalAudio?.[channel]?.cueId ?? '');
+      const previousSlot = previous.globalAudio?.[channel];
+      // A deliberately ignored upstream page ends its branch: the reader fades
+      // out there, so its own upstream card must not be reported as inherited.
+      if (previousSlot?.override === 'ignore') continue;
+      const cue = cues.get(previousSlot?.cueId ?? '');
       if (!cue) {
         queue.push(id);
         continue;

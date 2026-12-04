@@ -439,7 +439,13 @@ export function Player({
               <span>本次阅读结束</span>
               <button
                 disabled={!snapshot.startPageId || !!nextId}
-                onClick={() => snapshot.startPageId && navigate(snapshot.startPageId)}
+                onClick={() => {
+                  if (!snapshot.startPageId) return;
+                  // Restarting from the first page must not leak the ending BGM
+                  // over a home page that never bound a global card.
+                  audio().stopAll();
+                  navigate(snapshot.startPageId);
+                }}
               >
                 从头开始
               </button>

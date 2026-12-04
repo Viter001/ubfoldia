@@ -331,7 +331,20 @@
 .timeline-head-row.audio:not(.global) {
   flex-wrap: wrap;
   align-content: center;
+  column-gap: 2px;
   row-gap: 0;
+}
+
+/* Muted rows and rows excluded by another track's solo read as dimmed. */
+.timeline-head-row.audio:not(.global).muted {
+  opacity: 0.55;
+}
+
+.timeline-heads-scroll:has(.timeline-track-toggle.solo[aria-pressed='true'])
+  .timeline-head-row.audio:not(.global):not(
+    :has(.timeline-track-toggle.solo[aria-pressed='true'])
+  ) {
+  opacity: 0.55;
 }
 
 .timeline-head-row.audio:not(.global) .timeline-fader {

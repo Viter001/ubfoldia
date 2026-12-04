@@ -133,6 +133,21 @@ test('updating a linked asset keeps its id, versions the path and lets undo/redo
   assert.equal(f.service.version.assets[0].path, updated.path);
 });
 
+test('publishing after the linked asset is deleted binds the replacement', async (t) => {
+  const f = await fixture(t);
+  f.service.execute({ type: 'asset.delete', assetIds: ['asset-source'] });
+  const result = await f.publisher.publish({
+    draft: draft('asset-source'),
+    png: pngDataUrl,
+    name: '重新发布',
+    binId: null,
+    mode: 'new',
+  });
+  assert.equal(result.draft.doc.linkedAssetId, result.assetId);
+  const saved = await loadStudioDraft(f.root, 'doc-publish');
+  assert.equal(saved.doc.linkedAssetId, result.assetId);
+});
+
 test('publishing a part adds an asset without changing the linked target', async (t) => {
   const f = await fixture(t);
   const result = await f.publisher.publish({

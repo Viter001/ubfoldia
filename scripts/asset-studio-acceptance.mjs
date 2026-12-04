@@ -60,6 +60,8 @@ try {
   const studioList = async () => (await invoke('studio-list')).value;
   const studio = page.locator('section.studio-workspace');
   const frame = page.locator('.studio-frame');
+  const paper = studio.locator('.studio-canvas-paper');
+  const layerOutline = studio.locator('.studio-canvas-transform-outline');
   const switchTo = async (name) => {
     await page.locator('.workspace-switch').getByRole('button', { name }).click();
   };
@@ -77,6 +79,14 @@ try {
   await studio.waitFor({ state: 'visible' });
   assert.equal(await page.locator('.timeline').count(), 0, 'studio has no timeline host');
   assert.equal(await frame.getAttribute('hidden'), null);
+  assert.equal(
+    await page.getByRole('button', { name: '导入文件夹', exact: true }).evaluate((button) => {
+      const tools = button.closest('.command-tools').getBoundingClientRect();
+      return button.getBoundingClientRect().right <= tools.right + 1;
+    }),
+    true,
+    'the folder import button fits the studio toolbar',
+  );
   await waitUntil(async () =>
     /210px/.test(
       await frame.evaluate((node) => getComputedStyle(node).getPropertyValue('--studio-left')),
@@ -163,6 +173,101 @@ try {
   await waitUntil(async () => (await studio.locator('.studio-left .studio-row').count()) === 1);
   assert.equal((await getState()).canUndo, pageUndoBefore, 'studio history is isolated');
 
+  // 拖动提交的是图层坐标，离开工作区后保存仍可写入严格校验的草稿。
+  const xInput = studio.getByLabel('X', { exact: true });
+  await xInput.waitFor();
+  const oldX = Number(await xInput.inputValue());
+  const layerBox = await layerOutline.boundingBox();
+  assert.ok(layerBox);
+  const centerX = layerBox.x + layerBox.width / 2;
+  const centerY = layerBox.y + layerBox.height / 2;
+  await page.mouse.move(centerX, centerY);
+  await page.mouse.down();
+  await page.mouse.move(centerX + 35, centerY + 13, { steps: 6 });
+  await page.mouse.up();
+  await waitUntil(async () => Number(await xInput.inputValue()) > oldX + 1);
+  const movedX = Number(await xInput.inputValue());
+  await switchTo('流程编排');
+  await page.keyboard.press('Control+s');
+  await waitUntil(async () => {
+    const onDisk = JSON.parse(await readFile(docPath, 'utf8'));
+    return onDisk.layers.length === 1 && Math.abs(onDisk.layers[0].x - movedX) < 0.01;
+  });
+  savedDoc = JSON.parse(await readFile(docPath, 'utf8'));
+  assert.equal('patch' in savedDoc.layers[0], false);
+  await switchTo('素材处理');
+  await page.keyboard.press('Control+z');
+  await waitUntil(async () => Number(await xInput.inputValue()) === oldX);
+
+  // 负色温微调在真正的 Chromium Canvas 中保持原图色相。
+  const surface = studio.locator('.studio-canvas-surface').first();
+  const sampleCenter = () =>
+    surface.evaluate((canvas, box) => {
+      const viewport = canvas.getBoundingClientRect();
+      const x = Math.floor(((box.x + box.width / 2 - viewport.x) * canvas.width) / viewport.width);
+      const y = Math.floor(
+        ((box.y + box.height / 2 - viewport.y) * canvas.height) / viewport.height,
+      );
+      return Array.from(canvas.getContext('2d').getImageData(x - 5, y - 5, 11, 11).data);
+    }, layerBox);
+  await waitUntil(async () => (await sampleCenter())[3] >= 250);
+  const originalSample = await sampleCenter();
+  await studio.locator('summary').getByText('调色', { exact: true }).click();
+  const temperature = studio.getByLabel('色温', { exact: true });
+  await temperature.fill('-1');
+  await temperature.press('Enter');
+  await waitUntil(async () => (await sampleCenter()).some((byte, i) => byte !== originalSample[i]));
+  const cooledSample = await sampleCenter();
+  const maxChange = Math.max(...cooledSample.map((byte, i) => Math.abs(byte - originalSample[i])));
+  assert.ok(maxChange <= 8, 'small negative temperatures should only tint the original pixels');
+
+  const fields = ['X', 'Y', '宽', '高', '旋转 °'];
+  const oldFrame = await Promise.all(
+    fields.map((label) => studio.getByLabel(label, { exact: true }).inputValue()),
+  );
+  async function setStudioNumber(label, value) {
+    const input = studio.getByLabel(label, { exact: true });
+    await input.fill(String(value));
+    await input.press('Enter');
+  }
+  await studio.locator('summary').getByText('源图裁剪', { exact: true }).click();
+  await setStudioNumber('左界 %', 25);
+  await setStudioNumber('右界 %', 75);
+  const frameValues = [(disk.width - 400) / 2, (disk.height - 200) / 2, 400, 200, 90];
+  for (const [index, label] of fields.entries()) await setStudioNumber(label, frameValues[index]);
+  const cropPaper = await paper.boundingBox();
+  assert.ok(cropPaper);
+  // 局部点 (100, 50) 绕 (200, 100) 旋转 90° 后，位于文档中心右 50、上 100。
+  const targetX = cropPaper.x + cropPaper.width * (0.5 + 50 / disk.width);
+  const targetY = cropPaper.y + cropPaper.height * (0.5 - 100 / disk.height);
+  const alphaAt = (x, y) =>
+    surface.evaluate(
+      (canvas, point) => {
+        const bounds = canvas.getBoundingClientRect();
+        const cx = Math.floor(((point.x - bounds.x) * canvas.width) / bounds.width);
+        const cy = Math.floor(((point.y - bounds.y) * canvas.height) / bounds.height);
+        return canvas.getContext('2d').getImageData(cx, cy, 1, 1).data[3];
+      },
+      { x, y },
+    );
+  await waitUntil(async () => (await alphaAt(targetX, targetY)) > 240);
+  await studio.getByRole('button', { name: '蒙版擦除', exact: true }).click();
+  await page.mouse.click(targetX, targetY);
+  await waitUntil(async () => (await alphaAt(targetX, targetY)) < 50);
+  assert.ok((await alphaAt(targetX, targetY + (cropPaper.height * 35) / disk.height)) > 240);
+  await page.keyboard.press('Control+z');
+  await waitUntil(async () => (await alphaAt(targetX, targetY)) > 240);
+  await studio.getByRole('button', { name: '重置裁剪' }).click();
+  for (const [index, label] of fields.entries()) await setStudioNumber(label, oldFrame[index]);
+  await studio.getByRole('button', { name: '选择与变换', exact: true }).click();
+  // 预览时标题仍显示处理稿脏态，退出后同一处理稿仍在画布上。
+  await page.getByRole('button', { name: '从头预览', exact: true }).click();
+  await page.locator('.player-shell').waitFor();
+  assert.match(await page.locator('.player-shell').innerText(), /未保存/);
+  await page.keyboard.press('Escape');
+  await studio.waitFor({ state: 'visible' });
+  assert.equal(await temperature.inputValue(), '-1');
+
   // 5. 切换工作区不丢内存草稿。
   await switchTo('流程编排');
   await page.locator('.react-flow__node').first().waitFor();
@@ -192,6 +297,37 @@ try {
   await access(join(PROJECT, published.path));
 
   // 7. 更新已链接成品递增 contentVersion，素材库缩略图换成新 URL。
+  const firstPageId = publishedState.project.pages[0].id;
+  assert.ok(
+    (
+      await invoke('command', {
+        type: 'layer.add',
+        pageId: firstPageId,
+        kind: 'image',
+        assetId: published.id,
+      })
+    ).ok,
+  );
+  const publishedLayer = (await getState()).project.pages[0].layers.find(
+    (layer) => layer.assetId === published.id,
+  );
+  const opacity = {
+    value: 1,
+    keyframes: [
+      { at: 0, value: 1 },
+      { at: 1, value: 0.75 },
+    ],
+  };
+  assert.ok(
+    (
+      await invoke('command', {
+        type: 'layer.patch',
+        pageId: firstPageId,
+        layerId: publishedLayer.id,
+        patch: { opacity },
+      })
+    ).ok,
+  );
   await studio.locator('.studio-right').getByRole('button', { name: '更新已链接成品' }).click();
   const update = page.getByRole('dialog', { name: '更新已链接成品' });
   await update.waitFor();
@@ -204,6 +340,11 @@ try {
   const thumb = panel.locator('[data-asset-id="' + published.id + '"] img');
   await thumb.waitFor();
   await waitUntil(async () => /\?v=1$/.test((await thumb.getAttribute('src')) ?? ''));
+  const updatedLayer = (await getState()).project.pages[0].layers.find(
+    (layer) => layer.id === publishedLayer.id,
+  );
+  assert.equal(updatedLayer.assetId, published.id);
+  assert.deepEqual(updatedLayer.opacity.keyframes, opacity.keyframes);
 
   // 8. 素材处理禁用音频试听，素材菜单提供两个跨工作区入口。
   const audioRow = panel.locator('[data-asset-id="' + audio.id + '"]');
@@ -228,6 +369,7 @@ try {
   await switchTo('流程编排');
   await page.locator('.react-flow__node').first().click();
   await switchTo('页面编辑');
+  await page.locator('.page-canvas-stage-anchor img[src*="' + published.id + '?v=1"]').waitFor();
   await page.getByRole('tab', { name: '素材', exact: true }).click();
   const pagePanel = page.locator('[data-testid="assets-panel"]:visible');
   await pagePanel.waitFor();
@@ -268,7 +410,6 @@ try {
   );
   // Exercise actual pointer input on the paper. Closing below must persist every layer.
   await leftTab('图层').click();
-  const paper = studio.locator('.studio-canvas-paper');
   const bounds = await paper.boundingBox();
   assert.ok(bounds && bounds.width > 10 && bounds.height > 10);
   const point = (x, y) => [bounds.x + bounds.width * x, bounds.y + bounds.height * y];
@@ -280,6 +421,14 @@ try {
     await page.mouse.up();
   }
   await stroke('矩形选区', 0.42, 0.42, 0.49, 0.48);
+  const lock = studio
+    .locator('.studio-left .studio-row')
+    .first()
+    .getByRole('button', { name: '锁定 ' + image.name });
+  await lock.click();
+  await page.keyboard.press('Delete');
+  await page.getByRole('status').filter({ hasText: '图层已锁定' }).waitFor();
+  await lock.click();
   await studio.getByRole('button', { name: '抠出选区', exact: true }).click();
   const part = page.getByRole('dialog', { name: '抠出选区' });
   await part.getByLabel('素材名称').fill('拆件验收');
@@ -299,7 +448,6 @@ try {
     await page.mouse.dblclick(...point(0.55, 0.57));
   }
   await editor.fill('跨重启文字');
-  await editor.press('Control+Enter');
   await page.screenshot({ path: join(RUN, 'layered-workspace.png') });
   // 从主进程发起窗口关闭，等价于用户点标题栏关闭（renderer 的 window.close()
   // 在 Electron 中不会走 BrowserWindow 的 close 事件，因此不能用于本断言）。
@@ -332,8 +480,9 @@ try {
   );
 
   const docId = after.find((name) => !before.includes(name));
-  const restarted = await launchProject(join(RUN, 'reopened'), PROJECT);
+  const restarted = await launchProject(RUN, PROJECT);
   try {
+    await restarted.page.locator('section.studio-workspace:visible').waitFor();
     const reopened = await restarted.page.evaluate(
       async (id) => await window.studio.invoke('studio-open', { id }),
       docId,
@@ -354,6 +503,12 @@ try {
       Object.keys(pixels).some((k) => k.startsWith('paint/')),
       'paint survives restart',
     );
+    const afterDelete = await restarted.page.evaluate(async (id) => {
+      const deleted = await window.studio.invoke('studio-delete', { id });
+      if (!deleted.ok) throw Error(deleted.error);
+      return (await window.studio.invoke('cleanup-assets-preview')).value;
+    }, summary.id);
+    assert.ok(afterDelete.unusedAssets.some((asset) => asset.id === studioSource.id));
   } finally {
     await restarted.close();
   }
