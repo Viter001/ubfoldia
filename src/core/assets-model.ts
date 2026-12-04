@@ -24,7 +24,7 @@ const collator = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: '
 
 /** Every page and global audio card that cites the asset. */
 export function buildAssetUsageMap(project: Project): Map<string, AssetUsage> {
-  return assetUsageInPages(project.pages, project.audioCues);
+  return assetUsageInPages(project.pages, project.audioCues, project.dialogueStyles);
 }
 
 /**

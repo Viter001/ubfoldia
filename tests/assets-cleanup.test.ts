@@ -240,3 +240,86 @@ test('cleaning an unused alias preserves the same file for a deleted asset in un
   assert.ok(service.project.assets.some((a) => a.id === asset.id));
   assert.ok((await stat(join(f.dir, asset.path))).isFile());
 });
+
+test('unused asset scan and asset.delete protect dialogueStyle skins, dialogue voice and play-sfx assets', async (t) => {
+  const f = await fixture(t);
+  const frameSrc = join(f.base, 'frame.png');
+  const voiceSrc = join(f.base, 'voice.wav');
+  const sfxSrc = join(f.base, 'sfx.wav');
+  const straySrc = join(f.base, 'stray.png');
+  await writeFile(frameSrc, png);
+  await writeFile(voiceSrc, wav);
+  await writeFile(sfxSrc, wav);
+  await writeFile(straySrc, png);
+  const [frame, voice, sfx, stray] = await f.assets.importMany([
+    frameSrc,
+    voiceSrc,
+    sfxSrc,
+    straySrc,
+  ]);
+  const service = f.session.active();
+  const pageId = service.execute({ type: 'page.add', name: '对白页' }).id!;
+  service.execute({
+    type: 'dialogueStyle.add',
+    dialogueStyle: {
+      id: 'st-frame',
+      name: '古卷',
+      boxRect: { x: 0.1, y: 0.7, width: 0.8, height: 0.25 },
+      backgroundColor: '#111111ee',
+      borderColor: '#ffffff',
+      borderWidth: 2,
+      borderRadius: 8,
+      padding: { x: 16, y: 12 },
+      boxAssetId: frame.assetId!,
+      textColor: '#ffffff',
+      speakerColor: '#ffe066',
+      choiceBgColor: '#222222',
+      choiceTextColor: '#ffffff',
+      choiceBorderColor: '#888888',
+    },
+  });
+  service.execute({
+    type: 'dialogue.patch',
+    pageId,
+    dialogue: {
+      enabled: true,
+      styleId: 'st-frame',
+      beats: [{ id: 'b1', speaker: '甲', text: '台词', voiceAssetId: voice.assetId! }],
+    },
+  });
+  service.execute({
+    type: 'interactionGraph.set',
+    pageId,
+    graph: {
+      nodes: [
+        { id: 'ev', kind: 'event', x: 0, y: 0, trigger: { kind: 'page-enter' } },
+        {
+          id: 'sfx-node',
+          kind: 'action',
+          x: 100,
+          y: 0,
+          action: { kind: 'play-sfx', assetId: sfx.assetId!, volumeDb: 0 },
+        },
+      ],
+      edges: [{ id: 'e1', source: 'ev', sourceHandle: 'out', target: 'sfx-node' }],
+    },
+  });
+
+  const preview = await f.assets.previewCleanup();
+  assert.deepEqual(
+    preview.unusedAssets.map((a) => a.id),
+    [stray.assetId],
+  );
+  assert.throws(
+    () => service.execute({ type: 'asset.delete', assetIds: [frame.assetId!] }),
+    /阅读框样式「古卷」/,
+  );
+  assert.throws(
+    () => service.execute({ type: 'asset.delete', assetIds: [voice.assetId!] }),
+    /对白或交互动作/,
+  );
+  assert.throws(
+    () => service.execute({ type: 'asset.delete', assetIds: [sfx.assetId!] }),
+    /对白或交互动作/,
+  );
+});

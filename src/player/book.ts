@@ -6,6 +6,8 @@ export function toRuntimeProject(book: ExportBook): Project {
   return {
     schemaVersion: 1,
     assetBins: [],
+    variables: book.variables ?? [],
+    dialogueStyles: book.dialogueStyles ?? [],
     id: book.id,
     name: book.name,
     revision: book.revision,
@@ -19,7 +21,23 @@ export function toRuntimeProject(book: ExportBook): Project {
       id: page.id,
       name: page.name,
       position: { x: 0, y: 0 },
-      markers: [],
+      markers: (page.interactionMarkers ?? []).map((marker) => ({
+        ...marker,
+        label: '标记',
+        color: '#ffd166',
+        note: '',
+      })),
+      ...(page.entryGuard ? { entryGuard: page.entryGuard } : {}),
+      ...(page.dialogue ? { dialogue: page.dialogue } : {}),
+      ...(page.hotspots ? { hotspots: page.hotspots } : {}),
+      ...(page.interactionGraph
+        ? {
+            interactionGraph: {
+              nodes: page.interactionGraph.nodes.map((node) => ({ ...node, x: 0, y: 0 })),
+              edges: page.interactionGraph.edges,
+            },
+          }
+        : {}),
       ...(page.minimumDuration === undefined ? {} : { minimumDuration: page.minimumDuration }),
       layers: page.layers.map((layer) => ({ ...layer, groupId: null })),
       exits: page.exits.map((exit) => ({ ...exit })),

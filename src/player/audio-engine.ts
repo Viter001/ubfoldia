@@ -212,6 +212,7 @@ export class AudioPlaybackEngine {
   private local: LocalSession | null = null;
   private clips = new Set<Voice>();
   private globals = new Set<Voice>();
+  private dialogueStop: (() => void) | null = null;
   private channels: Record<GlobalAudioChannel, ChannelState> = {
     bgm: { voice: null, cueId: null, assetId: null, baseDb: 0 },
     ambience: { voice: null, cueId: null, assetId: null, baseDb: 0 },
@@ -314,6 +315,78 @@ export class AudioPlaybackEngine {
       }
     }
     this.scheduleTick();
+  }
+
+  /** Dialogue voice and interaction sound effects share mute, fallback and page cleanup. */
+  playOneShot(assetId: string, volumeDb = 0): () => void {
+    const project = this.project;
+    const asset = project?.assets.find((item) => item.id === assetId && item.kind === 'audio');
+    if (this.disposed || !project || !asset) return () => {};
+    const url = this.options.resolveAssetUrl(project, assetId);
+    if (!url) return () => {};
+    const element = this.createElement(url, false, 1);
+    const voice: Voice = {
+      kind: 'clip',
+      element,
+      nodes: null,
+      gain: dbToGain(volumeDb),
+      ramp: null,
+      originPageTime: 0,
+      originNow: this.now(),
+      rate: 1,
+      clip: null,
+      trackGainDb: 0,
+      endPageTime: null,
+      stopAt: null,
+      stopTimer: null,
+    };
+    this.clips.add(voice);
+    this.connectVoice(voice, url);
+    this.setVoiceGain(voice, voice.gain);
+    const stop = () => {
+      element.onended = null;
+      element.onerror = null;
+      if (this.clips.has(voice)) this.stopVoice(voice);
+    };
+    element.onended = stop;
+    element.onerror = stop;
+    void element.play().catch(() => {
+      if (this.clips.has(voice)) this.options.onError?.('无法播放素材：' + asset.name);
+      stop();
+    });
+    return stop;
+  }
+
+  playSfx(assetId: string, volumeDb = 0): () => void {
+    return this.playOneShot(assetId, volumeDb);
+  }
+
+  playDialogueVoice(assetId: string): () => void {
+    this.stopDialogueVoice();
+    const stop = this.playOneShot(assetId, 0);
+    this.dialogueStop = stop;
+    return () => {
+      if (this.dialogueStop === stop) this.dialogueStop = null;
+      stop();
+    };
+  }
+
+  stopDialogueVoice(): void {
+    const stop = this.dialogueStop;
+    this.dialogueStop = null;
+    stop?.();
+  }
+
+  setGlobalCue(channel: GlobalAudioChannel, cueId: string | null): void {
+    if (this.disposed || !this.globalAudioEnabled) return;
+    if (cueId === null) {
+      this.settleChannel(channel, { override: 'ignore' }, null);
+      return;
+    }
+    const cue = this.project?.audioCues.find(
+      (item) => item.id === cueId && item.channel === channel,
+    );
+    if (cue) this.settleChannel(channel, {}, cue);
   }
 
   /** Stops only the page-local voices; global channels keep their progress. */
@@ -889,9 +962,17 @@ export class AudioPlaybackEngine {
     this.stopTickIfIdle();
   }
 
+  private hasPumpWork(): boolean {
+    if (this.globals.size > 0) return true;
+    for (const voice of this.clips) {
+      if (voice.clip !== null) return true;
+    }
+    return false;
+  }
+
   private scheduleTick(): void {
     if (this.disposed || this.options.autoTick === false || this.tickScheduled) return;
-    if (!this.clips.size && !this.globals.size) return;
+    if (!this.hasPumpWork()) return;
     this.tickScheduled = true;
     if (typeof requestAnimationFrame === 'function') {
       this.frame = requestAnimationFrame(this.onFrame);
@@ -905,11 +986,11 @@ export class AudioPlaybackEngine {
     this.frame = null;
     this.timer = null;
     this.pump();
-    if (this.clips.size || this.globals.size) this.scheduleTick();
+    if (this.hasPumpWork()) this.scheduleTick();
   };
 
   private stopTickIfIdle(): void {
-    if (this.clips.size || this.globals.size) return;
+    if (this.hasPumpWork()) return;
     if (this.frame !== null && typeof cancelAnimationFrame === 'function')
       cancelAnimationFrame(this.frame);
     if (this.timer) clearTimeout(this.timer);

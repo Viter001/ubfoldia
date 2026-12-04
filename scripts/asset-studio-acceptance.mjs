@@ -69,12 +69,12 @@ try {
 
   await page.locator('.react-flow__node').first().waitFor();
 
-  // 1. 顶栏三种模式按创作顺序出现，切到素材处理后没有时间线/播控。
+  // 1. 顶栏四种模式按创作顺序出现，切到素材处理后没有时间线/播控。
   const switchButtons = await page
     .locator('.workspace-switch')
     .getByRole('button')
     .evaluateAll((nodes) => nodes.map((node) => node.textContent?.trim()));
-  assert.deepEqual(switchButtons, ['流程编排', '素材处理', '页面编辑']);
+  assert.deepEqual(switchButtons, ['流程编排', '素材处理', '页面编辑', '交互设计']);
   await switchTo('素材处理');
   await studio.waitFor({ state: 'visible' });
   assert.equal(await page.locator('.timeline').count(), 0, 'studio has no timeline host');

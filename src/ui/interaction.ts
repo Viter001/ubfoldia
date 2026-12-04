@@ -2,7 +2,7 @@ import type { Project } from '../core/project';
 
 export const COMMAND_GROUPS = ['文件', '开始', '插入', '面板', '转场', '动画', '视图'] as const;
 export type CommandGroup = (typeof COMMAND_GROUPS)[number];
-export type WorkspaceMode = 'flow' | 'page' | 'studio';
+export type WorkspaceMode = 'flow' | 'page' | 'studio' | 'interaction';
 export type LibraryTab = 'layers' | 'assets';
 
 /**
@@ -44,6 +44,7 @@ export type InteractionAction =
   | { type: 'select-pages'; pageIds: string[] }
   | { type: 'clear-selection' }
   | { type: 'edit-page'; pageId: string }
+  | { type: 'design-page'; pageId: string }
   | { type: 'select-layer'; layerId: string }
   | { type: 'select-edge'; pageId: string; edgeId: string }
   | { type: 'mode'; mode: WorkspaceMode }
@@ -161,9 +162,10 @@ export function interactionReducer(
         mode: 'flow',
       };
     case 'edit-page':
+    case 'design-page':
       return {
         ...state,
-        mode: 'page',
+        mode: action.type === 'design-page' ? 'interaction' : 'page',
         pageId: action.pageId,
         selectedPageIds: [action.pageId],
         layerId: '',

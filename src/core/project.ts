@@ -1,5 +1,36 @@
 import { z } from 'zod';
 import { uid } from './ids';
+import {
+  conditionExprSchema,
+  dialogueStylePatchSchema,
+  dialogueStyleSchema,
+  hotspotPatchSchema,
+  hotspotSchema,
+  pageDialogueSchema,
+  pageEntryGuardSchema,
+  pageInteractionGraphSchema,
+  variableDefSchema,
+  variableMutationSchema,
+  variablePatchSchema,
+  MAX_DIALOGUE_STYLES,
+  MAX_VARIABLES,
+  type ConditionExpr,
+  type ConditionRule,
+  type DialogueStyle,
+  type DialogueStyleInput,
+  type DialogueStylePatch,
+  type ExitLockedMode,
+  type Hotspot,
+  type HotspotPatch,
+  type InteractionNode,
+  type PageDialogue,
+  type PageDialogueInput,
+  type PageEntryGuard,
+  type PageInteractionGraph,
+  type VariableDef,
+  type VariableMutation,
+  type VariablePatch,
+} from './interaction-model';
 import { BoundedReceiptStore } from './receipts';
 import { assetUsageInPages, referencedAssetIdsInPages } from './assets-cleanup';
 import { dbToGain, gainToDb, splitAudioClip } from './audio-effects';
@@ -35,6 +66,41 @@ import {
   type TimelineClipboard,
 } from './timeline-clipboard';
 export { PAGE_TIME_LIMIT };
+/**
+ * Public interaction model types (design §3). They live in
+ * `interaction-model.ts` so schemas and pure types stay together; project.ts
+ * re-exports the whole public surface for commands, runtime, UI and export.
+ */
+export type {
+  ActionBlockOp,
+  ConditionExpr,
+  ConditionOp,
+  ConditionRule,
+  DialogueBeat,
+  DialogueBeatAfter,
+  DialogueStyle,
+  DialogueStyleInput,
+  DialogueStylePatch,
+  EventBlockTrigger,
+  ExitLockedMode,
+  Hotspot,
+  HotspotKind,
+  HotspotPatch,
+  InteractionEdge,
+  InteractionNode,
+  NavigateBlockTarget,
+  NineSliceInsets,
+  PageDialogue,
+  PageDialogueInput,
+  PageEntryGuard,
+  PageInteractionGraph,
+  VariableDef,
+  VariableMutation,
+  VariableMutationOp,
+  VariablePatch,
+  VariableType,
+  VariableValue,
+} from './interaction-model';
 export const MAX_PROJECT_ASSETS = 10000;
 /** Upper bound for author-created asset bins (`assetBins`); old projects have none. */
 export const MAX_ASSET_BINS = 500;
@@ -374,6 +440,18 @@ const pageGlobalAudio = z
     ambience: pageGlobalAudioSlot.optional(),
   })
   .strict();
+/** Exit extended by the interaction design; every new field stays optional. */
+const pageExit = z
+  .object({
+    id,
+    label: z.string().max(300),
+    target: id.nullable(),
+    condition: conditionExprSchema.optional(),
+    whenLocked: z.enum(['hide', 'disable']).optional(),
+    lockedHint: z.string().max(300).optional(),
+    effects: z.array(variableMutationSchema).max(16).optional(),
+  })
+  .strict();
 const page = z
   .object({
     id,
@@ -382,9 +460,7 @@ const page = z
     /** Authoring floor in seconds; content may extend the page beyond it. */
     minimumDuration: pageMinimumDuration.optional(),
     layers: z.array(layer).max(1000),
-    exits: z
-      .array(z.object({ id, label: z.string().max(300), target: id.nullable() }).strict())
-      .max(1000),
+    exits: z.array(pageExit).max(1000),
     music: track,
     voice: track,
     /** Object tracks, ordered front-most first. */
@@ -409,6 +485,14 @@ const page = z
       .default(() => []),
     /** Per-channel global audio binding and single-page override; absent on old pages. */
     globalAudio: pageGlobalAudio.optional(),
+    /** Optional entry gate evaluated before the page can be entered. */
+    entryGuard: pageEntryGuardSchema.optional(),
+    /** Optional in-stage dialogue presentation for this page. */
+    dialogue: pageDialogueSchema.optional(),
+    /** Optional clickable stage regions; page-local order is back-to-front. */
+    hotspots: z.array(hotspotSchema).max(1000).optional(),
+    /** Optional four-block interaction graph; exported without authoring coordinates. */
+    interactionGraph: pageInteractionGraphSchema.optional(),
     transition: effect,
     background: z.string().regex(/^#[0-9a-f]{6}$/i),
   })
@@ -536,6 +620,16 @@ export const projectSchema = z
       .array(audioCue)
       .max(MAX_AUDIO_CUES)
       .default(() => []),
+    /** Book-level hidden variables; absent on projects saved before interaction. */
+    variables: z
+      .array(variableDefSchema)
+      .max(MAX_VARIABLES)
+      .default(() => []),
+    /** Book-level dialogue frame skins; absent on projects saved before interaction. */
+    dialogueStyles: z
+      .array(dialogueStyleSchema)
+      .max(MAX_DIALOGUE_STYLES)
+      .default(() => []),
   })
   .strict();
 const pagePatchSchema = z
@@ -608,6 +702,10 @@ const commandSchema = z.discriminatedUnion('type', [
       exitId: id,
       label: z.string().max(300).optional(),
       target: id.nullable().optional(),
+      condition: conditionExprSchema.nullable().optional(),
+      whenLocked: z.enum(['hide', 'disable']).nullable().optional(),
+      lockedHint: z.string().max(300).nullable().optional(),
+      effects: z.array(variableMutationSchema).max(16).nullable().optional(),
     })
     .strict(),
   z.object({ type: z.literal('exit.delete'), pageId: id, exitId: id }).strict(),
@@ -962,6 +1060,51 @@ const commandSchema = z.discriminatedUnion('type', [
       clipboard: clipboardSchema,
     })
     .strict(),
+  z.object({ type: z.literal('variable.add'), variable: variableDefSchema }).strict(),
+  z
+    .object({ type: z.literal('variable.patch'), variableId: id, patch: variablePatchSchema })
+    .strict(),
+  z.object({ type: z.literal('variable.delete'), variableId: id }).strict(),
+  z.object({ type: z.literal('dialogueStyle.add'), dialogueStyle: dialogueStyleSchema }).strict(),
+  z
+    .object({
+      type: z.literal('dialogueStyle.patch'),
+      styleId: id,
+      patch: dialogueStylePatchSchema,
+    })
+    .strict(),
+  z.object({ type: z.literal('dialogueStyle.delete'), styleId: id }).strict(),
+  z
+    .object({
+      type: z.literal('page.setEntryGuard'),
+      pageId: id,
+      guard: pageEntryGuardSchema.nullable(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('dialogue.patch'),
+      pageId: id,
+      dialogue: pageDialogueSchema.nullable(),
+    })
+    .strict(),
+  z.object({ type: z.literal('hotspot.add'), pageId: id, hotspot: hotspotSchema }).strict(),
+  z
+    .object({
+      type: z.literal('hotspot.patch'),
+      pageId: id,
+      hotspotId: id,
+      patch: hotspotPatchSchema,
+    })
+    .strict(),
+  z.object({ type: z.literal('hotspot.delete'), pageId: id, hotspotId: id }).strict(),
+  z
+    .object({
+      type: z.literal('interactionGraph.set'),
+      pageId: id,
+      graph: pageInteractionGraphSchema,
+    })
+    .strict(),
 ]);
 const commandTypes = new Set([
   'page.add',
@@ -1007,6 +1150,18 @@ const commandTypes = new Set([
   'clips.ungroup',
   'clips.move',
   'clips.paste',
+  'variable.add',
+  'variable.patch',
+  'variable.delete',
+  'dialogueStyle.add',
+  'dialogueStyle.patch',
+  'dialogueStyle.delete',
+  'page.setEntryGuard',
+  'dialogue.patch',
+  'hotspot.add',
+  'hotspot.patch',
+  'hotspot.delete',
+  'interactionGraph.set',
 ]);
 function parseCommand(input: unknown): Command {
   const type =
@@ -1070,7 +1225,18 @@ export type Command =
     }
   | { type: 'start.set'; pageId: string | null }
   | { type: 'exit.add'; pageId: string; label: string; target: string | null }
-  | { type: 'exit.patch'; pageId: string; exitId: string; label?: string; target?: string | null }
+  | {
+      type: 'exit.patch';
+      pageId: string;
+      exitId: string;
+      label?: string;
+      target?: string | null;
+      /** null clears the optional gate on this exit. */
+      condition?: ConditionExpr | null;
+      whenLocked?: ExitLockedMode | null;
+      lockedHint?: string | null;
+      effects?: VariableMutation[] | null;
+    }
   | { type: 'exit.delete'; pageId: string; exitId: string }
   | {
       type: 'layer.add';
@@ -1247,7 +1413,19 @@ export type Command =
       pageId: string;
       moves: Array<{ clip: ClipRef; start: number; trackId?: string }>;
     }
-  | { type: 'clips.paste'; pageId: string; at: number; clipboard: TimelineClipboard };
+  | { type: 'clips.paste'; pageId: string; at: number; clipboard: TimelineClipboard }
+  | { type: 'variable.add'; variable: VariableDef }
+  | { type: 'variable.patch'; variableId: string; patch: VariablePatch }
+  | { type: 'variable.delete'; variableId: string }
+  | { type: 'dialogueStyle.add'; dialogueStyle: DialogueStyleInput }
+  | { type: 'dialogueStyle.patch'; styleId: string; patch: DialogueStylePatch }
+  | { type: 'dialogueStyle.delete'; styleId: string }
+  | { type: 'page.setEntryGuard'; pageId: string; guard: PageEntryGuard | null }
+  | { type: 'dialogue.patch'; pageId: string; dialogue: PageDialogueInput | null }
+  | { type: 'hotspot.add'; pageId: string; hotspot: Hotspot }
+  | { type: 'hotspot.patch'; pageId: string; hotspotId: string; patch: HotspotPatch }
+  | { type: 'hotspot.delete'; pageId: string; hotspotId: string }
+  | { type: 'interactionGraph.set'; pageId: string; graph: PageInteractionGraph };
 export { uid };
 export function createProject(name: string, width: number, height: number): Project {
   return validateProject({
@@ -1342,6 +1520,234 @@ function normalizeClipGroups(page: Page): void {
     if (clip.groupId && (counts.get(clip.groupId) ?? 0) < 2) clip.groupId = null;
 }
 
+function conditionRuleValid(definition: VariableDef, rule: ConditionRule): boolean {
+  if (definition.type === 'number')
+    return typeof rule.value === 'number' && Number.isFinite(rule.value);
+  if (rule.op !== 'eq' && rule.op !== 'neq') return false;
+  if (definition.type === 'boolean') return typeof rule.value === 'boolean';
+  return typeof rule.value === 'string' && (definition.options ?? []).includes(rule.value);
+}
+
+function mutationValid(definition: VariableDef, mutation: VariableMutation): boolean {
+  if (definition.type === 'number')
+    return (
+      mutation.op !== 'toggle' &&
+      typeof mutation.value === 'number' &&
+      Number.isFinite(mutation.value)
+    );
+  if (definition.type === 'boolean')
+    return (
+      mutation.op === 'toggle' || (mutation.op === 'set' && typeof mutation.value === 'boolean')
+    );
+  return (
+    mutation.op === 'set' &&
+    typeof mutation.value === 'string' &&
+    (definition.options ?? []).includes(mutation.value)
+  );
+}
+
+type VariableReference = {
+  /** Chinese authoring location used by VARIABLE_IN_USE diagnostics. */
+  location: string;
+  /** True when the referenced rule/mutation stays valid for the new definition. */
+  compatible: (definition: VariableDef) => boolean;
+};
+
+/** Walks every place a hidden variable can be cited by the interaction model. */
+function variableReferences(project: Project, variableId: string): VariableReference[] {
+  const references: VariableReference[] = [];
+  const addCondition = (location: string, condition: ConditionExpr | undefined) => {
+    if (!condition) return;
+    const rules = condition.rules.filter((rule) => rule.variableId === variableId);
+    if (!rules.length) return;
+    references.push({
+      location,
+      compatible: (definition) => rules.every((rule) => conditionRuleValid(definition, rule)),
+    });
+  };
+  const addMutations = (location: string, mutations: readonly VariableMutation[] | undefined) => {
+    if (!mutations) return;
+    const items = mutations.filter((mutation) => mutation.variableId === variableId);
+    if (!items.length) return;
+    references.push({
+      location,
+      compatible: (definition) => items.every((mutation) => mutationValid(definition, mutation)),
+    });
+  };
+  for (const page of project.pages) {
+    const prefix = '页面「' + page.name + '」';
+    if (page.entryGuard) addCondition(prefix + '入口门禁', page.entryGuard.condition);
+    for (const exit of page.exits) {
+      const label = exit.label || '未命名';
+      addCondition(prefix + '出口「' + label + '」条件', exit.condition);
+      addMutations(prefix + '出口「' + label + '」效果', exit.effects);
+    }
+    page.dialogue?.beats.forEach((beat, index) => {
+      const label = beat.speaker ? '「' + beat.speaker + '」' : '第' + (index + 1) + '句';
+      addCondition(prefix + '对白节拍' + label + '条件', beat.condition);
+      addMutations(prefix + '对白节拍' + label + '效果', beat.effects);
+    });
+    for (const hotspot of page.hotspots ?? [])
+      addCondition(prefix + '热区「' + hotspot.name + '」显示条件', hotspot.visibleCondition);
+    for (const node of page.interactionGraph?.nodes ?? []) {
+      if (node.kind === 'condition')
+        addCondition(
+          prefix + '逻辑图条件方块' + (node.label ? '「' + node.label + '」' : ''),
+          node.condition,
+        );
+      if (node.kind === 'action' && node.action.kind === 'mutate-variable')
+        addMutations(prefix + '逻辑图动作方块' + (node.label ? '「' + node.label + '」' : ''), [
+          node.action.mutation,
+        ]);
+    }
+  }
+  return references;
+}
+
+function variableInUseError(
+  definition: VariableDef,
+  references: readonly VariableReference[],
+  action: 'delete' | 'patch',
+): Error {
+  const locations = [...new Set(references.map((reference) => reference.location))].join('、');
+  const heading = 'VARIABLE_IN_USE：变量「' + definition.name + '」';
+  return Error(
+    action === 'delete'
+      ? heading + '正被 ' + locations + ' 使用，请先移除引用再删除'
+      : heading + '修改后将使 ' + locations + ' 失效，请先调整这些引用',
+  );
+}
+
+function assertConditionReferences(
+  condition: ConditionExpr | undefined,
+  variables: ReadonlyMap<string, VariableDef>,
+): void {
+  if (!condition) return;
+  for (const rule of condition.rules) {
+    const definition = variables.get(rule.variableId);
+    if (!definition) throw Error('VARIABLE_NOT_FOUND');
+    if (!conditionRuleValid(definition, rule)) throw Error('INVALID_CONDITION');
+  }
+}
+
+function assertMutationReferences(
+  mutations: readonly VariableMutation[] | undefined,
+  variables: ReadonlyMap<string, VariableDef>,
+): void {
+  for (const mutation of mutations ?? []) {
+    const definition = variables.get(mutation.variableId);
+    if (!definition) throw Error('VARIABLE_NOT_FOUND');
+    if (!mutationValid(definition, mutation)) throw Error('INVALID_MUTATION');
+  }
+}
+
+/** Hard reference checks for the optional page-level interaction extensions. */
+function validateInteractionPage(
+  page: Page,
+  variables: ReadonlyMap<string, VariableDef>,
+  styles: ReadonlyMap<string, DialogueStyle>,
+  assets: ReadonlyMap<string, Asset>,
+  pages: ReadonlyMap<string, Page>,
+  cues: ReadonlyMap<string, AudioCue>,
+): void {
+  if (page.entryGuard) {
+    assertConditionReferences(page.entryGuard.condition, variables);
+    if (page.entryGuard.onFail === 'redirect') {
+      const fallback = page.entryGuard.fallbackPageId;
+      if (!fallback || fallback === page.id || !pages.has(fallback))
+        throw Error('INVALID_ENTRY_GUARD');
+    }
+  }
+  for (const exit of page.exits) {
+    assertConditionReferences(exit.condition, variables);
+    assertMutationReferences(exit.effects, variables);
+  }
+  const layerIds = new Set(page.layers.map((layer) => layer.id));
+  const hotspotIds = new Set<string>();
+  for (const hotspot of page.hotspots ?? []) {
+    if (hotspotIds.has(hotspot.id)) throw Error('DUPLICATE_ID');
+    hotspotIds.add(hotspot.id);
+    assertConditionReferences(hotspot.visibleCondition, variables);
+    if (hotspot.kind === 'layer') {
+      if (!hotspot.targetLayerId || !layerIds.has(hotspot.targetLayerId))
+        throw Error('INVALID_HOTSPOT');
+    }
+  }
+  const beatIds = new Set<string>();
+  if (page.dialogue) {
+    if (page.dialogue.styleId != null && !styles.has(page.dialogue.styleId))
+      throw Error('DIALOGUE_STYLE_NOT_FOUND');
+    for (const beat of page.dialogue.beats) {
+      if (beatIds.has(beat.id)) throw Error('DUPLICATE_ID');
+      beatIds.add(beat.id);
+      if (beat.voiceAssetId && assets.get(beat.voiceAssetId)?.kind !== 'audio')
+        throw Error('INVALID_DIALOGUE');
+      assertConditionReferences(beat.condition, variables);
+      assertMutationReferences(beat.effects, variables);
+    }
+  }
+  const graph = page.interactionGraph;
+  if (!graph) return;
+  const nodes = new Map<string, InteractionNode>();
+  for (const node of graph.nodes) {
+    if (nodes.has(node.id)) throw Error('DUPLICATE_ID');
+    nodes.set(node.id, node);
+  }
+  const edgeIds = new Set<string>();
+  for (const edge of graph.edges) {
+    if (edgeIds.has(edge.id)) throw Error('DUPLICATE_ID');
+    edgeIds.add(edge.id);
+    const source = nodes.get(edge.source);
+    if (!source || !nodes.has(edge.target)) throw Error('INVALID_GRAPH');
+    if (source.kind === 'navigate') throw Error('INVALID_GRAPH');
+    const handles = source.kind === 'condition' ? ['true', 'false'] : ['out'];
+    if (!handles.includes(edge.sourceHandle)) throw Error('INVALID_GRAPH');
+  }
+  for (const node of graph.nodes) {
+    if (node.kind === 'condition') {
+      assertConditionReferences(node.condition, variables);
+      continue;
+    }
+    if (node.kind === 'event') {
+      const trigger = node.trigger;
+      if (
+        (trigger.kind === 'hotspot-click' || trigger.kind === 'hotspot-hover') &&
+        !hotspotIds.has(trigger.hotspotId)
+      )
+        throw Error('INVALID_GRAPH');
+      if (
+        trigger.kind === 'timeline-marker' &&
+        !page.markers.some((marker) => marker.id === trigger.markerId)
+      )
+        throw Error('INVALID_GRAPH');
+      continue;
+    }
+    if (node.kind === 'navigate') {
+      if (node.target.kind === 'page' && !pages.has(node.target.pageId))
+        throw Error('INVALID_GRAPH');
+      if (node.target.kind === 'exit') {
+        const exitId = node.target.exitId;
+        if (!page.exits.some((exit) => exit.id === exitId)) throw Error('INVALID_GRAPH');
+      }
+      continue;
+    }
+    const action = node.action;
+    if (action.kind === 'mutate-variable') assertMutationReferences([action.mutation], variables);
+    else if (action.kind === 'set-layer-visible') {
+      if (!layerIds.has(action.layerId)) throw Error('INVALID_GRAPH');
+    } else if (action.kind === 'play-sfx') {
+      if (assets.get(action.assetId)?.kind !== 'audio') throw Error('INVALID_GRAPH');
+    } else if (action.kind === 'set-global-audio') {
+      if (action.cueId) {
+        const cue = cues.get(action.cueId);
+        if (!cue || cue.channel !== action.channel) throw Error('INVALID_GRAPH');
+      }
+    } else if (action.kind === 'jump-beat' && !beatIds.has(action.beatId)) {
+      throw Error('INVALID_GRAPH');
+    }
+  }
+}
+
 export function validateProject(input: unknown): Project {
   const p = projectSchema.parse(input);
   const legacyAssets = new Map(p.assets.map((asset) => [asset.id, asset]));
@@ -1384,6 +1790,19 @@ export function validateProject(input: unknown): Project {
       const cue = cues.get(cueId);
       if (!cue || cue.channel !== channel) throw Error('INVALID_AUDIO_CUE');
     }
+  }
+  const pageById = new Map(p.pages.map((page) => [page.id, page]));
+  const variables = new Map<string, VariableDef>();
+  for (const variable of p.variables) {
+    if (variables.has(variable.id)) throw Error('DUPLICATE_ID');
+    variables.set(variable.id, variable);
+  }
+  const dialogueStyles = new Map<string, DialogueStyle>();
+  for (const style of p.dialogueStyles) {
+    if (dialogueStyles.has(style.id)) throw Error('DUPLICATE_ID');
+    for (const assetId of [style.boxAssetId, style.choiceAssetId, style.continueAssetId])
+      if (assetId && assets.get(assetId)?.kind !== 'image') throw Error('INVALID_DIALOGUE_STYLE');
+    dialogueStyles.set(style.id, style);
   }
   // Asset bins stay shallow enough for an author to navigate and never form a
   // cycle; every asset must point at an existing bin (old assets have none).
@@ -1431,6 +1850,7 @@ export function validateProject(input: unknown): Project {
       if (!audioTrackIds.has(clip.trackId)) throw Error('INVALID_AUDIO_TRACK');
       if (assets.get(clip.assetId)?.kind !== 'audio') throw Error('INVALID_AUDIO');
     }
+    validateInteractionPage(page, variables, dialogueStyles, assets, pageById, cues);
   }
   return p;
 }
@@ -1739,6 +2159,45 @@ function applyClipMoves(page: Page, moves: readonly ClipMoveInput[]): void {
   if (touchedLayers) sortLayersByTrack(page);
 }
 
+/** Removes graph nodes plus every edge touching them (one atomic cascade step). */
+function removeInteractionNodes(
+  page: Page,
+  shouldRemove: (node: InteractionNode) => boolean,
+): void {
+  const graph = page.interactionGraph;
+  if (!graph) return;
+  const removed = new Set(graph.nodes.filter((node) => shouldRemove(node)).map((node) => node.id));
+  if (!removed.size) return;
+  graph.nodes = graph.nodes.filter((node) => !removed.has(node.id));
+  graph.edges = graph.edges.filter(
+    (edge) => !removed.has(edge.source) && !removed.has(edge.target),
+  );
+}
+
+/** Cleans hotspots and set-layer-visible nodes that point at a deleted layer. */
+function removeLayerInteraction(page: Page, layerId: string): void {
+  const removedHotspots = new Set<string>();
+  if (page.hotspots) {
+    page.hotspots = page.hotspots.filter((hotspot) => {
+      if (hotspot.kind === 'layer' && hotspot.targetLayerId === layerId) {
+        removedHotspots.add(hotspot.id);
+        return false;
+      }
+      return true;
+    });
+  }
+  removeInteractionNodes(
+    page,
+    (node) =>
+      (node.kind === 'event' &&
+        (node.trigger.kind === 'hotspot-click' || node.trigger.kind === 'hotspot-hover') &&
+        removedHotspots.has(node.trigger.hotspotId)) ||
+      (node.kind === 'action' &&
+        node.action.kind === 'set-layer-visible' &&
+        node.action.layerId === layerId),
+  );
+}
+
 function freezeVersion<T>(value: T): T {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
     for (const child of Object.values(value)) freezeVersion(child);
@@ -1771,9 +2230,17 @@ export class CommandService {
   }
   pruneAssets(assetIds: readonly string[]): Asset[] {
     if (!assetIds.length) return [];
-    const protectedIds = referencedAssetIdsInPages(this.current.pages, this.current.audioCues);
+    const protectedIds = referencedAssetIdsInPages(
+      this.current.pages,
+      this.current.audioCues,
+      this.current.dialogueStyles,
+    );
     for (const version of this.historyVersions) {
-      for (const id of referencedAssetIdsInPages(version.pages, version.audioCues))
+      for (const id of referencedAssetIdsInPages(
+        version.pages,
+        version.audioCues,
+        version.dialogueStyles,
+      ))
         protectedIds.add(id);
     }
     const dropIds = new Set(assetIds.filter((id) => !protectedIds.has(id)));
@@ -1888,16 +2355,39 @@ export class CommandService {
         resultId = n.id;
         break;
       }
-      case 'page.delete':
+      case 'page.delete': {
         getPage(command.pageId);
+        const remaining = p.pages
+          .filter((page) => page.id !== command.pageId)
+          .map((page) => page.id);
         p.pages = p.pages.filter((x) => x.id !== command.pageId);
-        p.pages = p.pages.map((pg) =>
-          pg.exits.some((exit) => exit.target === command.pageId)
-            ? { ...pg, exits: pg.exits.filter((exit) => exit.target !== command.pageId) }
-            : pg,
-        );
+        for (const pageId of remaining) {
+          const pg = getPage(pageId);
+          const removedExitIds = new Set<string>();
+          if (pg.exits.some((exit) => exit.target === command.pageId)) {
+            for (const exit of pg.exits) {
+              if (exit.target === command.pageId) removedExitIds.add(exit.id);
+            }
+            pg.exits = pg.exits.filter((exit) => exit.target !== command.pageId);
+          }
+          if (
+            pg.entryGuard?.onFail === 'redirect' &&
+            pg.entryGuard.fallbackPageId === command.pageId
+          ) {
+            pg.entryGuard.onFail = 'block';
+            delete pg.entryGuard.fallbackPageId;
+          }
+          removeInteractionNodes(
+            pg,
+            (node) =>
+              node.kind === 'navigate' &&
+              ((node.target.kind === 'page' && node.target.pageId === command.pageId) ||
+                (node.target.kind === 'exit' && removedExitIds.has(node.target.exitId))),
+          );
+        }
         if (p.startPageId === command.pageId) p.startPageId = null;
         break;
+      }
       case 'page.patch': {
         const pg = getPage(command.pageId);
         const { music, voice, ...rest } = command.patch;
@@ -1961,12 +2451,37 @@ export class CommandService {
         if (!e) throw Error('出口不存在');
         if (command.label !== undefined) e.label = command.label;
         if (command.target !== undefined) e.target = command.target;
+        // Optional gate fields live in the existing flat patch shape; a null
+        // value removes the configuration so legacy exits keep their shape.
+        if (command.condition !== undefined) {
+          if (command.condition === null) delete e.condition;
+          else e.condition = structuredClone(command.condition);
+        }
+        if (command.whenLocked !== undefined) {
+          if (command.whenLocked === null) delete e.whenLocked;
+          else e.whenLocked = command.whenLocked;
+        }
+        if (command.lockedHint !== undefined) {
+          if (command.lockedHint === null) delete e.lockedHint;
+          else e.lockedHint = command.lockedHint;
+        }
+        if (command.effects !== undefined) {
+          if (command.effects === null) delete e.effects;
+          else e.effects = structuredClone(command.effects);
+        }
         break;
       }
       case 'exit.delete': {
         const pg = getPage(command.pageId);
         if (!pg.exits.some((e) => e.id === command.exitId)) throw Error('出口不存在');
         pg.exits = pg.exits.filter((e) => e.id !== command.exitId);
+        removeInteractionNodes(
+          pg,
+          (node) =>
+            node.kind === 'navigate' &&
+            node.target.kind === 'exit' &&
+            node.target.exitId === command.exitId,
+        );
         break;
       }
       case 'layer.add': {
@@ -2036,6 +2551,7 @@ export class CommandService {
         if (pg.objectTracks.find((track) => track.id === l.trackId)?.locked)
           throw Error('LOCKED_TRACK');
         pg.layers = pg.layers.filter((item) => item.id !== command.layerId);
+        removeLayerInteraction(pg, command.layerId);
         break;
       }
       case 'layer.move': {
@@ -2078,8 +2594,12 @@ export class CommandService {
         break;
       }
       case 'track.delete': {
-        const result = deleteTimelineTrack(getPage(command.pageId), command.group, command.trackId);
+        const pg = getPage(command.pageId);
+        const result = deleteTimelineTrack(pg, command.group, command.trackId);
         if (!result.ok) throw Error(result.reason);
+        if (command.group === 'object') {
+          for (const layerId of result.removedClipIds) removeLayerInteraction(pg, layerId);
+        }
         break;
       }
       case 'track.reorder': {
@@ -2274,12 +2794,28 @@ export class CommandService {
         )
           throw Error('INVALID_AUDIO');
         p.audioCues = p.audioCues.map((item) => (item.id === cue.id ? next : item));
-        // A channel switch invalidates old-channel page bindings in the same step.
+        // A channel switch invalidates old-channel page bindings and graph actions in the same step.
         if (next.channel !== cue.channel) {
           for (const pageId of p.pages.map((page) => page.id)) {
             const page = p.pages.find((item) => item.id === pageId)!;
             if (page.globalAudio?.[cue.channel]?.cueId === cue.id)
               clearGlobalAudioBinding(getPage(pageId), cue.channel, cue.id);
+            const hasGraphRef = (page.interactionGraph?.nodes ?? []).some(
+              (node) =>
+                node.kind === 'action' &&
+                node.action.kind === 'set-global-audio' &&
+                node.action.cueId === cue.id,
+            );
+            if (hasGraphRef) {
+              for (const node of getPage(pageId).interactionGraph?.nodes ?? []) {
+                if (
+                  node.kind === 'action' &&
+                  node.action.kind === 'set-global-audio' &&
+                  node.action.cueId === cue.id
+                )
+                  node.action.cueId = null;
+              }
+            }
           }
         }
         resultId = cue.id;
@@ -2295,6 +2831,17 @@ export class CommandService {
             if (page.globalAudio?.[channel]?.cueId === cue.id)
               clearGlobalAudioBinding(getPage(pageId), channel, cue.id);
           }
+        }
+        // set-global-audio nodes stay valid by falling back to "stop this channel".
+        for (const pageId of p.pages.map((page) => page.id)) {
+          const page = getPage(pageId);
+          for (const node of page.interactionGraph?.nodes ?? [])
+            if (
+              node.kind === 'action' &&
+              node.action.kind === 'set-global-audio' &&
+              node.action.cueId === cue.id
+            )
+              node.action.cueId = null;
         }
         resultId = cue.id;
         break;
@@ -2392,6 +2939,13 @@ export class CommandService {
         if (!pg.markers.some((item) => item.id === command.markerId))
           throw Error('MARKER_NOT_FOUND');
         pg.markers = pg.markers.filter((item) => item.id !== command.markerId);
+        removeInteractionNodes(
+          pg,
+          (node) =>
+            node.kind === 'event' &&
+            node.trigger.kind === 'timeline-marker' &&
+            node.trigger.markerId === command.markerId,
+        );
         break;
       }
       case 'clips.delete': {
@@ -2403,6 +2957,7 @@ export class CommandService {
         const audioIds = new Set(refs.filter((ref) => ref.kind === 'audio').map((ref) => ref.id));
         pg.layers = pg.layers.filter((layer) => !layerIds.has(layer.id));
         pg.audioClips = pg.audioClips.filter((clip) => !audioIds.has(clip.id));
+        for (const layerId of layerIds) removeLayerInteraction(pg, layerId);
         break;
       }
       case 'clips.setEnabled': {
@@ -2508,6 +3063,203 @@ export class CommandService {
         sortLayersByTrack(pg);
         const first = created[0];
         resultId = first ? (first.kind === 'layer' ? first.layer.id : first.clip.id) : undefined;
+        break;
+      }
+      case 'variable.add': {
+        if (p.variables.length >= MAX_VARIABLES) throw Error('VARIABLE_LIMIT');
+        if (p.variables.some((variable) => variable.id === command.variable.id))
+          throw Error('DUPLICATE_ID');
+        const variable = structuredClone(command.variable);
+        p.variables = [...p.variables, variable];
+        resultId = variable.id;
+        break;
+      }
+      case 'variable.patch': {
+        const index = p.variables.findIndex((variable) => variable.id === command.variableId);
+        if (index < 0) throw Error('VARIABLE_NOT_FOUND');
+        const previous = p.variables[index];
+        const next: VariableDef = structuredClone(previous);
+        const patch = command.patch;
+        if (patch.name !== undefined) next.name = patch.name;
+        if (patch.type !== undefined) next.type = patch.type;
+        if (patch.initialValue !== undefined) next.initialValue = patch.initialValue;
+        // A type switch drops fields that no longer apply unless the caller
+        // explicitly sends replacements; this keeps partial UI patches usable.
+        if (patch.type !== undefined && patch.type !== previous.type) {
+          if (patch.type !== 'enum' && !('options' in patch)) delete next.options;
+          if (patch.type !== 'number') {
+            if (!('min' in patch)) delete next.min;
+            if (!('max' in patch)) delete next.max;
+          }
+        }
+        if ('options' in patch) {
+          if (patch.options == null) delete next.options;
+          else next.options = [...patch.options];
+        }
+        if ('min' in patch) {
+          if (patch.min == null) delete next.min;
+          else next.min = patch.min;
+        }
+        if ('max' in patch) {
+          if (patch.max == null) delete next.max;
+          else next.max = patch.max;
+        }
+        if ('note' in patch) {
+          if (patch.note == null) delete next.note;
+          else next.note = patch.note;
+        }
+        variableDefSchema.parse(next);
+        const incompatible = variableReferences(p, command.variableId).filter(
+          (reference) => !reference.compatible(next),
+        );
+        if (incompatible.length) throw variableInUseError(next, incompatible, 'patch');
+        p.variables = p.variables.map((variable, itemIndex) =>
+          itemIndex === index ? next : variable,
+        );
+        resultId = next.id;
+        break;
+      }
+      case 'variable.delete': {
+        const definition = p.variables.find((variable) => variable.id === command.variableId);
+        if (!definition) throw Error('VARIABLE_NOT_FOUND');
+        const references = variableReferences(p, command.variableId);
+        if (references.length) throw variableInUseError(definition, references, 'delete');
+        p.variables = p.variables.filter((variable) => variable.id !== command.variableId);
+        resultId = definition.id;
+        break;
+      }
+      case 'dialogueStyle.add': {
+        if (p.dialogueStyles.length >= MAX_DIALOGUE_STYLES) throw Error('DIALOGUE_STYLE_LIMIT');
+        if (p.dialogueStyles.some((style) => style.id === command.dialogueStyle.id))
+          throw Error('DUPLICATE_ID');
+        const style = structuredClone(dialogueStyleSchema.parse(command.dialogueStyle));
+        p.dialogueStyles = [...p.dialogueStyles, style];
+        resultId = style.id;
+        break;
+      }
+      case 'dialogueStyle.patch': {
+        const index = p.dialogueStyles.findIndex((style) => style.id === command.styleId);
+        if (index < 0) throw Error('DIALOGUE_STYLE_NOT_FOUND');
+        const next: DialogueStyle = structuredClone(p.dialogueStyles[index]);
+        for (const [key, value] of Object.entries(command.patch)) {
+          if (value === undefined || key === 'id') continue;
+          if ((key === 'boxSlice' || key === 'choiceSlice') && value === null) {
+            delete next[key];
+            continue;
+          }
+          (next as unknown as Record<string, unknown>)[key] = structuredClone(value);
+        }
+        dialogueStyleSchema.parse(next);
+        p.dialogueStyles = p.dialogueStyles.map((style, itemIndex) =>
+          itemIndex === index ? next : style,
+        );
+        resultId = next.id;
+        break;
+      }
+      case 'dialogueStyle.delete': {
+        if (!p.dialogueStyles.some((style) => style.id === command.styleId))
+          throw Error('DIALOGUE_STYLE_NOT_FOUND');
+        p.dialogueStyles = p.dialogueStyles.filter((style) => style.id !== command.styleId);
+        for (const pageId of p.pages.map((page) => page.id)) {
+          const pg = getPage(pageId);
+          if (pg.dialogue?.styleId === command.styleId) pg.dialogue.styleId = null;
+        }
+        resultId = command.styleId;
+        break;
+      }
+      case 'page.setEntryGuard': {
+        const pg = getPage(command.pageId);
+        if (command.guard === null) delete pg.entryGuard;
+        else pg.entryGuard = structuredClone(command.guard);
+        resultId = pg.id;
+        break;
+      }
+      case 'dialogue.patch': {
+        const pg = getPage(command.pageId);
+        if (command.dialogue === null) delete pg.dialogue;
+        else pg.dialogue = structuredClone(pageDialogueSchema.parse(command.dialogue));
+        const beatIds = new Set(pg.dialogue?.beats.map((beat) => beat.id) ?? []);
+        removeInteractionNodes(
+          pg,
+          (node) =>
+            node.kind === 'action' &&
+            node.action.kind === 'jump-beat' &&
+            !beatIds.has(node.action.beatId),
+        );
+        resultId = pg.id;
+        break;
+      }
+      case 'hotspot.add': {
+        const pg = getPage(command.pageId);
+        if ((pg.hotspots?.length ?? 0) >= 1000) throw Error('HOTSPOT_LIMIT');
+        if (pg.hotspots?.some((hotspot) => hotspot.id === command.hotspot.id))
+          throw Error('DUPLICATE_ID');
+        const hotspot = structuredClone(command.hotspot);
+        pg.hotspots = pg.hotspots ? [...pg.hotspots, hotspot] : [hotspot];
+        resultId = hotspot.id;
+        break;
+      }
+      case 'hotspot.patch': {
+        const pg = getPage(command.pageId);
+        const index = pg.hotspots?.findIndex((hotspot) => hotspot.id === command.hotspotId) ?? -1;
+        if (index < 0) throw Error('HOTSPOT_NOT_FOUND');
+        const previous = pg.hotspots![index];
+        const next: Hotspot = structuredClone(previous);
+        const patch = command.patch;
+        if (patch.name !== undefined) next.name = patch.name;
+        if (patch.kind !== undefined) next.kind = patch.kind;
+        if (patch.kind !== undefined && patch.kind !== previous.kind) {
+          if (patch.kind !== 'rect' && !('rect' in patch)) delete next.rect;
+          if (patch.kind !== 'polygon' && !('points' in patch)) delete next.points;
+          if (patch.kind !== 'layer' && !('targetLayerId' in patch)) delete next.targetLayerId;
+        }
+        if ('rect' in patch) {
+          if (patch.rect == null) delete next.rect;
+          else next.rect = { ...patch.rect };
+        }
+        if ('points' in patch) {
+          if (patch.points == null) delete next.points;
+          else next.points = patch.points.map((point) => ({ ...point }));
+        }
+        if ('targetLayerId' in patch) {
+          if (patch.targetLayerId == null) delete next.targetLayerId;
+          else next.targetLayerId = patch.targetLayerId;
+        }
+        if ('tooltip' in patch) {
+          if (patch.tooltip == null) delete next.tooltip;
+          else next.tooltip = patch.tooltip;
+        }
+        if ('visibleCondition' in patch) {
+          if (patch.visibleCondition == null) delete next.visibleCondition;
+          else next.visibleCondition = structuredClone(patch.visibleCondition);
+        }
+        if (patch.enabled !== undefined) next.enabled = patch.enabled;
+        hotspotSchema.parse(next);
+        pg.hotspots = pg.hotspots!.map((hotspot, itemIndex) =>
+          itemIndex === index ? next : hotspot,
+        );
+        resultId = next.id;
+        break;
+      }
+      case 'hotspot.delete': {
+        const pg = getPage(command.pageId);
+        if (!pg.hotspots?.some((hotspot) => hotspot.id === command.hotspotId))
+          throw Error('HOTSPOT_NOT_FOUND');
+        pg.hotspots = pg.hotspots.filter((hotspot) => hotspot.id !== command.hotspotId);
+        removeInteractionNodes(
+          pg,
+          (node) =>
+            node.kind === 'event' &&
+            (node.trigger.kind === 'hotspot-click' || node.trigger.kind === 'hotspot-hover') &&
+            node.trigger.hotspotId === command.hotspotId,
+        );
+        resultId = command.hotspotId;
+        break;
+      }
+      case 'interactionGraph.set': {
+        const pg = getPage(command.pageId);
+        pg.interactionGraph = structuredClone(command.graph);
+        resultId = pg.id;
         break;
       }
       case 'pages.move': {
@@ -2631,27 +3383,39 @@ export class CommandService {
         const ids = uniqueAssetIds(command.assetIds);
         for (const assetId of ids)
           if (!p.assets.some((asset) => asset.id === assetId)) throw Error('ASSET_NOT_FOUND');
-        const usage = assetUsageInPages(p.pages, p.audioCues);
+        const usage = assetUsageInPages(p.pages, p.audioCues, p.dialogueStyles);
         const blocked: string[] = [];
         for (const asset of p.assets) {
           if (!ids.has(asset.id)) continue;
           const entry = usage.get(asset.id);
           if (!entry?.totalRefs) continue;
           const reasons: string[] = [];
+          const interactionPages = entry.interactionPages ?? [];
           if (entry.pages.length)
             reasons.push(
               '正被《' + entry.pages.map((page) => page.pageName).join('》《') + '》使用',
+            );
+          if (interactionPages.length)
+            reasons.push(
+              '正被《' +
+                interactionPages.map((page) => page.pageName).join('》《') +
+                '》对白或交互动作使用',
             );
           const cues = entry.cues ?? [];
           if (cues.length)
             reasons.push(
               '正被全局音频卡「' + cues.map((cue) => cue.cueName).join('」「') + '」使用',
             );
+          const styles = entry.dialogueStyles ?? [];
+          if (styles.length)
+            reasons.push(
+              '正被阅读框样式「' + styles.map((style) => style.styleName).join('」「') + '」使用',
+            );
           if (!reasons.length) continue;
           blocked.push('「' + asset.name + '」' + reasons.join('；'));
         }
         if (blocked.length)
-          throw Error('ASSET_IN_USE：' + blocked.join('；') + '，请先移出页面或音频卡再删除');
+          throw Error('ASSET_IN_USE：' + blocked.join('；') + '，请先解除引用再删除');
         // Only the library entry is removed: the disk file stays so Ctrl+Z can
         // restore it, and physical cleanup keeps handling the bytes later.
         p.assets = p.assets.filter((asset) => !ids.has(asset.id));
@@ -2684,6 +3448,9 @@ export class CommandService {
       if (p.assets === previous.assets) validated.assets = previous.assets;
       if (p.assetBins === previous.assetBins) validated.assetBins = previous.assetBins;
       if (p.audioCues === previous.audioCues) validated.audioCues = previous.audioCues;
+      if (p.variables === previous.variables) validated.variables = previous.variables;
+      if (p.dialogueStyles === previous.dialogueStyles)
+        validated.dialogueStyles = previous.dialogueStyles;
     }
     this.past.push(previous);
     if (this.past.length > 100) this.past.shift();
@@ -2715,13 +3482,74 @@ export function issues(p: Project): Map<string, string[]> {
   const seen = new Set<string>();
   const visit = (id: string) => {
     if (seen.has(id)) return;
+    const page = p.pages.find((pg) => pg.id === id);
+    if (!page) return;
     seen.add(id);
-    p.pages.find((pg) => pg.id === id)?.exits.forEach((e) => e.target && visit(e.target));
+    for (const exit of page.exits) if (exit.target) visit(exit.target);
+    if (page.entryGuard?.onFail === 'redirect' && page.entryGuard.fallbackPageId)
+      visit(page.entryGuard.fallbackPageId);
+    for (const node of page.interactionGraph?.nodes ?? [])
+      if (node.kind === 'navigate' && node.target.kind === 'page') visit(node.target.pageId);
   };
   if (p.startPageId) visit(p.startPageId);
   for (const pg of p.pages) {
     if (!seen.has(pg.id)) result.get(pg.id)!.push('从起点不可达');
     if (pg.exits.some((e) => !e.target)) result.get(pg.id)!.push('有未连接出口');
+    // A page whose every exit is conditional may become a soft dead end when
+    // nothing reachable on the page can change a variable or navigate on its own.
+    if (pg.exits.length && pg.exits.every((exit) => exit.condition)) {
+      const graph = pg.interactionGraph;
+      const reachableNodes = new Set<string>();
+      const nodeQueue = (graph?.nodes ?? [])
+        .filter((node) => node.kind === 'event')
+        .map((node) => node.id);
+      for (let i = 0; i < nodeQueue.length; i++) {
+        const currentId = nodeQueue[i];
+        if (reachableNodes.has(currentId)) continue;
+        reachableNodes.add(currentId);
+        for (const edge of graph?.edges ?? []) {
+          if (edge.source === currentId && !reachableNodes.has(edge.target))
+            nodeQueue.push(edge.target);
+        }
+      }
+      const hasGraphProgress = (graph?.nodes ?? []).some(
+        (node) =>
+          reachableNodes.has(node.id) &&
+          ((node.kind === 'navigate' && node.target.kind === 'page') ||
+            (node.kind === 'action' && node.action.kind === 'mutate-variable')),
+      );
+      const hasDialogueProgress =
+        pg.dialogue?.enabled === true &&
+        pg.dialogue.beats.some((beat) => (beat.effects?.length ?? 0) > 0);
+      if (!hasGraphProgress && !hasDialogueProgress)
+        result.get(pg.id)!.push('本页全部出口均附带条件，若条件同时不满足读者可能无法继续');
+    }
+  }
+  // Follow redirect fallbacks and flag every page caught in a cycle.
+  const redirect = new Map<string, string>();
+  for (const page of p.pages) {
+    const guard = page.entryGuard;
+    if (guard?.onFail === 'redirect' && guard.fallbackPageId)
+      redirect.set(page.id, guard.fallbackPageId);
+  }
+  const reported = new Set<string>();
+  for (const page of p.pages) {
+    const chain: string[] = [];
+    const positions = new Map<string, number>();
+    let current: string | undefined = page.id;
+    while (current && redirect.has(current) && !positions.has(current)) {
+      positions.set(current, chain.length);
+      chain.push(current);
+      current = redirect.get(current);
+    }
+    if (!current || !positions.has(current)) continue;
+    const cycle = chain.slice(positions.get(current));
+    const key = [...cycle].sort().join('|');
+    if (reported.has(key)) continue;
+    reported.add(key);
+    const names = cycle.map((id) => p.pages.find((item) => item.id === id)?.name ?? id);
+    const message = '页面门禁重定向形成环路：' + names.join(' → ');
+    for (const id of cycle) result.get(id)!.push(message);
   }
   return result;
 }

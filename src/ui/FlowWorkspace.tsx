@@ -20,6 +20,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { issues, type Page, type Project } from '../core/project';
+import { conditionSummary } from '../core/interaction-runtime';
 import { Scene } from './Scene';
 import {
   EDGE_CYCLE_NOTE,
@@ -75,6 +76,15 @@ function PageCard({ data, selected }: NodeProps<Node<CardData>>) {
           {String(project.pages.findIndex((x) => x.id === page.id) + 1).padStart(2, '0')}
         </span>
         <strong>{page.name}</strong>
+        {page.entryGuard && (
+          <span
+            className="flow-condition-badge"
+            aria-label="页面入口门禁"
+            title={conditionSummary(page.entryGuard.condition, project.variables ?? [])}
+          >
+            🔒
+          </span>
+        )}
         {project.startPageId === page.id && <span className="start-tag">起点</span>}
         <span className="page-level">第 {level} 层</span>
       </div>
@@ -93,6 +103,16 @@ function PageCard({ data, selected }: NodeProps<Node<CardData>>) {
         <div className="exit-port" key={e.id}>
           <span>
             {String(i + 1).padStart(2, '0')} · {e.label || '继续'}
+            {e.condition && (
+              <span
+                className="flow-condition-badge"
+                aria-label="出口条件"
+                title={conditionSummary(e.condition, project.variables ?? [])}
+              >
+                {' '}
+                ◇
+              </span>
+            )}
           </span>
           <Handle
             type="source"

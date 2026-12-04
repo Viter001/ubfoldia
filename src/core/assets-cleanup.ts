@@ -1,4 +1,20 @@
-import type { Asset, AudioCue, GlobalAudioChannel, Page, Project } from './project';
+import type { Asset, AudioCue, DialogueStyle, GlobalAudioChannel, Page, Project } from './project';
+
+export function dialogueStyleAssetIds(style: DialogueStyle): string[] {
+  return [style.boxAssetId, style.choiceAssetId, style.continueAssetId].filter(
+    (id): id is string => !!id,
+  );
+}
+
+export function pageInteractionAssetIds(
+  page: Pick<Page, 'dialogue' | 'interactionGraph'>,
+): string[] {
+  const ids: string[] = [];
+  for (const beat of page.dialogue?.beats ?? []) if (beat.voiceAssetId) ids.push(beat.voiceAssetId);
+  for (const node of page.interactionGraph?.nodes ?? [])
+    if (node.kind === 'action' && node.action.kind === 'play-sfx') ids.push(node.action.assetId);
+  return ids;
+}
 
 /** One global audio card that cites an asset, shown by the assets panel. */
 export type AssetCueUsage = {
@@ -10,9 +26,11 @@ export type AssetCueUsage = {
 export function referencedAssetIdsInPages(
   pages: readonly Page[],
   audioCues: readonly AudioCue[] = [],
+  dialogueStyles: readonly DialogueStyle[] = [],
 ): Set<string> {
-  const ids = new Set<string>();
+  const ids = new Set(dialogueStyles.flatMap(dialogueStyleAssetIds));
   for (const page of pages) {
+    for (const id of pageInteractionAssetIds(page)) ids.add(id);
     for (const layer of page.layers) {
       if (layer.assetId) ids.add(layer.assetId);
     }
@@ -34,6 +52,8 @@ export type AssetUsage = {
   pages: Array<{ pageId: string; pageName: string; count: number }>;
   /** Global audio cards citing the asset; optional so older callers still typecheck. */
   cues?: AssetCueUsage[];
+  dialogueStyles?: Array<{ styleId: string; styleName: string; count: number }>;
+  interactionPages?: Array<{ pageId: string; pageName: string; count: number }>;
 };
 
 /**
@@ -44,6 +64,7 @@ export type AssetUsage = {
 export function assetUsageInPages(
   pages: readonly Page[],
   audioCues: readonly AudioCue[] = [],
+  dialogueStyles: readonly DialogueStyle[] = [],
 ): Map<string, AssetUsage> {
   const usage = new Map<string, AssetUsage>();
   const entryFor = (assetId: string): AssetUsage => {
@@ -67,6 +88,23 @@ export function assetUsageInPages(
     cite(page.music?.assetId, page);
     cite(page.voice?.assetId, page);
     for (const clip of page.audioClips) cite(clip.assetId, page);
+    for (const id of pageInteractionAssetIds(page)) {
+      cite(id, page);
+      const entries = (entryFor(id).interactionPages ??= []);
+      const cited = entries.find((item) => item.pageId === page.id);
+      if (cited) cited.count += 1;
+      else entries.push({ pageId: page.id, pageName: page.name, count: 1 });
+    }
+  }
+  for (const style of dialogueStyles) {
+    for (const id of dialogueStyleAssetIds(style)) {
+      const usage = entryFor(id);
+      usage.totalRefs += 1;
+      const entries = (usage.dialogueStyles ??= []);
+      const entry = entries.find((item) => item.styleId === style.id);
+      if (entry) entry.count += 1;
+      else entries.push({ styleId: style.id, styleName: style.name, count: 1 });
+    }
   }
   for (const cue of audioCues) {
     if (!cue.assetId) continue;
@@ -104,10 +142,18 @@ export function scanUnusedAssets({
   history?: readonly Project[];
   studioAssetIds?: ReadonlySet<string>;
 }): UnusedAssetScan {
-  const usedInCurrent = referencedAssetIdsInPages(current.pages, current.audioCues);
+  const usedInCurrent = referencedAssetIdsInPages(
+    current.pages,
+    current.audioCues,
+    current.dialogueStyles,
+  );
   const usedInHistory = new Set<string>();
   for (const version of history) {
-    for (const id of referencedAssetIdsInPages(version.pages, version.audioCues))
+    for (const id of referencedAssetIdsInPages(
+      version.pages,
+      version.audioCues,
+      version.dialogueStyles,
+    ))
       usedInHistory.add(id);
   }
 

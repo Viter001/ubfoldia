@@ -859,3 +859,14 @@
     display: none;
   }
 }
+
+/* Optional non-interactive dialogue box reference box on the page canvas */
+.dialogue-reference {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 2px dashed #a855f7;
+  border-radius: 6px;
+  background: rgba(168, 85, 247, 0.12);
+  z-index: 3;
+}

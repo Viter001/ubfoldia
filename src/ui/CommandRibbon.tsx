@@ -37,6 +37,8 @@ export type CommandRibbonProps = {
   onShowFlow: () => void;
   onShowStudio?: () => void;
   onShowPage: () => void;
+  onShowInteraction?: () => void;
+  onInteractionTool?: (tool: 'rect' | 'polygon' | 'beat') => void;
   /** 「素材处理」顶栏动作：新建处理稿 / 外部程序编辑 / 发布到素材库。 */
   onNewDoc?: () => void;
   onExternalEdit?: () => void;
@@ -81,6 +83,8 @@ export function CommandRibbon({
   onShowFlow,
   onShowStudio,
   onShowPage,
+  onShowInteraction,
+  onInteractionTool,
   onNewDoc,
   onExternalEdit,
   onPublish,
@@ -133,7 +137,7 @@ export function CommandRibbon({
   }
 
   return (
-    <div className="workspace-toolbar">
+    <div className={`workspace-toolbar${mode === 'interaction' ? ' interaction-toolbar' : ''}`}>
       <div className="toolbar-left">
         <div ref={menusRef} className="toolbar-menus" role="menubar" aria-label="主菜单">
           <div className="toolbar-menu-anchor">
@@ -206,36 +210,38 @@ export function CommandRibbon({
             )}
           </div>
 
-          <div className="toolbar-menu-anchor">
-            <button
-              ref={panelsTriggerRef}
-              type="button"
-              className={`toolbar-menu-trigger${openMenu === 'panels' ? ' active' : ''}`}
-              aria-haspopup="dialog"
-              aria-expanded={openMenu === 'panels'}
-              onClick={() => setOpenMenu((prev) => (prev === 'panels' ? null : 'panels'))}
-            >
-              <span>面板</span>
-              <Icon name="chevron-down" size={11} />
-            </button>
-            {openMenu === 'panels' && (
-              <div
-                className="toolbar-dropdown toolbar-panels-popover"
-                role="dialog"
-                aria-label="面板分区"
+          {mode !== 'interaction' && (
+            <div className="toolbar-menu-anchor">
+              <button
+                ref={panelsTriggerRef}
+                type="button"
+                className={`toolbar-menu-trigger${openMenu === 'panels' ? ' active' : ''}`}
+                aria-haspopup="dialog"
+                aria-expanded={openMenu === 'panels'}
+                onClick={() => setOpenMenu((prev) => (prev === 'panels' ? null : 'panels'))}
               >
-                {workspace ? (
-                  mode === 'studio' ? (
-                    <StudioLayoutControls workspace={workspace} />
+                <span>面板</span>
+                <Icon name="chevron-down" size={11} />
+              </button>
+              {openMenu === 'panels' && (
+                <div
+                  className="toolbar-dropdown toolbar-panels-popover"
+                  role="dialog"
+                  aria-label="面板分区"
+                >
+                  {workspace ? (
+                    mode === 'studio' ? (
+                      <StudioLayoutControls workspace={workspace} />
+                    ) : (
+                      <PageFrameControls workspace={workspace} mode={mode} />
+                    )
                   ) : (
-                    <PageFrameControls workspace={workspace} mode={mode} />
-                  )
-                ) : (
-                  <small className="muted">页面分区控制不可用</small>
-                )}
-              </div>
-            )}
-          </div>
+                    <small className="muted">页面分区控制不可用</small>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <span className="toolbar-sep" aria-hidden="true" />
@@ -327,6 +333,26 @@ export function CommandRibbon({
                 <span>发布到素材库</span>
               </button>
             </>
+          ) : mode === 'interaction' ? (
+            <>
+              {onInteractionTool &&
+                (
+                  [
+                    ['rect', '矩形热区'],
+                    ['polygon', '多边形热区'],
+                    ['beat', '对白节拍'],
+                  ] as const
+                ).map(([tool, label]) => (
+                  <button
+                    className="toolbar-btn"
+                    type="button"
+                    key={tool}
+                    onClick={() => onInteractionTool(tool)}
+                  >
+                    ＋ {label}
+                  </button>
+                ))}
+            </>
           ) : (
             <>
               <button
@@ -364,16 +390,18 @@ export function CommandRibbon({
             <Icon name="upload" size={13} />
             <span>导入素材</span>
           </button>
-          <button
-            type="button"
-            className="toolbar-btn"
-            disabled={importBusy}
-            title={importBusy ? '导入进行中，请等待本次导入完成' : '递归导入素材文件夹'}
-            onClick={onImportFolder}
-          >
-            <Icon name="folder-plus" size={13} />
-            <span>导入文件夹</span>
-          </button>
+          {mode !== 'interaction' && (
+            <button
+              type="button"
+              className="toolbar-btn"
+              disabled={importBusy}
+              title={importBusy ? '导入进行中，请等待本次导入完成' : '递归导入素材文件夹'}
+              onClick={onImportFolder}
+            >
+              <Icon name="folder-plus" size={13} />
+              <span>导入文件夹</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -387,6 +415,8 @@ export function CommandRibbon({
             <span className="toolbar-sep" aria-hidden="true" />
             <strong title={page.name}>{page.name}</strong>
           </>
+        ) : mode === 'interaction' ? (
+          <strong title={page?.name}>{page?.name}</strong>
         ) : mode === 'studio' ? (
           <>
             <button type="button" className="toolbar-btn" onClick={onShowFlow}>
@@ -437,6 +467,18 @@ export function CommandRibbon({
             <Icon name="file-edit" size={13} />
             <span>页面编辑</span>
           </button>
+          {onShowInteraction && (
+            <button
+              type="button"
+              className={mode === 'interaction' ? 'active' : ''}
+              aria-pressed={mode === 'interaction'}
+              disabled={!project.pages.length}
+              onClick={onShowInteraction}
+            >
+              <Icon name="git-branch" size={13} />
+              <span>交互设计</span>
+            </button>
+          )}
         </div>
         <PreviewMenu
           startPageId={project.startPageId}

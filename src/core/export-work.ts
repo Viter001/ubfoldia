@@ -17,6 +17,10 @@ import {
   type AudioClip,
   type AudioCue,
   type AudioTrack,
+  type DialogueStyle,
+  type InteractionNode,
+  type PageInteractionGraph,
+  type VariableDef,
   type GlobalAudioChannel,
   type Layer,
   type ObjectTrack,
@@ -25,6 +29,7 @@ import {
   type Project,
 } from './project';
 import { resolvePageGlobalAudio } from './audio-effects';
+import { dialogueStyleAssetIds } from './assets-cleanup';
 
 /** 运行包格式版本，独立于 Studio 应用版本号。 */
 export const EXPORT_FORMAT_VERSION = 1;
@@ -50,7 +55,10 @@ export type ExportCapability =
   | 'audio-effects'
   | 'effects-keyframes'
   | 'crop'
-  | 'transitions';
+  | 'transitions'
+  | 'variables'
+  | 'dialogue'
+  | 'interaction';
 
 /**
  * 白名单图层：几何、裁剪、锚点、关键帧、动效、进场淡入与文字属性。
@@ -120,7 +128,14 @@ export type ExportGlobalAudio = {
   bgm?: ExportGlobalAudioSlot;
   ambience?: ExportGlobalAudioSlot;
 };
-export type ExportExit = Pick<Page['exits'][number], 'id' | 'label' | 'target'>;
+export type ExportExit = Pick<
+  Page['exits'][number],
+  'id' | 'label' | 'target' | 'condition' | 'whenLocked' | 'lockedHint' | 'effects'
+>;
+type RuntimeNode<T = InteractionNode> = T extends InteractionNode
+  ? Omit<T, 'x' | 'y' | 'label'>
+  : never;
+type ExportGraph = { nodes: RuntimeNode[]; edges: PageInteractionGraph['edges'] };
 /** 白名单素材元数据；不使用 relativePath，避免泄露作者本机目录结构。 */
 export type ExportAsset = Pick<
   Asset,
@@ -142,6 +157,11 @@ export type ExportPage = Pick<
   audioClips: ExportAudioClip[];
   /** Present only when the page authored a global binding or override. */
   globalAudio?: ExportGlobalAudio;
+  entryGuard?: Page['entryGuard'];
+  dialogue?: Page['dialogue'];
+  hotspots?: Page['hotspots'];
+  interactionGraph?: ExportGraph;
+  interactionMarkers?: Array<Pick<Page['markers'][number], 'id' | 'at'>>;
 };
 
 /**
@@ -159,6 +179,8 @@ export type ExportBook = {
   assets: ExportAsset[];
   /** Reachable global cards; absent on projects exported before the audio system. */
   audioCues?: ExportAudioCue[];
+  variables?: Array<Omit<VariableDef, 'note'>>;
+  dialogueStyles?: DialogueStyle[];
 };
 
 /** manifest.json 契约，字段见 docs/design/work-export.md 2.2。 */
@@ -202,6 +224,16 @@ const VALIDATION_MESSAGES: Record<string, string> = {
   INVALID_AUDIO: '音频片段或全局音频卡引用了无效音频素材，无法导出',
   INVALID_AUDIO_CUE: '全局音频卡引用了不存在的卡片或通道不匹配，无法导出',
   INVALID_AUDIO_TRACK: '音频片段引用了不存在的音轨，无法导出',
+  INVALID_VARIABLE_INITIAL: '隐藏变量初值与类型不匹配，无法导出',
+  INVALID_VARIABLE_OPTIONS: '枚举变量选项配置无效，无法导出',
+  INVALID_VARIABLE_RANGE: '数字变量上下限范围无效，无法导出',
+  INVALID_CONDITION: '条件规则引用了无效变量或运算符，无法导出',
+  INVALID_MUTATION: '数值变更引用了无效变量或运算符，无法导出',
+  INVALID_ENTRY_GUARD: '页面入口门禁配置无效，无法导出',
+  INVALID_DIALOGUE_STYLE: '阅读框样式配置无效，无法导出',
+  INVALID_DIALOGUE: '页面阅读框配置无效，无法导出',
+  INVALID_HOTSPOT: '画面热区配置无效，无法导出',
+  INVALID_GRAPH: '交互逻辑图包含无效引用或连线，无法导出',
 };
 
 function describeInvalidProject(error: unknown): string {
@@ -351,10 +383,16 @@ function reachablePageIds(project: Project, startPageId: string): Set<string> {
   while (queue.length) {
     const page = byId.get(queue.shift()!);
     if (!page) continue;
-    for (const exit of page.exits) {
-      if (!exit.target || reachable.has(exit.target)) continue;
-      reachable.add(exit.target);
-      queue.push(exit.target);
+    const destinations = page.exits.map(({ target }) => target);
+    if (page.entryGuard?.onFail === 'redirect')
+      destinations.push(page.entryGuard.fallbackPageId ?? null);
+    for (const node of page.interactionGraph?.nodes ?? [])
+      if (node.kind === 'navigate' && node.target.kind === 'page')
+        destinations.push(node.target.pageId);
+    for (const target of destinations) {
+      if (!target || reachable.has(target)) continue;
+      reachable.add(target);
+      queue.push(target);
     }
   }
   return reachable;
@@ -364,9 +402,43 @@ function reachablePageIds(project: Project, startPageId: string): Set<string> {
  * 裁剪单页：去掉禁用、纯隐藏（自身或所在对象轨不可见）图层与禁用/所在音轨静音的
  * 音频片段，再按白名单重建页面结构；只保留仍被引用的轨道。
  */
-function buildExportPage(page: Page): ExportPage {
+function buildExportPage(page: Page, styles: readonly DialogueStyle[]): ExportPage {
+  const graph = page.interactionGraph;
+  const layerIds = new Set(
+    page.hotspots?.flatMap((hotspot) =>
+      hotspot.kind === 'layer' && hotspot.targetLayerId ? [hotspot.targetLayerId] : [],
+    ),
+  );
+  const markerIds = new Set<string>();
+  for (const node of graph?.nodes ?? []) {
+    if (node.kind === 'action' && node.action.kind === 'set-layer-visible')
+      layerIds.add(node.action.layerId);
+    if (node.kind === 'event' && node.trigger.kind === 'timeline-marker')
+      markerIds.add(node.trigger.markerId);
+  }
+  const interactionMarkers = page.markers
+    .filter(({ id }) => markerIds.has(id))
+    .map(({ id, at }) => ({ id, at }));
+  const usesDialogue =
+    page.dialogue?.enabled ||
+    graph?.nodes.some((node) => node.kind === 'action' && node.action.kind === 'jump-beat');
+  const dialogue =
+    usesDialogue && page.dialogue
+      ? {
+          ...page.dialogue,
+          styleId:
+            (page.dialogue.styleId === undefined
+              ? styles[0]
+              : styles.find(({ id }) => id === page.dialogue?.styleId)
+            )?.id ?? null,
+        }
+      : undefined;
   const layers = page.layers
-    .filter((layer) => layer.enabled && layer.visible && trackVisible(page, layer.trackId))
+    .filter(
+      (layer) =>
+        layerIds.has(layer.id) ||
+        (layer.enabled && layer.visible && trackVisible(page, layer.trackId)),
+    )
     .map(toExportLayer);
   const audioClips = page.audioClips
     .filter((clip) => clip.enabled && !trackMuted(page, clip.trackId))
@@ -379,7 +451,45 @@ function buildExportPage(page: Page): ExportPage {
     name: page.name,
     ...(page.minimumDuration === undefined ? {} : { minimumDuration: page.minimumDuration }),
     layers,
-    exits: page.exits.map((exit) => ({ id: exit.id, label: exit.label, target: exit.target })),
+    exits: page.exits.map(({ id, label, target, condition, whenLocked, lockedHint, effects }) => ({
+      id,
+      label,
+      target,
+      ...(condition === undefined ? {} : { condition }),
+      ...(whenLocked === undefined ? {} : { whenLocked }),
+      ...(lockedHint === undefined ? {} : { lockedHint }),
+      ...(effects === undefined ? {} : { effects }),
+    })),
+    ...(page.entryGuard
+      ? {
+          entryGuard:
+            page.entryGuard.onFail === 'redirect'
+              ? page.entryGuard
+              : {
+                  condition: page.entryGuard.condition,
+                  onFail: 'block' as const,
+                  ...(page.entryGuard.blockedHint === undefined
+                    ? {}
+                    : { blockedHint: page.entryGuard.blockedHint }),
+                },
+        }
+      : {}),
+    ...(dialogue ? { dialogue } : {}),
+    ...(page.hotspots?.length ? { hotspots: page.hotspots } : {}),
+    ...(graph?.nodes.length
+      ? {
+          interactionGraph: {
+            nodes: graph.nodes.map(({ x: _x, y: _y, label: _label, ...node }) => node),
+            edges: graph.edges.map(({ id, source, sourceHandle, target }) => ({
+              id,
+              source,
+              sourceHandle,
+              target,
+            })),
+          },
+        }
+      : {}),
+    ...(interactionMarkers.length ? { interactionMarkers } : {}),
     objectTracks: page.objectTracks
       .filter((track) => usedObjectTracks.has(track.id))
       .map((track) => ({ id: track.id, name: track.name, visible: track.visible })),
@@ -397,11 +507,16 @@ function buildExportPage(page: Page): ExportPage {
 function collectReferencedAssetIds(
   pages: readonly ExportPage[],
   cues: readonly ExportAudioCue[] = [],
+  styles: readonly DialogueStyle[] = [],
 ): Set<string> {
-  const ids = new Set<string>();
+  const ids = new Set(styles.flatMap(dialogueStyleAssetIds));
   for (const page of pages) {
     for (const layer of page.layers) if (layer.assetId) ids.add(layer.assetId);
     for (const clip of page.audioClips) ids.add(clip.assetId);
+    for (const beat of page.dialogue?.beats ?? [])
+      if (beat.voiceAssetId) ids.add(beat.voiceAssetId);
+    for (const node of page.interactionGraph?.nodes ?? [])
+      if (node.kind === 'action' && node.action.kind === 'play-sfx') ids.add(node.action.assetId);
   }
   for (const cue of cues) if (cue.assetId) ids.add(cue.assetId);
   return ids;
@@ -415,6 +530,9 @@ function collectExportedCueIds(project: Project, reachablePages: readonly Page[]
   const subset: Project = { ...project, pages: [...reachablePages] };
   const ids = new Set<string>();
   for (const page of reachablePages) {
+    for (const node of page.interactionGraph?.nodes ?? [])
+      if (node.kind === 'action' && node.action.kind === 'set-global-audio' && node.action.cueId)
+        ids.add(node.action.cueId);
     for (const channel of ['bgm', 'ambience'] as const satisfies readonly GlobalAudioChannel[]) {
       const direct = page.globalAudio?.[channel]?.cueId;
       if (direct) ids.add(direct);
@@ -423,6 +541,26 @@ function collectExportedCueIds(project: Project, reachablePages: readonly Page[]
         ids.add(resolution.cue.id);
       else if (resolution.kind === 'ambiguous')
         for (const candidate of resolution.candidates) ids.add(candidate.cue.id);
+    }
+  }
+  return ids;
+}
+
+function referencedVariableIds(pages: readonly ExportPage[]): Set<string> {
+  const ids = new Set<string>();
+  for (const page of pages) {
+    const collect = (item: Pick<ExportExit, 'condition' | 'effects'> | undefined) => {
+      for (const rule of item?.condition?.rules ?? []) ids.add(rule.variableId);
+      for (const mutation of item?.effects ?? []) ids.add(mutation.variableId);
+    };
+    collect(page.entryGuard);
+    for (const exit of page.exits) collect(exit);
+    for (const beat of page.dialogue?.beats ?? []) collect(beat);
+    for (const hotspot of page.hotspots ?? []) collect({ condition: hotspot.visibleCondition });
+    for (const node of page.interactionGraph?.nodes ?? []) {
+      if (node.kind === 'condition') collect(node);
+      if (node.kind === 'action' && node.action.kind === 'mutate-variable')
+        ids.add(node.action.mutation.variableId);
     }
   }
   return ids;
@@ -477,6 +615,10 @@ export function collectRequiredCapabilities(book: ExportBook): ExportCapability[
   )
     capabilities.push('crop');
   if (book.pages.some((page) => page.transition.type !== 'none')) capabilities.push('transitions');
+  if (book.variables?.length) capabilities.push('variables');
+  if (book.pages.some((page) => page.dialogue)) capabilities.push('dialogue');
+  if (book.pages.some((page) => page.hotspots?.length || page.interactionGraph?.nodes.length))
+    capabilities.push('interaction');
   return capabilities;
 }
 
@@ -563,7 +705,13 @@ export function buildExportWork(
   }
 
   const reachablePages = project.pages.filter((page) => reachable.has(page.id));
-  const pages = reachablePages.map((page) => buildExportPage(page));
+  const pages = reachablePages.map((page) => buildExportPage(page, project.dialogueStyles ?? []));
+  const styleIds = new Set(pages.map((page) => page.dialogue?.styleId));
+  const dialogueStyles = (project.dialogueStyles ?? []).filter(({ id }) => styleIds.has(id));
+  const variableIds = referencedVariableIds(pages);
+  const variables = (project.variables ?? [])
+    .filter(({ id }) => variableIds.has(id))
+    .map(({ note: _note, ...variable }) => variable);
   const usedCueIds = collectExportedCueIds(project, reachablePages);
   const audioCues = project.audioCues.filter((cue) => usedCueIds.has(cue.id)).map(toExportAudioCue);
   if (pages.some(usesOfflineReducedAudio))
@@ -572,7 +720,7 @@ export function buildExportWork(
       message:
         '作品使用了声像或声音滤镜：离线双击打开将使用基础音量播放，部署 HTTP 或桌面播放可还原完整声像与滤镜',
     });
-  const referenced = collectReferencedAssetIds(pages, audioCues);
+  const referenced = collectReferencedAssetIds(pages, audioCues, dialogueStyles);
   const book: ExportBook = {
     id: project.id,
     name: project.name,
@@ -585,6 +733,8 @@ export function buildExportWork(
       .filter((asset) => referenced.has(asset.id))
       .map((asset) => toExportAsset(asset)),
     ...(audioCues.length === 0 ? {} : { audioCues }),
+    ...(variables.length ? { variables } : {}),
+    ...(dialogueStyles.length ? { dialogueStyles } : {}),
   };
   const manifest: ExportManifest = {
     formatVersion: EXPORT_FORMAT_VERSION,

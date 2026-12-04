@@ -14,6 +14,34 @@ import { validateProject } from '../src/core/project.ts';
 
 const EXPORTED_AT = '2026-12-01T08:00:00.000Z';
 
+test('condition variables and guard redirects reach the runtime package without author notes', () => {
+  const data = fixture();
+  const pages = data.pages as Array<Record<string, unknown>>;
+  const exits = pages[0].exits as Array<Record<string, unknown>>;
+  const condition = { match: 'all', rules: [{ variableId: 'gold', op: 'gte', value: 2 }] };
+  exits[0].condition = condition;
+  pages[1].entryGuard = { condition, onFail: 'redirect', fallbackPageId: 'page-c' };
+  data.variables = [
+    { id: 'gold', name: '金币', type: 'number', initialValue: 0, note: '作者秘密' },
+    { id: 'unused', name: '未使用', type: 'boolean', initialValue: false },
+  ];
+  const result = buildExportWork(data, '0.3.0', EXPORTED_AT);
+  assert.ok(result.book, JSON.stringify(result.issues));
+  assert.deepEqual(result.book.variables, [
+    { id: 'gold', name: '金币', type: 'number', initialValue: 0 },
+  ]);
+  assert.deepEqual(
+    result.book.pages.map(({ id }) => id),
+    ['page-a', 'page-b', 'page-c'],
+  );
+  assert.deepEqual(result.book.pages[0].exits[0].condition, condition);
+  assert.equal(
+    validateProject(toRuntimeProject(result.book)).pages[1].entryGuard?.fallbackPageId,
+    'page-c',
+  );
+  assert.ok(result.manifest?.requiredCapabilities.includes('variables'));
+});
+
 function asset(id: string, kind: 'image' | 'audio', extra: Record<string, unknown> = {}) {
   return {
     id,
@@ -529,4 +557,172 @@ test('book survives a JSON round trip and capabilities are derived from content'
     'crop',
     'transitions',
   ]);
+});
+
+test('export preserves hidden interactive layers, dialogue style images, sfx/voice assets, strips graph coords and round-trips', () => {
+  const input = {
+    schemaVersion: 1,
+    id: 'proj-int',
+    name: '交互导出校验',
+    revision: 1,
+    width: 1280,
+    height: 720,
+    startPageId: 'p1',
+    variables: [
+      { id: 'v1', name: '钥匙', type: 'boolean', initialValue: false, note: '仅作者可见' },
+      { id: 'v-unused', name: '未使用', type: 'number', initialValue: 0 },
+    ],
+    dialogueStyles: [
+      {
+        id: 'st1',
+        name: '羊皮纸',
+        boxRect: { x: 0.1, y: 0.7, width: 0.8, height: 0.25 },
+        backgroundColor: '#111111ee',
+        borderColor: '#ffffff',
+        borderWidth: 2,
+        borderRadius: 8,
+        padding: { x: 16, y: 12 },
+        boxAssetId: 'img-frame',
+        boxSlice: { top: 16, right: 16, bottom: 16, left: 16 },
+        textColor: '#ffffff',
+        speakerColor: '#ffe066',
+        fontSize: 24,
+        lineHeight: 1.5,
+        charsPerSecond: 30,
+        choiceLayout: 'stack',
+        choiceBgColor: '#222222',
+        choiceTextColor: '#ffffff',
+        choiceBorderColor: '#888888',
+      },
+    ],
+    pages: [
+      {
+        id: 'p1',
+        name: '探索页',
+        position: { x: 0, y: 0 },
+        objectTracks: [{ id: 'ot1', name: '对象 1', visible: true, locked: false }],
+        audioTracks: [{ id: 'at1', name: '音频 1', muted: false, locked: false }],
+        audioClips: [],
+        markers: [{ id: 'm1', at: 1.5, label: '点', color: '#ffd166', note: '私密' }],
+        layers: [
+          layerBase('layer-hidden-key', 'image', {
+            trackId: 'ot1',
+            assetId: 'img-key',
+            visible: false,
+            enabled: true,
+          }),
+          layerBase('layer-unused-hidden', 'image', {
+            trackId: 'ot1',
+            assetId: 'img-unused',
+            visible: false,
+            enabled: true,
+          }),
+        ],
+        exits: [],
+        dialogue: {
+          enabled: true,
+          styleId: 'st1',
+          beats: [{ id: 'b1', speaker: '旁白', text: '找到钥匙', voiceAssetId: 'aud-voice' }],
+        },
+        hotspots: [
+          {
+            id: 'hs1',
+            name: '箱子',
+            kind: 'rect',
+            rect: { x: 10, y: 10, width: 100, height: 100 },
+          },
+        ],
+        interactionGraph: {
+          nodes: [
+            {
+              id: 'ev1',
+              kind: 'event',
+              label: '作者备注',
+              x: 123,
+              y: 456,
+              trigger: { kind: 'hotspot-click', hotspotId: 'hs1' },
+            },
+            {
+              id: 'ev2',
+              kind: 'event',
+              x: 0,
+              y: 100,
+              trigger: { kind: 'timeline-marker', markerId: 'm1' },
+            },
+            {
+              id: 'act1',
+              kind: 'action',
+              x: 200,
+              y: 0,
+              action: { kind: 'set-layer-visible', layerId: 'layer-hidden-key', mode: 'show' },
+            },
+            {
+              id: 'act2',
+              kind: 'action',
+              x: 300,
+              y: 0,
+              action: { kind: 'play-sfx', assetId: 'aud-sfx', volumeDb: 0 },
+            },
+            {
+              id: 'act3',
+              kind: 'action',
+              x: 400,
+              y: 0,
+              action: {
+                kind: 'mutate-variable',
+                mutation: { variableId: 'v1', op: 'set', value: true },
+              },
+            },
+          ],
+          edges: [{ id: 'ed1', source: 'ev1', sourceHandle: 'out', target: 'act1' }],
+        },
+        music: null,
+        voice: null,
+        transition: { type: 'none', duration: 0.5 },
+        background: '#000000',
+      },
+    ],
+    assets: [
+      asset('img-frame', 'image'),
+      asset('img-key', 'image'),
+      asset('img-unused', 'image'),
+      asset('aud-voice', 'audio'),
+      asset('aud-sfx', 'audio'),
+    ],
+  };
+
+  const result = buildExportWork(input, '0.3.0', EXPORTED_AT);
+  assert.ok(result.book);
+  assert.ok(result.manifest);
+  // Preserves hidden interactive key layer, drops unrelated hidden layer.
+  assert.deepEqual(
+    result.book.pages[0].layers.map((l) => l.id),
+    ['layer-hidden-key'],
+  );
+  // Copies frame, key, voice, sfx; excludes unused hidden image.
+  assert.deepEqual(result.book.assets.map((a) => a.id).sort(), [
+    'aud-sfx',
+    'aud-voice',
+    'img-frame',
+    'img-key',
+  ]);
+  // Strips note from variables and x/y/label from graph nodes.
+  assert.deepEqual(
+    result.book.variables?.map((v) => v.id),
+    ['v1'],
+  );
+  assert.equal('note' in (result.book.variables?.[0] ?? {}), false);
+  const exportedNode = result.book.pages[0].interactionGraph?.nodes[0] as Record<string, unknown>;
+  assert.equal('x' in exportedNode, false);
+  assert.equal('y' in exportedNode, false);
+  assert.equal('label' in exportedNode, false);
+  assert.deepEqual(result.book.pages[0].interactionMarkers, [{ id: 'm1', at: 1.5 }]);
+  assert.ok(result.manifest.requiredCapabilities.includes('variables'));
+  assert.ok(result.manifest.requiredCapabilities.includes('dialogue'));
+  assert.ok(result.manifest.requiredCapabilities.includes('interaction'));
+  // Round-trips cleanly into runtime Project.
+  const runtime = toRuntimeProject(result.book);
+  assert.equal(runtime.variables.length, 1);
+  assert.equal(runtime.dialogueStyles.length, 1);
+  assert.equal(runtime.pages[0].interactionGraph?.nodes.length, 5);
 });

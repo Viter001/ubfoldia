@@ -3042,7 +3042,14 @@ input[type='color']::-webkit-color-swatch {
   border-color: transparent;
 }
 
-/* Responsive compact toolbar: zero horizontal overflow at 1000px / 150% zoom */
+.flow-condition-badge {
+  flex: none;
+  font-size: 11px;
+  color: var(--accent);
+  margin-left: 2px;
+}
+
+/* Responsive compact toolbar: zero horizontal overflow at 1366px and 1000px / 150% zoom */
 @media (max-width: 1460px) {
   .workspace-toolbar:has(.studio-compact-action) .workspace-context {
     flex: none;
@@ -3052,6 +3059,22 @@ input[type='color']::-webkit-color-swatch {
   }
   .command-tools:has(.studio-compact-action) > .toolbar-btn {
     flex-shrink: 0;
+  }
+  .workspace-actions .workspace-switch button,
+  .workspace-switch button {
+    padding: 0 7px;
+    gap: 4px;
+  }
+  .toolbar-btn {
+    padding: 0 6px;
+  }
+}
+@media (max-width: 1380px) {
+  .workspace-context .pill {
+    display: none;
+  }
+  .workspace-switch button svg {
+    display: none;
   }
 }
 @media (max-width: 1240px) {

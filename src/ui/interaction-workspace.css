@@ -1,0 +1,657 @@
+.interaction-workspace {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  background: var(--bg);
+}
+
+.interaction-sidebar,
+.interaction-inspector {
+  display: flex;
+  flex: 0 0 240px;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 10px;
+  overflow: auto;
+  background: var(--panel);
+  border-right: 1px solid var(--hairline);
+}
+
+.interaction-inspector {
+  flex-basis: 300px;
+  border-right: 0;
+  border-left: 1px solid var(--hairline);
+}
+
+.interaction-sidebar.collapsed,
+.interaction-inspector.collapsed {
+  flex-basis: 48px;
+  align-items: center;
+  padding: 6px 4px;
+}
+
+.interaction-collapse {
+  font-size: 11px;
+  padding: 4px 6px;
+  align-self: flex-start;
+}
+
+.interaction-tabs,
+.interaction-button-row {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.interaction-tabs button[aria-pressed='true'],
+.interaction-list button[aria-pressed='true'],
+.interaction-beat-main[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.interaction-list {
+  display: grid;
+  gap: 5px;
+}
+
+.interaction-list-heading {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.interaction-list button {
+  text-align: left;
+  overflow-wrap: anywhere;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.interaction-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.interaction-dot.orange {
+  background: #f59e0b;
+}
+
+.interaction-dot.cyan {
+  background: #06b6d4;
+}
+
+.interaction-dot.purple {
+  background: #a855f7;
+}
+
+/* Center split layout: top interactive canvas + draggable splitter + bottom logic graph / beats */
+.interaction-center {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.interaction-canvas {
+  flex: 0 0 54%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.interaction-bottom {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--panel);
+}
+
+.interaction-split {
+  flex: 0 0 6px;
+  cursor: row-resize;
+  background: var(--hairline);
+  position: relative;
+}
+
+.interaction-split:hover,
+.interaction-split:focus-visible {
+  background: var(--accent);
+  outline: none;
+}
+
+.interaction-section-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--chrome, var(--panel));
+  border-bottom: 1px solid var(--hairline);
+  font-size: 12px;
+}
+
+.interaction-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  margin-right: auto;
+}
+
+.interaction-mode-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: color-mix(in srgb, #f59e0b 16%, var(--panel));
+  border: 1px solid #f59e0b;
+  font-size: 11px;
+}
+
+.interaction-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  padding: 10px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Color-coded canvas overlays inside the 1280x720 stage */
+.interaction-canvas-overlays {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.interaction-dialogue-outline {
+  position: absolute;
+  z-index: 3;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+  background: rgba(168, 85, 247, 0.08);
+  border: 2px dashed #a855f7;
+  border-radius: 6px;
+  cursor: move;
+  pointer-events: auto;
+}
+
+.interaction-dialogue-outline:hover {
+  background: rgba(168, 85, 247, 0.16);
+}
+
+.interaction-hotspot-rect {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px dashed #f59e0b;
+  background: rgba(245, 158, 11, 0.16);
+  cursor: move;
+  pointer-events: auto;
+}
+
+.interaction-hotspot-rect.selected {
+  border-style: solid;
+  background: rgba(245, 158, 11, 0.26);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.35);
+}
+
+.interaction-hotspot-rect.disabled,
+.interaction-hotspot-layer.disabled {
+  opacity: 0.45;
+}
+
+.interaction-hotspot-layer {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+  border: 2px dashed #06b6d4;
+  background: rgba(6, 182, 212, 0.14);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.interaction-hotspot-layer.readonly {
+  pointer-events: none;
+}
+
+.interaction-hotspot-layer.selected {
+  border-style: solid;
+  background: rgba(6, 182, 212, 0.24);
+  box-shadow: 0 0 0 2px rgba(6, 182, 212, 0.35);
+}
+
+.interaction-layer-pick {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+  border: 2px dotted #06b6d4;
+  background: rgba(6, 182, 212, 0.2);
+  cursor: crosshair;
+  pointer-events: auto;
+}
+
+.interaction-hotspot-tag {
+  position: absolute;
+  top: 2px;
+  left: 4px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(245, 158, 11, 0.9);
+  color: #111;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.interaction-hotspot-tag.cyan {
+  background: rgba(6, 182, 212, 0.92);
+  color: #081216;
+}
+
+.interaction-hotspot-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  background: #f59e0b;
+  border: 1.5px solid #111;
+  border-radius: 2px;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+}
+
+.interaction-hotspot-handle.nw {
+  left: 0;
+  top: 0;
+  cursor: nwse-resize;
+}
+.interaction-hotspot-handle.n {
+  left: 50%;
+  top: 0;
+  cursor: ns-resize;
+}
+.interaction-hotspot-handle.ne {
+  left: 100%;
+  top: 0;
+  cursor: nesw-resize;
+}
+.interaction-hotspot-handle.e {
+  left: 100%;
+  top: 50%;
+  cursor: ew-resize;
+}
+.interaction-hotspot-handle.se {
+  left: 100%;
+  top: 100%;
+  cursor: nwse-resize;
+}
+.interaction-hotspot-handle.s {
+  left: 50%;
+  top: 100%;
+  cursor: ns-resize;
+}
+.interaction-hotspot-handle.sw {
+  left: 0;
+  top: 100%;
+  cursor: nesw-resize;
+}
+.interaction-hotspot-handle.w {
+  left: 0;
+  top: 50%;
+  cursor: ew-resize;
+}
+
+.interaction-hotspot-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.interaction-hotspot-poly {
+  fill: rgba(245, 158, 11, 0.18);
+  stroke: #f59e0b;
+  stroke-width: 2.5;
+  stroke-dasharray: 7 4;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.interaction-hotspot-poly.selected {
+  fill: rgba(245, 158, 11, 0.28);
+  stroke-dasharray: none;
+}
+
+.interaction-hotspot-svg-label {
+  fill: #f59e0b;
+  font-size: 14px;
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: rgba(0, 0, 0, 0.75);
+  stroke-width: 3px;
+  pointer-events: none;
+}
+
+.interaction-hotspot-vertex {
+  fill: #f59e0b;
+  stroke: #111;
+  stroke-width: 2;
+  cursor: grab;
+  pointer-events: auto;
+}
+
+.interaction-hotspot-draft-line {
+  fill: rgba(245, 158, 11, 0.14);
+  stroke: #f59e0b;
+  stroke-width: 2.5;
+  stroke-dasharray: 5 4;
+}
+
+.interaction-polygon-draw {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  pointer-events: auto;
+  z-index: 6;
+}
+
+.is-linked-highlight {
+  animation: interaction-link-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes interaction-link-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(250, 204, 21, 0.9);
+  }
+}
+
+/* Logic graph (React Flow 4-block canvas) */
+.interaction-graph-shell {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.interaction-graph-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--panel);
+  flex-wrap: wrap;
+}
+
+.interaction-toolbar-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--hairline);
+}
+
+.interaction-graph-canvas {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.interaction-graph-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.interaction-block {
+  position: relative;
+  min-width: 176px;
+  max-width: 240px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 2px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  display: grid;
+  gap: 3px;
+  font-size: 12px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
+}
+
+.interaction-block.event {
+  border-color: #f59e0b;
+}
+
+.interaction-block.condition {
+  border-color: #eab308;
+  padding-right: 26px;
+}
+
+.interaction-block.action {
+  border-color: #06b6d4;
+}
+
+.interaction-block.navigate {
+  border-color: var(--accent);
+}
+
+.interaction-block.chosen {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.interaction-block.linked {
+  box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.75);
+}
+
+.interaction-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.interaction-block-kind {
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.interaction-block-once {
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  font-size: 10px;
+}
+
+.interaction-block strong {
+  font-size: 12px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.interaction-block small {
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.interaction-handle-tag {
+  position: absolute;
+  right: 9px;
+  font-size: 10px;
+  font-weight: 700;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.interaction-handle-tag.true {
+  top: 34%;
+  color: #22c55e;
+}
+
+.interaction-handle-tag.false {
+  top: 72%;
+  color: #f43f5e;
+}
+
+/* Beats list */
+.interaction-beats {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+}
+
+.interaction-beat-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.interaction-beat-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  padding: 6px 8px;
+}
+
+.interaction-beat-main strong {
+  flex: none;
+  color: var(--accent);
+}
+
+.interaction-beat-main span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.interaction-beat-main small {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* Inspector fields & quick bind */
+.interaction-field {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0;
+  font-size: 12px;
+}
+
+.interaction-field-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.interaction-field input:not([type='checkbox']),
+.interaction-field select,
+.interaction-field textarea {
+  width: 100%;
+  min-width: 0;
+}
+
+.interaction-rules {
+  display: grid;
+  gap: 6px;
+}
+
+.interaction-rules fieldset,
+.interaction-quick-bind {
+  min-width: 0;
+  border: 1px solid var(--hairline);
+  border-radius: 4px;
+  padding: 8px;
+  margin: 8px 0;
+}
+
+.interaction-quick-bind legend {
+  font-size: 11px;
+  color: var(--accent);
+  font-weight: 600;
+  padding: 0 4px;
+}
+
+.interaction-inspector h3,
+.interaction-inspector h4 {
+  margin: 8px 0 4px;
+}
+
+/* Preview variable debugger */
+.interaction-debugger {
+  position: relative;
+  z-index: 8;
+}
+
+.interaction-debugger summary {
+  cursor: pointer;
+}
+
+.interaction-debugger-body {
+  position: absolute;
+  right: 0;
+  width: min(280px, 70vw);
+  max-height: 55vh;
+  overflow: auto;
+  padding: 10px;
+  background: var(--panel, #222);
+  border: 1px solid var(--hairline, #666);
+  border-radius: 6px;
+  display: grid;
+  gap: 8px;
+}
+
+.interaction-debugger-body label {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.interaction-debugger-body input[type='number'] {
+  width: 90px;
+}

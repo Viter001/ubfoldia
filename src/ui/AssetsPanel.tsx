@@ -174,12 +174,20 @@ export function AssetsPanel(p: Props) {
   const ids = action && action.kind !== 'new' ? action.ids : [];
   const pages = new Map<string, string>();
   const cueRefs: Array<{ cueId: string; cueName: string; channel: string }> = [];
+  const styles = new Map<string, string>();
+  const interactionPages = new Map<string, string>();
   if (action?.kind === 'refs' || action?.kind === 'delete')
     for (const id of ids) {
       for (const page of usage.get(id)?.pages ?? []) pages.set(page.pageId, page.pageName);
+      for (const style of usage.get(id)?.dialogueStyles ?? [])
+        styles.set(style.styleId, style.styleName);
+      for (const page of usage.get(id)?.interactionPages ?? [])
+        interactionPages.set(page.pageId, page.pageName);
       for (const cue of usage.get(id)?.cues ?? [])
         if (!cueRefs.some((item) => item.cueId === cue.cueId)) cueRefs.push(cue);
     }
+  const hasReferences =
+    pages.size > 0 || cueRefs.length > 0 || styles.size > 0 || interactionPages.size > 0;
   useEffect(() => {
     try {
       localStorage.setItem(prefKey, JSON.stringify(pref));
@@ -719,7 +727,7 @@ export function AssetsPanel(p: Props) {
                   </button>
                 </>
               )}
-              {action.kind === 'refs' && !pages.size && !cueRefs.length && (
+              {action.kind === 'refs' && !hasReferences && (
                 <p>{missing.has(item.id) ? '素材缺失。' : ''}尚无页面或音频卡引用</p>
               )}
               {(action.kind === 'refs' || action.kind === 'delete') &&
@@ -728,10 +736,24 @@ export function AssetsPanel(p: Props) {
                     正被全局音频卡「{cue.cueName}」使用
                   </p>
                 ))}
+              {(action.kind === 'refs' || action.kind === 'delete') &&
+                [...styles].map(([id, name]) => (
+                  <p key={id} className="assets-cue-ref">
+                    正被阅读框样式「{name}」使用
+                  </p>
+                ))}
+              {(action.kind === 'refs' || action.kind === 'delete') &&
+                [...interactionPages].map(([id, name]) => (
+                  <p key={id} className="assets-cue-ref">
+                    正被页面「{name}」的对白或交互动作使用
+                  </p>
+                ))}
               {action.kind === 'delete' && (
                 <>
-                  {pages.size || cueRefs.length ? (
-                    <p>所选素材正被以下页面或全局音频卡引用，无法移出素材库。</p>
+                  {hasReferences ? (
+                    <p>
+                      所选素材正被以下页面或全局音频卡引用（含阅读框样式与交互配置），无法移出素材库。
+                    </p>
                   ) : (
                     <>
                       <p>

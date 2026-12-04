@@ -22,6 +22,8 @@ import { AudioFlow, AudioFlowInspector } from './AudioFlow';
 import { FlowWorkspace, type FlowInstance } from './FlowWorkspace';
 import { FlowInspector, type BatchPageDraft } from './FlowInspector';
 import { PageWorkspace } from './PageWorkspace';
+import { InteractionWorkspace, type InteractionTool } from './InteractionWorkspace';
+import './interaction-workspace.css';
 import { AssetsPanel } from './AssetsPanel';
 import { NewProjectDialog } from './NewProjectDialog';
 import { DeletePageDialog } from './DeletePageDialog';
@@ -52,10 +54,11 @@ export function App() {
     importController.getSnapshot,
   );
   const [interaction, dispatch] = useReducer(interactionReducer, initialInteraction);
+  const [interactionTool, setInteractionTool] = useState<InteractionTool>();
   const [theme, setTheme] = useState<ThemeId>(() => loadTheme());
   const { mode, pageId, selectedPageIds, layerId, edgeId, commandGroup, viewportEpoch } =
     interaction;
-  const workspace = useWorkspaceLayout(mode);
+  const workspace = useWorkspaceLayout(mode === 'interaction' ? 'page' : mode);
   const restoredWorkspace = useRef(false);
   const pendingAssets = useRef(false);
   const project = state.project;
@@ -212,7 +215,12 @@ export function App() {
     } else if (workspace.initialMode === 'studio') dispatch({ type: 'mode', mode: 'studio' });
   }, [project]);
   useEffect(() => {
-    if (project && interaction.projectId === project.id && restoredWorkspace.current)
+    if (
+      mode !== 'interaction' &&
+      project &&
+      interaction.projectId === project.id &&
+      restoredWorkspace.current
+    )
       workspace.rememberMode(mode);
     if (mode === 'page' && pendingAssets.current) {
       pendingAssets.current = false;
@@ -425,7 +433,7 @@ export function App() {
     return () => window.removeEventListener('keydown', key);
   }, [key]);
 
-  const workspaceControls = (
+  const workspaceControls = mode !== 'interaction' && (
     <WorkspaceControls
       workspace={workspace}
       canEdit={!!project?.pages.length}
@@ -574,7 +582,7 @@ export function App() {
           {!preview && (
             <CommandRibbon
               workspaceControls={workspaceControls}
-              workspace={workspace}
+              workspace={mode === 'interaction' ? undefined : workspace}
               group={commandGroup}
               theme={theme}
               onTheme={(next) => setTheme(next)}
@@ -595,14 +603,23 @@ export function App() {
               onAddPage={addPage}
               onAddText={addText}
               onAddImage={addImage}
-              onImport={() => importAssets(null, mode !== 'studio')}
+              onImport={() => importAssets(null, mode === 'page' || mode === 'flow')}
               onImportFolder={() => importAssetFolder(null, mode !== 'studio')}
               importBusy={importView.busy}
               onPreview={start}
               onShowFlow={showFlow}
               onShowStudio={showStudio}
+              onInteractionTool={(tool) => setInteractionTool(tool)}
+              onShowInteraction={() => {
+                const id = page?.id ?? project.startPageId ?? project.pages[0]?.id;
+                if (!id) return;
+                stopAudition();
+                dispatch({ type: 'design-page', pageId: id });
+              }}
               onShowPage={() => {
-                if (page) dispatch({ type: 'mode', mode: 'page' });
+                if (!page) return;
+                stopAudition();
+                dispatch({ type: 'mode', mode: 'page' });
               }}
               onNewDoc={() => studioRef.current?.newDoc()}
               onExternalEdit={() => studioRef.current?.openExternal()}
@@ -668,6 +685,25 @@ export function App() {
                 </div>
                 {flowGroup('right')}
               </WorkspaceFrame>
+            ) : mode === 'interaction' ? (
+              page && (
+                <InteractionWorkspace
+                  key={project.id}
+                  project={project}
+                  page={page}
+                  missing={state.missing}
+                  onCommand={command}
+                  toolRequest={interactionTool}
+                  onToolHandled={() => setInteractionTool(undefined)}
+                  playingId={audition.playingId}
+                  onAudition={audition.toggle}
+                  onStopAudition={stopAudition}
+                  onPage={(id) => {
+                    stopAudition();
+                    dispatch({ type: 'design-page', pageId: id });
+                  }}
+                />
+              )
             ) : mode === 'page' ? (
               page && (
                 <PageWorkspace

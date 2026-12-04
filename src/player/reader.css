@@ -88,6 +88,13 @@ button:disabled {
 .muted {
   color: #c0c6bc;
 }
+.notice {
+  padding: 0.5rem clamp(0.75rem, 3vw, 2rem);
+  background: #272d29;
+  border-bottom: 1px solid #48544b;
+  color: #f4e6b8;
+  font-size: 0.92rem;
+}
 .player-stage {
   position: relative;
   flex: 1;

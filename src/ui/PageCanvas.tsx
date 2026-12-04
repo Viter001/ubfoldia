@@ -26,6 +26,8 @@ import {
 } from '../core/canvas-geometry';
 import { assetURL } from './api';
 import { Scene } from './Scene';
+import { dialogueStyleFor } from '../core/dialogue';
+import { dialogueRectStyle } from '../player/DialogueOverlay';
 import { runShortcutSteps } from './shortcut-routing';
 import { isTyping } from './timeline-gestures';
 import { formatTimecode, parseTimecode } from './timeline-scale';
@@ -1129,6 +1131,7 @@ export function PageCanvas({
   const playHint = hints.keys('page.play');
   const idleHint = playHint ? '拖动图层或按 ' + playHint + ' 播放' : '拖动图层以安排出场';
 
+  const [showDialogueReference, setShowDialogueReference] = useState(false);
   return (
     <main
       className="editor-canvas"
@@ -1151,6 +1154,15 @@ export function PageCanvas({
         </div>
 
         <div className="page-canvas-tools">
+          <button
+            type="button"
+            className="page-canvas-tool-btn soft-toggle"
+            aria-pressed={showDialogueReference}
+            title="在画布叠加阅读框参考区域，避免立绘被对话框遮挡"
+            onClick={() => setShowDialogueReference((value) => !value)}
+          >
+            阅读框参考
+          </button>
           <button
             type="button"
             className="page-canvas-tool-btn soft-toggle"
@@ -1349,6 +1361,17 @@ export function PageCanvas({
             scaleOverride={view.effectiveScale}
             selected={selectedLayerId}
             elapsed={playback.time}
+            overlay={
+              showDialogueReference ? (
+                <div
+                  aria-hidden="true"
+                  className="dialogue-reference"
+                  style={dialogueRectStyle(
+                    dialogueStyleFor(page.dialogue, project.dialogueStyles ?? []).boxRect,
+                  )}
+                />
+              ) : undefined
+            }
             draft={draft}
             onSelect={onSelectLayer}
             onLayerPointerDown={startLayerBodyDrag}
