@@ -1,5 +1,5 @@
 import { useShortcutHints } from './useShortcutHints';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Command, Layer, Page, Project } from '../core/project';
 import { listLayerKeyframeTimes, sampleLayerEffects, setPropertyValueAt } from '../core/effects';
 import { layerVisibleOnTrack } from '../core/timeline';
@@ -31,6 +31,7 @@ import { dialogueRectStyle } from '../player/DialogueOverlay';
 import { runShortcutSteps } from './shortcut-routing';
 import { isTyping } from './timeline-gestures';
 import { formatTimecode, parseTimecode } from './timeline-scale';
+import type { PageTool } from './page-tools';
 import { PLAYBACK_RATES, type PagePlayback } from './usePagePlayback';
 
 import {
@@ -88,6 +89,9 @@ export type PageCanvasProps = {
   onDockTimeline: () => void;
   onSelectLayer: (layerId: string) => void;
   onCommand: (command: Command) => void;
+  /** Session tool from PageWorkspace; optional so direct canvas mounts keep V. */
+  activeTool?: PageTool;
+  onToolChange?: (tool: PageTool) => void;
 };
 
 export function PageCanvas({
@@ -100,8 +104,18 @@ export function PageCanvas({
   onDockTimeline,
   onSelectLayer,
   onCommand,
+  activeTool,
+  onToolChange,
 }: PageCanvasProps) {
   const hints = useShortcutHints();
+  // Controlled by PageWorkspace in the real page workspace; the local fallback
+  // keeps a direct canvas mount's double-click and H/G behaviour working.
+  const [localTool, setLocalTool] = useState<PageTool>('select');
+  const tool = activeTool ?? localTool;
+  const setTool = (next: PageTool) => {
+    if (onToolChange) onToolChange(next);
+    else setLocalTool(next);
+  };
   const viewportRef = useRef<HTMLDivElement>(null);
   const [vpSize, setVpSize] = useState({ width: 720, height: 420 });
   const [zoomMode, setZoomMode] = useState<'fit' | 'custom'>('fit');
@@ -114,11 +128,14 @@ export function PageCanvas({
 
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [showMotionPath, setShowMotionPath] = useState(true);
-  const [anchorMode, setAnchorMode] = useState(false);
-  const [cropMode, setCropMode] = useState(false);
-  const [handMode, setHandMode] = useState(false);
+  const handMode = tool === 'hand';
+  const zoomTool = tool === 'zoom';
+  const textTool = tool === 'text';
   const [panning, setPanning] = useState(false);
   const [altHeld, setAltHeld] = useState(false);
+  const [zoomMarquee, setZoomMarquee] = useState<{ start: Point2D; current: Point2D } | null>(null);
+  const gestureCleanupRef = useRef<(() => void) | null>(null);
+  const lastTextAtRef = useRef(0);
 
   const [draft, setDraft] = useState<{ id: string; patch: Partial<Layer> } | null>(null);
   const [guides, setGuides] = useState<SnapGuide[]>([]);
@@ -147,21 +164,36 @@ export function PageCanvas({
   }, [project.id]);
 
   useEffect(() => {
-    setCropMode(false);
-    setAnchorMode(false);
     setDraft(null);
     setGuides([]);
     setReadout(null);
+    setZoomMarquee(null);
   }, [selectedLayerId, page.id]);
+
+  // D-102/M1.2B: a tool change or page switch releases whatever pointer gesture
+  // was in flight without committing it.
+  useLayoutEffect(() => {
+    cancelActiveGesture();
+    setZoomMarquee(null);
+    lastTextAtRef.current = 0;
+  }, [tool, page.id]);
+
+  useEffect(
+    () => () => {
+      cancelActiveGesture();
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!playback.playing) return;
-    setCropMode(false);
-    setAnchorMode(false);
+    // Playback keeps the old behaviour: crop/pivot modes leave instead of
+    // editing a moving stage. Hand and the other tools can stay.
+    if (tool === 'crop' || tool === 'pivot') onToolChange?.('select');
     setDraft(null);
     setGuides([]);
     setReadout(null);
-  }, [playback.playing]);
+  }, [playback.playing, tool, onToolChange]);
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -181,7 +213,10 @@ export function PageCanvas({
     const onUp = (event: KeyboardEvent) => {
       if (event.key === 'Alt') setAltHeld(false);
     };
-    const onBlur = () => setAltHeld(false);
+    const onBlur = () => {
+      setAltHeld(false);
+      cancelActiveGesture();
+    };
     window.addEventListener('keydown', onDown);
     window.addEventListener('keyup', onUp);
     window.addEventListener('blur', onBlur);
@@ -270,6 +305,14 @@ export function PageCanvas({
     [selectedLayer, selectedVisible, playback.time],
   );
 
+  const cropEligible = Boolean(
+    selectedOriginal && selectedOriginal.type === 'image' && selectedVisible && !isSelectedLocked,
+  );
+  const anchorEligible = Boolean(selectedOriginal && selectedVisible && !isSelectedLocked);
+  // Crop and pivot are views of the same single activeTool state; no local copy exists.
+  const cropMode = tool === 'crop' && cropEligible;
+  const anchorMode = tool === 'pivot';
+
   const motionPath = useMemo(() => {
     if (!showMotionPath || cropMode || !selectedLayer || !selectedVisible) return null;
     return sampleMotionPath(selectedLayer, playback.time);
@@ -279,11 +322,6 @@ export function PageCanvas({
     if (!selectedOriginal) return [];
     return listLayerKeyframeTimes(selectedOriginal);
   }, [selectedOriginal]);
-
-  const cropEligible = Boolean(
-    selectedOriginal && selectedOriginal.type === 'image' && selectedVisible && !isSelectedLocked,
-  );
-  const anchorEligible = Boolean(selectedOriginal && selectedVisible && !isSelectedLocked);
 
   function showFloatingNotice(text: string, clientX?: number, clientY?: number) {
     const rect = viewportRef.current?.getBoundingClientRect();
@@ -426,8 +464,10 @@ export function PageCanvas({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onEnd);
       window.removeEventListener('pointercancel', onEnd);
+      if (gestureCleanupRef.current === onEnd) gestureCleanupRef.current = null;
       setPanning(false);
     };
+    gestureCleanupRef.current = onEnd;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onEnd);
     window.addEventListener('pointercancel', onEnd);
@@ -455,16 +495,140 @@ export function PageCanvas({
     }
   }
 
+  function cancelActiveGesture() {
+    const cleanup = gestureCleanupRef.current;
+    gestureCleanupRef.current = null;
+    cleanup?.();
+  }
+
+  function applyZoom(next: number, anchor: Point2D) {
+    const result = zoomAroundPoint(view, next, anchor);
+    setZoomMode('custom');
+    setZoom(result.zoom);
+    setPan({ x: result.panX, y: result.panY });
+    setZoomMenuOpen(false);
+  }
+
+  function startZoomGesture(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    const start = pointerToViewport(event.clientX, event.clientY);
+    let current = start;
+    let moved = false;
+    let cancelled = false;
+    setZoomMarquee({ start, current: start });
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      setZoomMarquee(null);
+      if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
+    };
+    const onMove = (moveEvent: PointerEvent) => {
+      if (cancelled) return;
+      current = pointerToViewport(moveEvent.clientX, moveEvent.clientY);
+      if (Math.hypot(current.x - start.x, current.y - start.y) > 3) moved = true;
+      setZoomMarquee({ start, current });
+    };
+    const onUp = (upEvent: PointerEvent) => {
+      if (cancelled) return;
+      const end = pointerToViewport(upEvent.clientX, upEvent.clientY);
+      const boxWidth = Math.abs(end.x - start.x);
+      const boxHeight = Math.abs(end.y - start.y);
+      const alt = upEvent.altKey || event.altKey;
+      cancelActiveGesture();
+      if (!moved || boxWidth < 8 || boxHeight < 8) {
+        applyZoom(
+          view.effectiveScale * (alt ? 1 / 1.5 : 1.5),
+          pointerToViewport(event.clientX, event.clientY),
+        );
+        return;
+      }
+      const pageWidth = boxWidth / Math.max(0.0001, view.effectiveScale);
+      const pageHeight = boxHeight / Math.max(0.0001, view.effectiveScale);
+      const nextZoom = Math.min(vpSize.width / pageWidth, vpSize.height / pageHeight) * 0.94;
+      const anchor = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+      const result = zoomAroundPoint(view, nextZoom, anchor);
+      const centreX = vpSize.width / 2 - anchor.x;
+      const centreY = vpSize.height / 2 - anchor.y;
+      setZoomMode('custom');
+      setZoom(result.zoom);
+      setPan(
+        clampPan(
+          result.panX + centreX,
+          result.panY + centreY,
+          vpSize.width,
+          vpSize.height,
+          project.width,
+          project.height,
+          result.zoom,
+        ),
+      );
+    };
+    const onCancel = () => {
+      cancelled = true;
+      cleanup();
+    };
+    gestureCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+
+  function addTextAtPointer(clientX: number, clientY: number): boolean {
+    const point = pointerToPage(clientX, clientY);
+    if (point.x < 0 || point.y < 0 || point.x > project.width || point.y > project.height)
+      return false;
+    const now = Date.now();
+    if (now - lastTextAtRef.current < 350) return true;
+    lastTextAtRef.current = now;
+    onCommand({
+      type: 'layer.add',
+      pageId: page.id,
+      kind: 'text',
+      at: playback.time,
+      center: point,
+    });
+    showFloatingNotice('已添加文字图层', clientX, clientY);
+    return true;
+  }
+
+  function onViewportPointerDownCapture(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || event.defaultPrevented) return;
+    // Keep real controls above the stage (off-window pill, any future overlay
+    // button) clickable while Z/T own only the scene/pasteboard surface.
+    const target = event.target as Element | null;
+    if (
+      target?.closest?.(
+        'button, a, input, select, textarea, [role="button"], .page-canvas-offwindow',
+      )
+    )
+      return;
+    viewportRef.current?.focus({ preventScroll: true });
+    if (zoomTool) {
+      event.preventDefault();
+      event.stopPropagation();
+      startZoomGesture(event);
+      return;
+    }
+    if (textTool) {
+      if (addTextAtPointer(event.clientX, event.clientY)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }
+  }
+
   function onViewportPointerDown(event: React.PointerEvent<HTMLDivElement>) {
     viewportRef.current?.focus({ preventScroll: true });
     if (event.button === 1 || (handMode && event.button === 0)) {
       startPan(event);
       return;
     }
-    // Clicking pasteboard background outside the scene clears selection and crop mode.
+    // Clicking pasteboard background outside the scene clears selection and any
+    // crop/pivot tool mode, matching the old canvas buttons.
     if (event.button === 0 && event.target === event.currentTarget) {
-      setCropMode(false);
-      setAnchorMode(false);
+      if (tool === 'crop' || tool === 'pivot') setTool('select');
       onSelectLayer('');
     }
   }
@@ -476,6 +640,7 @@ export function PageCanvas({
 
   function startLayerBodyDrag(event: React.PointerEvent, targetLayer: Layer) {
     if (event.button === 1 || handMode) {
+      event.stopPropagation();
       startPan(event);
       return;
     }
@@ -557,6 +722,7 @@ export function PageCanvas({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
+      if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
       setDraft(null);
       setGuides([]);
     };
@@ -567,6 +733,7 @@ export function PageCanvas({
     };
     const onCancel = () => cleanup();
 
+    gestureCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
@@ -627,6 +794,7 @@ export function PageCanvas({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
+      if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
       setDraft(null);
       setGuides([]);
     };
@@ -638,6 +806,7 @@ export function PageCanvas({
     };
     const onCancel = () => cleanup();
 
+    gestureCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
@@ -682,6 +851,7 @@ export function PageCanvas({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
+      if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
       setDraft(null);
       setReadout(null);
     };
@@ -692,6 +862,7 @@ export function PageCanvas({
     };
     const onCancel = () => cleanup();
 
+    gestureCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
@@ -731,6 +902,7 @@ export function PageCanvas({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
+      if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
       setDraft(null);
       setReadout(null);
     };
@@ -741,6 +913,7 @@ export function PageCanvas({
     };
     const onCancel = () => cleanup();
 
+    gestureCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
@@ -754,6 +927,7 @@ export function PageCanvas({
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
+    viewportRef.current?.focus({ preventScroll: true });
     const track = page.objectTracks.find((item) => item.id === targetLayer.trackId);
     if (track?.locked) {
       showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
@@ -775,6 +949,7 @@ export function PageCanvas({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
+      if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
       setDraft(null);
     };
     const onUp = () => {
@@ -784,6 +959,7 @@ export function PageCanvas({
     };
     const onCancel = () => cleanup();
 
+    gestureCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
@@ -828,6 +1004,7 @@ export function PageCanvas({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
+      if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
       setDraft(null);
     };
     const onUp = () => {
@@ -841,6 +1018,7 @@ export function PageCanvas({
     };
     const onCancel = () => cleanup();
 
+    gestureCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
@@ -854,16 +1032,14 @@ export function PageCanvas({
       {
         id: 'canvas.cancel',
         run: () => {
-          if (cropMode) {
-            setCropMode(false);
-            return true;
-          }
-          if (anchorMode) {
-            setAnchorMode(false);
-            return true;
-          }
-          if (handMode) {
-            setHandMode(false);
+          if (
+            tool === 'crop' ||
+            tool === 'pivot' ||
+            tool === 'hand' ||
+            tool === 'zoom' ||
+            tool === 'text'
+          ) {
+            setTool('select');
             return true;
           }
           if (selectedLayerId) {
@@ -876,8 +1052,8 @@ export function PageCanvas({
       {
         id: 'canvas.cropConfirm',
         run: () => {
-          if (!cropMode) return false;
-          setCropMode(false);
+          if (tool !== 'crop') return false;
+          setTool('select');
           return true;
         },
       },
@@ -926,13 +1102,7 @@ export function PageCanvas({
       {
         id: 'canvas.hand',
         run: () => {
-          setHandMode((prev) => {
-            if (!prev) {
-              setCropMode(false);
-              setAnchorMode(false);
-            }
-            return !prev;
-          });
+          if (!event.repeat) setTool(tool === 'hand' ? 'select' : 'hand');
           return true;
         },
       },
@@ -940,13 +1110,7 @@ export function PageCanvas({
         id: 'canvas.pivot',
         run: () => {
           if (!anchorEligible) return false;
-          setAnchorMode((prev) => {
-            if (!prev) {
-              setCropMode(false);
-              setHandMode(false);
-            }
-            return !prev;
-          });
+          if (!event.repeat) setTool(tool === 'pivot' ? 'select' : 'pivot');
           return true;
         },
       },
@@ -1071,6 +1235,7 @@ export function PageCanvas({
     ? pageToScreen(view, computeRotationHandlePage(selectedFrame, view.effectiveScale, 24))
     : null;
 
+  const cancelKey = hints.keys('canvas.cancel');
   const activeBadge = cropMode
     ? selectedFrame &&
       (selectedFrame.sampled.hasPositionAnimation ||
@@ -1079,10 +1244,17 @@ export function PageCanvas({
       ? '动画图层调整裁剪窗 · ' + hints.keys('canvas.cropConfirm') + ' 完成'
       : '裁剪模式 · ' + hints.keys('canvas.cropConfirm') + ' 完成'
     : anchorMode
-      ? '锚点模式 · ' + hints.keys('canvas.cancel') + ' 退出'
-      : selectedFrame?.sampled.hasScaleAnimation
-        ? '关键帧缩放'
-        : null;
+      ? '轴点模式 · ' + cancelKey + ' 退出'
+      : handMode
+        ? '抓手模式 · 拖动画布平移 · ' + cancelKey + ' 退出'
+        : zoomTool
+          ? '缩放模式 · 单击放大 / Alt 单击缩小 / 拖框放大 · ' + cancelKey + ' 退出'
+          : textTool
+            ? '文字工具 · 在页面范围内单击添加文字 · ' + cancelKey + ' 退出'
+            : selectedFrame?.sampled.hasScaleAnimation
+              ? '关键帧缩放'
+              : null;
+  const selectionOverlay = !handMode && !zoomTool && !textTool;
 
   // Crop ghost image metrics when cropping an image layer.
   const cropGhost = useMemo(() => {
@@ -1137,6 +1309,7 @@ export function PageCanvas({
       className="editor-canvas"
       data-page-canvas="true"
       data-timeline-host="true"
+      data-active-tool={tool}
       data-testid="page-canvas"
       tabIndex={-1}
       onKeyDown={onCanvasKeyDown}
@@ -1185,88 +1358,6 @@ export function PageCanvas({
             <span aria-hidden="true">〰</span>
             <span className="page-canvas-tool-label">轨迹</span>
           </button>
-          <button
-            type="button"
-            className="page-canvas-tool-btn"
-            aria-pressed={anchorMode}
-            disabled={!anchorEligible}
-            data-testid="canvas-toggle-anchor"
-            {...hints.button('canvas.pivot', '锚点模式 · 普通模式下按住 Alt 拖锚点')}
-            onClick={() =>
-              setAnchorMode((prev) => {
-                if (!prev) {
-                  setCropMode(false);
-                  setHandMode(false);
-                }
-                return !prev;
-              })
-            }
-          >
-            <span aria-hidden="true">⊕</span>
-            <span className="page-canvas-tool-label">锚点</span>
-          </button>
-          <button
-            type="button"
-            className="page-canvas-tool-btn"
-            aria-pressed={cropMode}
-            disabled={!cropEligible}
-            data-testid="canvas-toggle-crop"
-            title="裁剪图片图层（也可双击图片进入）"
-            onClick={() =>
-              setCropMode((prev) => {
-                if (!prev) {
-                  setAnchorMode(false);
-                  setHandMode(false);
-                }
-                return !prev;
-              })
-            }
-          >
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 12 12"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.4"
-              aria-hidden="true"
-            >
-              <path d="M3 1v8h8M1 3h8v8" />
-            </svg>
-            <span className="page-canvas-tool-label">裁剪</span>
-          </button>
-          <button
-            type="button"
-            className="page-canvas-tool-btn"
-            aria-pressed={handMode}
-            data-testid="canvas-toggle-hand"
-            {...hints.button('canvas.hand', '抓手平移画布 · 也可用鼠标中键拖动')}
-            onClick={() =>
-              setHandMode((prev) => {
-                if (!prev) {
-                  setCropMode(false);
-                  setAnchorMode(false);
-                }
-                return !prev;
-              })
-            }
-          >
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 12 12"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.3"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M4.5 6V2.5a.75.75 0 0 1 1.5 0V5.5M6 5V1.8a.75.75 0 0 1 1.5 0V5.5M7.5 5.2V2.5a.75.75 0 0 1 1.5 0V7a3.5 3.5 0 0 1-3.5 3.5H5a2.8 2.8 0 0 1-2.5-1.5L1.5 6.8a.75.75 0 0 1 1.2-.9L4.5 7.2" />
-            </svg>
-            <span className="page-canvas-tool-label">抓手</span>
-          </button>
-
           <div className="page-canvas-zoom">
             <button
               type="button"
@@ -1336,12 +1427,16 @@ export function PageCanvas({
         className={
           'page-canvas-viewport page-stage' +
           (handMode ? ' hand-mode' : '') +
+          (zoomTool ? ' zoom-tool-mode' : '') +
+          (textTool ? ' text-tool-mode' : '') +
           (panning ? ' panning' : '') +
           (assetDrop ? ' asset-drop-active' : '')
         }
+        data-active-tool={tool}
         data-testid="page-canvas-viewport"
         tabIndex={0}
         onWheel={onViewportWheel}
+        onPointerDownCapture={onViewportPointerDownCapture}
         onPointerDown={onViewportPointerDown}
         onDragOver={onAssetDragOver}
         onDragLeave={onAssetDragLeave}
@@ -1376,7 +1471,7 @@ export function PageCanvas({
             onSelect={onSelectLayer}
             onLayerPointerDown={startLayerBodyDrag}
             onLayerDoubleClick={(event, targetLayer) => {
-              if (handMode) return;
+              if (handMode || zoomTool || textTool) return;
               if (targetLayer.type !== 'image') return;
               const track = page.objectTracks.find((item) => item.id === targetLayer.trackId);
               if (track?.locked) {
@@ -1385,17 +1480,16 @@ export function PageCanvas({
               }
               event.stopPropagation();
               onSelectLayer(targetLayer.id);
-              setAnchorMode(false);
-              setCropMode(true);
+              setTool('crop');
             }}
             onBackgroundPointerDown={(event) => {
               if (event.button === 1 || handMode) {
+                event.stopPropagation();
                 startPan(event);
                 return;
               }
               if (event.button === 0) {
-                setCropMode(false);
-                setAnchorMode(false);
+                if (tool === 'crop' || tool === 'pivot') setTool('select');
                 onSelectLayer('');
               }
             }}
@@ -1546,7 +1640,7 @@ export function PageCanvas({
 
           {/* Draggable Motion Path Keyframe Nodes */}
           {motionPath &&
-            !handMode &&
+            selectionOverlay &&
             motionPath.keyframes.map((node, index) => {
               const pt = pageToScreen(view, node.point);
               return (
@@ -1566,7 +1660,7 @@ export function PageCanvas({
           {/* 8-Way Resize / Crop Handles */}
           {screenHandles &&
             selectedFrame &&
-            !handMode &&
+            selectionOverlay &&
             HANDLE_IDS.map((id) => {
               const pt = screenHandles[id];
               return (
@@ -1595,7 +1689,7 @@ export function PageCanvas({
             })}
 
           {/* Rotation Handle */}
-          {screenRotate && !cropMode && !handMode && (
+          {screenRotate && !cropMode && selectionOverlay && (
             <button
               type="button"
               className="page-canvas-rotate-handle"
@@ -1608,7 +1702,7 @@ export function PageCanvas({
           )}
 
           {/* Pivot Indicator / Interactive Handle (Option 1A) */}
-          {screenPivot && !cropMode && !handMode && (
+          {screenPivot && !cropMode && selectionOverlay && (
             <div
               className={'page-canvas-pivot' + (pivotInteractive ? ' interactive' : '')}
               data-testid="canvas-pivot-handle"
@@ -1626,6 +1720,20 @@ export function PageCanvas({
             </div>
           )}
         </div>
+
+        {/* Zoom marquee for the Z tool; the real zoom is applied on pointer up. */}
+        {zoomMarquee && (
+          <div
+            className="page-canvas-zoom-marquee"
+            data-testid="canvas-zoom-marquee"
+            style={{
+              left: Math.min(zoomMarquee.start.x, zoomMarquee.current.x),
+              top: Math.min(zoomMarquee.start.y, zoomMarquee.current.y),
+              width: Math.abs(zoomMarquee.current.x - zoomMarquee.start.x),
+              height: Math.abs(zoomMarquee.current.y - zoomMarquee.start.y),
+            }}
+          />
+        )}
 
         {/* Mode Badge */}
         {activeBadge && (

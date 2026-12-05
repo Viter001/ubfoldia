@@ -20,6 +20,9 @@ import { EffectControlsPanel } from './EffectControlsPanel';
 import { PageCanvas } from './PageCanvas';
 import { PageInspector } from './PageInspector';
 import { PageTimeline } from './PageTimeline';
+import { PageToolsPanel } from './PageToolsPanel';
+import type { PageTool } from './page-tools';
+import { runShortcutSteps } from './shortcut-routing';
 import { usePagePlayback } from './usePagePlayback';
 
 /** Page editing workspace: library, canvas, property inspector and in-page timeline. */
@@ -87,6 +90,8 @@ export function PageWorkspace({
   onGlobalKey?: (event: KeyboardEvent) => void;
 }) {
   const [audioId, setAudioId] = useState('');
+  // Session-only tool state: never written to the project, layout, undo stack or dirty flag.
+  const [activeTool, setActiveTool] = useState<PageTool>('select');
   const audioClip = page.audioClips.find((c) => c.id === audioId);
   const audioTrack = page.audioTracks.find((t) => t.id === audioClip?.trackId);
   const tw = useTimelineWindow();
@@ -107,6 +112,97 @@ export function PageWorkspace({
     if (playback.playing) onStop();
   }, [playback.playing, onStop]);
   useEffect(() => onStop, [page.id, onStop]);
+  // A page switch drops any unfinished tool gesture and returns to the safe V tool.
+  useEffect(() => {
+    setActiveTool('select');
+  }, [page.id]);
+  // Page-domain tool keys are routed once per focused window. Panel-local React
+  // handlers still run first (canvas hand/pivot, timeline marker), so a shared
+  // key stays focus-specific exactly as D-102 requires.
+  useEffect(() => {
+    const onPageToolKey = (event: KeyboardEvent) => {
+      runShortcutSteps(event, [
+        {
+          id: 'page.tool.select',
+          run: () => {
+            setActiveTool('select');
+            return true;
+          },
+        },
+        {
+          id: 'page.tool.track-select',
+          run: () => {
+            setActiveTool('track-select');
+            return true;
+          },
+        },
+        {
+          id: 'page.tool.track-select-current',
+          run: () => {
+            setActiveTool('track-select-current');
+            return true;
+          },
+        },
+        {
+          id: 'page.tool.razor',
+          run: () => {
+            setActiveTool('razor');
+            return true;
+          },
+        },
+        {
+          id: 'page.tool.slip',
+          run: () => {
+            setActiveTool('slip');
+            return true;
+          },
+        },
+        {
+          id: 'page.tool.crop',
+          run: () => {
+            setActiveTool('crop');
+            return true;
+          },
+        },
+        {
+          id: 'page.tool.zoom',
+          run: () => {
+            setActiveTool('zoom');
+            return true;
+          },
+        },
+        {
+          id: 'page.tool.text',
+          run: () => {
+            setActiveTool('text');
+            return true;
+          },
+        },
+        {
+          id: 'canvas.hand',
+          run: () => {
+            if (!event.repeat) setActiveTool((current) => (current === 'hand' ? 'select' : 'hand'));
+            return true;
+          },
+        },
+        {
+          id: 'canvas.pivot',
+          run: () => {
+            if (!event.repeat)
+              setActiveTool((current) => (current === 'pivot' ? 'select' : 'pivot'));
+            return true;
+          },
+        },
+      ]);
+    };
+    window.addEventListener('keydown', onPageToolKey);
+    const child = tw.popupDocument?.defaultView;
+    child?.addEventListener('keydown', onPageToolKey);
+    return () => {
+      window.removeEventListener('keydown', onPageToolKey);
+      child?.removeEventListener('keydown', onPageToolKey);
+    };
+  }, [tw.popupDocument]);
   const previousLayer = useRef(selectedLayerId);
   useEffect(() => {
     // Selecting a layer reveals 「图层」 (which now owns the basic properties); clearing the
@@ -210,7 +306,8 @@ export function PageWorkspace({
       );
     }
     if (id === 'page') return <PageInspector page={page} onCommand={onCommand} />;
-    if (id === 'tools') return <div className="page-module-shell" data-testid="page-tools-panel" />;
+    if (id === 'tools')
+      return <PageToolsPanel activeTool={activeTool} onToolChange={setActiveTool} />;
     if (id === 'mixer') return <div className="page-module-shell" data-testid="page-mixer-panel" />;
     // Unknown ids render nothing: the inspector must never stand in for a missing module.
     return null;
@@ -269,6 +366,8 @@ export function PageWorkspace({
       onDockTimeline={tw.dock}
       onSelectLayer={onSelectLayer}
       onCommand={onCommand}
+      activeTool={activeTool}
+      onToolChange={setActiveTool}
     />
   );
   const timeline = (
@@ -288,6 +387,7 @@ export function PageWorkspace({
       onSelectAudioClip={setAudioId}
       onOpenEffects={openEffectsPanel}
       playback={playback}
+      activeTool={activeTool}
     />
   );
   return (

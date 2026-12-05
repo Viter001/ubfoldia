@@ -214,6 +214,23 @@
   cursor: grab;
 }
 
+.page-canvas-viewport.zoom-tool-mode {
+  cursor: zoom-in;
+}
+
+.page-canvas-viewport.text-tool-mode {
+  cursor: text;
+}
+
+.page-canvas-zoom-marquee {
+  position: absolute;
+  z-index: 30;
+  pointer-events: none;
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bg) 60%, transparent);
+}
+
 .page-canvas-viewport.hand-mode.panning,
 .page-canvas-viewport.panning {
   cursor: grabbing;

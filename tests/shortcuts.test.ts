@@ -1,4 +1,4 @@
-import test, { after } from 'node:test';
+import test, { after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 type ShortcutModule = typeof import('../src/ui/shortcuts.ts');
@@ -14,10 +14,16 @@ type GlobalWithStorage = typeof globalThis & { localStorage?: Storage };
 const globals = globalThis as GlobalWithStorage;
 const originalStorage = globals.localStorage;
 
-after(() => {
+function restoreLocalStorage() {
   if (originalStorage === undefined) delete (globals as { localStorage?: Storage }).localStorage;
   else globals.localStorage = originalStorage;
-});
+}
+
+after(restoreLocalStorage);
+// Other test files import the canonical shortcuts module while these cases run
+// in the same process. Never let the fake storage be visible across an await:
+// restore it after every case and keep the dynamic import itself clean.
+afterEach(restoreLocalStorage);
 
 function memoryStorage(initial: Record<string, string> = {}): FakeStorage {
   const data = new Map(Object.entries(initial));
@@ -33,12 +39,25 @@ function memoryStorage(initial: Record<string, string> = {}): FakeStorage {
 let caseId = 0;
 
 async function loadShortcutModule(storage: FakeStorage | null): Promise<ShortcutModule> {
-  if (storage === null) delete (globals as { localStorage?: Storage }).localStorage;
-  else globals.localStorage = storage as unknown as Storage;
+  // Import with the real environment, then install the requested storage only
+  // for this case's synchronous assertions.
+  restoreLocalStorage();
   // A distinct query string gives every scenario a fresh module instance, so
   // startup loading and reloads can be exercised in the same process.
   const url = new URL('../src/ui/shortcuts.ts?case=' + caseId++, import.meta.url).href;
-  return (await import(url)) as ShortcutModule;
+  const mod = (await import(url)) as ShortcutModule;
+  if (storage === null) delete (globals as { localStorage?: Storage }).localStorage;
+  else globals.localStorage = storage as unknown as Storage;
+  return mod;
+}
+
+const STORAGE_KEY = 'ubfoldia.shortcuts';
+const VERSION_KEY = 'ubfoldia.shortcuts.version';
+const V2 = '2';
+const V1 = '1';
+
+function stored(storage: FakeStorage): Record<string, unknown> {
+  return JSON.parse(storage.getItem(STORAGE_KEY) ?? '{}') as Record<string, unknown>;
 }
 
 const inputTarget = {
@@ -73,8 +92,16 @@ const ACTION_IDS = [
   'canvas.actual',
   'canvas.zoomIn',
   'canvas.zoomOut',
-  'canvas.hand',
+  'page.tool.select',
+  'page.tool.track-select',
+  'page.tool.track-select-current',
+  'page.tool.razor',
+  'page.tool.slip',
+  'page.tool.crop',
   'canvas.pivot',
+  'canvas.hand',
+  'page.tool.zoom',
+  'page.tool.text',
   'canvas.home',
   'canvas.end',
   'canvas.move',
@@ -148,6 +175,34 @@ test('registry exposes all designed actions with Chinese metadata and readonly f
   assert.equal(byId.get('timeline.marker')?.group, '页内时间线与播放');
   assert.equal(byId.get('effects.move')?.group, '效果控件');
 
+  // Hand and pivot are page tools with canvas focus priority for shared keys.
+  assert.deepEqual(byId.get('canvas.hand')?.defaults, ['H']);
+  assert.deepEqual(byId.get('canvas.pivot')?.defaults, ['G']);
+  assert.equal(byId.get('canvas.hand')?.scope, 'mode:page');
+  assert.equal(byId.get('canvas.pivot')?.scope, 'mode:page');
+  assert.equal(byId.get('canvas.hand')?.focusScope, 'panel:page-canvas');
+  assert.equal(byId.get('canvas.pivot')?.focusScope, 'panel:page-canvas');
+  assert.equal(byId.get('canvas.hand')?.group, '页面工具');
+  assert.equal(byId.get('canvas.pivot')?.group, '页面工具');
+
+  // M1.2B: every page tool action is a mode-level, editable page shortcut.
+  const pageTools: [string, string][] = [
+    ['page.tool.select', 'V'],
+    ['page.tool.track-select', 'A'],
+    ['page.tool.track-select-current', 'Shift+A'],
+    ['page.tool.razor', 'C'],
+    ['page.tool.slip', 'Y'],
+    ['page.tool.crop', 'K'],
+    ['page.tool.zoom', 'Z'],
+    ['page.tool.text', 'T'],
+  ];
+  for (const [id, key] of pageTools) {
+    assert.equal(byId.get(id)?.scope, 'mode:page', id + ' is page scoped');
+    assert.equal(byId.get(id)?.editable, true, id + ' is editable');
+    assert.deepEqual(byId.get(id)?.defaults, [key], id + ' default binding');
+    assert.equal(byId.get(id)?.group, '页面工具', id + ' group');
+  }
+
   const canvasMove = mod.getBindings('canvas.move');
   for (const key of [
     'ArrowLeft',
@@ -217,6 +272,8 @@ test('isBindable rejects escape, system keys and modifier-only chords', async ()
     'Ctrl+=',
     'Alt+ArrowLeft',
     'H',
+    'G',
+    'Shift+A',
     'Delete',
   ]) {
     assert.equal(mod.isBindable(binding), true, binding);
@@ -309,6 +366,20 @@ test('matchesShortcut honours modifiers, Meta, IME, inputs and defaultPrevented'
   assert.equal(mod.matchesShortcut('global.undo', { key: 'z', ctrlKey: true }), true);
   assert.equal(mod.matchesShortcut('global.redo', { key: 'z', ctrlKey: true }), false);
   assert.equal(mod.matchesShortcut('page.play', { key: ' ', code: 'Space' }), true);
+  assert.equal(mod.matchesShortcut('page.tool.select', { key: 'v', code: 'KeyV' }), true);
+  assert.equal(mod.matchesShortcut('page.tool.track-select', { key: 'a', code: 'KeyA' }), true);
+  assert.equal(
+    mod.matchesShortcut('page.tool.track-select-current', {
+      key: 'A',
+      code: 'KeyA',
+      shiftKey: true,
+    }),
+    true,
+  );
+  assert.equal(
+    mod.matchesShortcut('page.tool.track-select', { key: 'A', code: 'KeyA', shiftKey: true }),
+    false,
+  );
   const nestedButtonTarget = { closest: () => buttonTarget } as unknown as EventTarget;
   assert.equal(mod.matchesShortcut('page.play', { key: ' ', target: nestedButtonTarget }), false);
   assert.equal(mod.applyBindings('canvas.hand', ['Space'], true), true);
@@ -336,6 +407,7 @@ test('matchesShortcut honours modifiers, Meta, IME, inputs and defaultPrevented'
   );
   assert.equal(mod.matchesShortcut('timeline.marker', { key: 'm', target: inputTarget }), false);
   assert.equal(mod.matchesShortcut('timeline.marker', { key: 'm', target: buttonTarget }), true);
+  assert.equal(mod.matchesShortcut('page.tool.razor', { key: 'c', target: inputTarget }), false);
 
   assert.equal(
     mod.matchesShortcut('global.undo', {
@@ -369,10 +441,11 @@ test('matchesShortcut honours modifiers, Meta, IME, inputs and defaultPrevented'
   );
 });
 
-test('conflictsFor follows hierarchy but allows sibling scopes', async () => {
+test('conflictsFor follows hierarchy but allows sibling focus scopes', async () => {
   const mod = await loadShortcutModule(memoryStorage());
 
   assert.deepEqual(mod.conflictsFor('canvas.hand', ['Space']), ['page.play']);
+  // D-102: canvas hand M and timeline marker M stay legal because focus decides.
   assert.deepEqual(mod.conflictsFor('canvas.hand', ['M']), []);
   assert.deepEqual(mod.conflictsFor('timeline.marker', ['H']), []);
   assert.deepEqual(mod.conflictsFor('global.save', ['M']), ['timeline.marker']);
@@ -385,6 +458,8 @@ test('conflictsFor follows hierarchy but allows sibling scopes', async () => {
   ]);
   assert.deepEqual(mod.conflictsFor('canvas.hand', ['Ctrl+Shift+Z']), ['global.redo']);
   assert.deepEqual(mod.conflictsFor('canvas.hand', ['Ctrl+Y']), ['global.redo']);
+  assert.deepEqual(mod.conflictsFor('page.tool.razor', ['M']), ['timeline.marker']);
+  assert.deepEqual(mod.conflictsFor('page.tool.select', ['H']), ['canvas.hand']);
   assert.deepEqual(mod.conflictsFor('nope', ['M']), []);
 });
 
@@ -445,70 +520,62 @@ test('applyBindings validates every slot atomically and replace clears only occu
   assert.deepEqual(mod.getBindings('timeline.marker'), ['Q']);
 });
 
-test('custom bindings persist as differences, reload and survive a two-action swap', async () => {
+test('custom bindings persist as v2 differences, reload and restore new defaults', async () => {
   const storage = memoryStorage();
   const mod = await loadShortcutModule(storage);
 
-  assert.equal(mod.applyBindings('canvas.hand', ['A'], true), true);
-  assert.deepEqual(mod.getBindings('canvas.pivot'), [null]);
+  assert.equal(mod.applyBindings('canvas.hand', ['M']), true);
   assert.equal(mod.applyBindings('canvas.pivot', ['H']), true);
   assert.equal(mod.applyBindings('canvas.fit', ['Ctrl+9']), true);
-  assert.deepEqual(mod.getBindings('canvas.hand'), ['A']);
+  assert.deepEqual(mod.getBindings('canvas.hand'), ['M']);
   assert.deepEqual(mod.getBindings('canvas.pivot'), ['H']);
   assert.deepEqual(mod.getBindings('canvas.fit'), ['Ctrl+9']);
 
-  const stored = JSON.parse(storage.getItem(mod.SHORTCUT_STORAGE_KEY) ?? '{}') as Record<
-    string,
-    unknown
-  >;
-  assert.deepEqual(Object.keys(stored).sort(), ['canvas.fit', 'canvas.hand', 'canvas.pivot']);
-  assert.deepEqual(stored['canvas.hand'], ['A']);
-  assert.deepEqual(stored['canvas.pivot'], ['H']);
-  assert.equal(storage.getItem(mod.SHORTCUT_STORAGE_VERSION_KEY), mod.SHORTCUT_STORAGE_VERSION);
-  assert.equal('global.save' in stored, false);
+  const payload = stored(storage);
+  assert.deepEqual(Object.keys(payload).sort(), ['canvas.fit', 'canvas.hand', 'canvas.pivot']);
+  assert.deepEqual(payload['canvas.hand'], ['M']);
+  assert.deepEqual(payload['canvas.pivot'], ['H']);
+  assert.equal(storage.getItem(VERSION_KEY), mod.SHORTCUT_STORAGE_VERSION);
+  assert.equal(mod.SHORTCUT_STORAGE_VERSION, V2);
+  assert.equal('global.save' in payload, false);
 
   const reloaded = await loadShortcutModule(storage);
-  assert.deepEqual(reloaded.getBindings('canvas.hand'), ['A']);
+  assert.deepEqual(reloaded.getBindings('canvas.hand'), ['M']);
   assert.deepEqual(reloaded.getBindings('canvas.pivot'), ['H']);
   assert.deepEqual(reloaded.getBindings('canvas.fit'), ['Ctrl+9']);
 
   reloaded.resetAllShortcuts();
   assert.deepEqual(reloaded.getBindings('canvas.hand'), ['H']);
-  assert.deepEqual(reloaded.getBindings('canvas.pivot'), ['A']);
+  assert.deepEqual(reloaded.getBindings('canvas.pivot'), ['G']);
   assert.deepEqual(reloaded.getBindings('canvas.fit'), ['Ctrl+0']);
-  const cleared = JSON.parse(storage.getItem(reloaded.SHORTCUT_STORAGE_KEY) ?? '{}') as Record<
-    string,
-    unknown
-  >;
-  assert.deepEqual(cleared, {});
+  assert.deepEqual(stored(storage), {});
+  assert.equal(storage.getItem(VERSION_KEY), V2);
 });
 
-test('corrupt, stale or conflicting storage falls back safely and keeps valid entries', async () => {
-  const key = 'ubfoldia.shortcuts';
-  const versionKey = 'ubfoldia.shortcuts.version';
-  const version = '1';
-
+test('corrupt, stale or conflicting v2 storage falls back safely and keeps valid entries', async () => {
   const brokenJson = await loadShortcutModule(
-    memoryStorage({ [key]: '{not json', [versionKey]: version }),
+    memoryStorage({ [STORAGE_KEY]: '{not json', [VERSION_KEY]: V2 }),
   );
   assert.deepEqual(brokenJson.getBindings('canvas.hand'), ['H']);
+  assert.deepEqual(brokenJson.getBindings('canvas.pivot'), ['G']);
 
   const wrongVersion = await loadShortcutModule(
     memoryStorage({
-      [key]: JSON.stringify({ 'canvas.hand': ['M'] }),
-      [versionKey]: '99',
+      [STORAGE_KEY]: JSON.stringify({ 'canvas.hand': ['M'] }),
+      [VERSION_KEY]: '99',
     }),
   );
   assert.deepEqual(wrongVersion.getBindings('canvas.hand'), ['H']);
+  assert.deepEqual(wrongVersion.getBindings('canvas.pivot'), ['G']);
 
   const arrayRoot = await loadShortcutModule(
-    memoryStorage({ [key]: '["canvas.hand"]', [versionKey]: version }),
+    memoryStorage({ [STORAGE_KEY]: '["canvas.hand"]', [VERSION_KEY]: V2 }),
   );
   assert.deepEqual(arrayRoot.getBindings('canvas.hand'), ['H']);
 
   const mixed = await loadShortcutModule(
     memoryStorage({
-      [key]: JSON.stringify({
+      [STORAGE_KEY]: JSON.stringify({
         'flow.move': ['Q'],
         'canvas.hand': ['M'],
         'timeline.marker': ['H'],
@@ -517,7 +584,7 @@ test('corrupt, stale or conflicting storage falls back safely and keeps valid en
         'effects.delete': ['Escape', 'Backspace'],
         'unknown.action': ['U'],
       }),
-      [versionKey]: version,
+      [VERSION_KEY]: V2,
     }),
   );
   assert.deepEqual(
@@ -532,12 +599,14 @@ test('corrupt, stale or conflicting storage falls back safely and keeps valid en
 
   const conflictingPair = await loadShortcutModule(
     memoryStorage({
-      [key]: JSON.stringify({ 'canvas.hand': ['A'], 'canvas.pivot': ['A'] }),
-      [versionKey]: version,
+      [STORAGE_KEY]: JSON.stringify({ 'canvas.hand': ['A'], 'canvas.pivot': ['Q'] }),
+      [VERSION_KEY]: V2,
     }),
   );
+  // The forged hand/A collides with the new track-select default, so the
+  // sanitizer drops that override instead of silently sharing the key.
   assert.deepEqual(conflictingPair.getBindings('canvas.hand'), ['H']);
-  assert.deepEqual(conflictingPair.getBindings('canvas.pivot'), ['A']);
+  assert.deepEqual(conflictingPair.getBindings('canvas.pivot'), ['Q']);
 
   const throwing = {
     getItem: () => {
@@ -552,6 +621,160 @@ test('corrupt, stale or conflicting storage falls back safely and keeps valid en
 
   const absent = await loadShortcutModule(null);
   assert.deepEqual(absent.getBindings('canvas.hand'), ['H']);
+  assert.deepEqual(absent.getBindings('canvas.pivot'), ['G']);
+});
+
+test('v1 storage migrates once to v2 and preserves explicit remaps and unbindings', async () => {
+  const storage = memoryStorage({
+    [STORAGE_KEY]: JSON.stringify({
+      'canvas.hand': ['M'],
+      'canvas.pivot': ['Q'],
+      'global.save': ['Ctrl+Shift+S'],
+      'global.undo': ['Ctrl+Alt+Z'],
+      'timeline.marker': [null],
+    }),
+    [VERSION_KEY]: V1,
+  });
+  const mod = await loadShortcutModule(storage);
+
+  assert.deepEqual(mod.getBindings('canvas.hand'), ['M']);
+  assert.deepEqual(mod.getBindings('canvas.pivot'), ['Q']);
+  assert.deepEqual(mod.getBindings('global.save'), ['Ctrl+Shift+S']);
+  assert.deepEqual(mod.getBindings('global.undo'), ['Ctrl+Alt+Z']);
+  assert.deepEqual(mod.getBindings('timeline.marker'), [null]);
+  // Unconfigured tools keep their new defaults without a stored diff.
+  assert.deepEqual(mod.getBindings('page.tool.razor'), ['C']);
+  assert.deepEqual(mod.getBindings('page.tool.track-select'), ['A']);
+  assert.equal(storage.getItem(VERSION_KEY), V2);
+
+  const payload = stored(storage);
+  assert.deepEqual(payload['canvas.hand'], ['M']);
+  assert.deepEqual(payload['canvas.pivot'], ['Q']);
+  assert.deepEqual(payload['global.save'], ['Ctrl+Shift+S']);
+  assert.deepEqual(payload['timeline.marker'], [null]);
+  assert.equal('page.tool.razor' in payload, false, 'untouched tool keeps inheriting its default');
+
+  // A second boot reads v2 and must not lose the migrated values, including
+  // the explicit unbinding.
+  const reloaded = await loadShortcutModule(storage);
+  assert.deepEqual(reloaded.getBindings('canvas.hand'), ['M']);
+  assert.deepEqual(reloaded.getBindings('canvas.pivot'), ['Q']);
+  assert.deepEqual(reloaded.getBindings('timeline.marker'), [null]);
+  assert.equal(storage.getItem(VERSION_KEY), V2);
+});
+
+test('v1 pivot default A and untouched pivot map to the new G default', async () => {
+  const missing = await loadShortcutModule(
+    memoryStorage({ [STORAGE_KEY]: JSON.stringify({ 'canvas.hand': ['M'] }), [VERSION_KEY]: V1 }),
+  );
+  assert.deepEqual(missing.getBindings('canvas.pivot'), ['G']);
+  assert.deepEqual(missing.getBindings('canvas.hand'), ['M']);
+
+  const legacyDefault = await loadShortcutModule(
+    memoryStorage({
+      [STORAGE_KEY]: JSON.stringify({ 'canvas.pivot': ['A'], 'canvas.hand': ['H'] }),
+      [VERSION_KEY]: V1,
+    }),
+  );
+  assert.deepEqual(legacyDefault.getBindings('canvas.pivot'), ['G']);
+  assert.deepEqual(legacyDefault.getBindings('canvas.hand'), ['H']);
+
+  const explicitOff = await loadShortcutModule(
+    memoryStorage({
+      [STORAGE_KEY]: JSON.stringify({ 'canvas.pivot': [null] }),
+      [VERSION_KEY]: V1,
+    }),
+  );
+  assert.deepEqual(explicitOff.getBindings('canvas.pivot'), [null]);
+});
+
+test('v1 explicit Space hand and cleared page.play survive migration together', async () => {
+  const storage = memoryStorage({
+    [STORAGE_KEY]: JSON.stringify({ 'canvas.hand': ['Space'], 'page.play': [null] }),
+    [VERSION_KEY]: V1,
+  });
+  const mod = await loadShortcutModule(storage);
+  assert.deepEqual(mod.getBindings('canvas.hand'), ['Space']);
+  assert.deepEqual(mod.getBindings('page.play'), [null]);
+  assert.equal(mod.matchesShortcut('page.play', { key: ' ', code: 'Space' }), false);
+  assert.equal(mod.matchesShortcut('canvas.hand', { key: ' ', code: 'Space' }), true);
+  const button = { closest: () => buttonTarget } as unknown as EventTarget;
+  assert.equal(mod.matchesShortcut('canvas.hand', { key: ' ', target: button }), false);
+  assert.deepEqual(stored(storage)['page.play'], [null]);
+});
+
+test('page tools use page scope while migrated canvas and timeline defaults can share G by focus', async () => {
+  const storage = memoryStorage({
+    [STORAGE_KEY]: JSON.stringify({ 'timeline.marker': ['G'] }),
+    [VERSION_KEY]: V1,
+  });
+  const mod = await loadShortcutModule(storage);
+  assert.deepEqual(mod.getBindings('timeline.marker'), ['G']);
+  assert.deepEqual(mod.getBindings('canvas.pivot'), ['G']);
+  assert.deepEqual(mod.conflictsFor('canvas.pivot', ['G']), []);
+  const tools = mod.shortcuts.filter((action) => action.group === '页面工具');
+  assert.equal(tools.length, 10);
+  assert.ok(tools.every((action) => action.scope === 'mode:page'));
+  assert.equal('canvas.pivot' in stored(storage), false);
+});
+
+test('v1 remaps that occupy a new tool default keep the old binding and unbind that tool', async () => {
+  const storage = memoryStorage({
+    [STORAGE_KEY]: JSON.stringify({
+      'global.save': ['C'],
+      'canvas.home': ['K'],
+      'canvas.fit': ['G'],
+    }),
+    [VERSION_KEY]: V1,
+  });
+  const mod = await loadShortcutModule(storage);
+
+  assert.deepEqual(mod.getBindings('global.save'), ['C']);
+  assert.deepEqual(mod.getBindings('canvas.home'), ['K']);
+  assert.deepEqual(mod.getBindings('canvas.fit'), ['G']);
+  // Old explicit overrides win over the new tool defaults; the tools show
+  // their real, unbound state instead of a fake assignment.
+  assert.deepEqual(mod.getBindings('page.tool.razor'), [null]);
+  assert.deepEqual(mod.getBindings('page.tool.crop'), [null]);
+  // canvas.pivot's new G default is occupied by canvas.fit, so it is unbound.
+  assert.deepEqual(mod.getBindings('canvas.pivot'), [null]);
+  // Tools whose keys stay free still inherit their defaults.
+  assert.deepEqual(mod.getBindings('page.tool.select'), ['V']);
+  assert.deepEqual(mod.getBindings('page.tool.slip'), ['Y']);
+
+  const payload = stored(storage);
+  assert.deepEqual(payload['page.tool.razor'], [null]);
+  assert.deepEqual(payload['page.tool.crop'], [null]);
+  assert.deepEqual(payload['canvas.pivot'], [null]);
+  assert.deepEqual(payload['global.save'], ['C']);
+
+  const reloaded = await loadShortcutModule(storage);
+  assert.deepEqual(reloaded.getBindings('global.save'), ['C']);
+  assert.deepEqual(reloaded.getBindings('page.tool.razor'), [null]);
+  assert.deepEqual(reloaded.getBindings('page.tool.crop'), [null]);
+  assert.deepEqual(reloaded.getBindings('canvas.pivot'), [null]);
+});
+
+test('v2 payloads load losslessly without a migration rewrite', async () => {
+  const payload = {
+    'page.tool.razor': ['R'],
+    'page.tool.slip': ['Y'],
+    'canvas.pivot': [null],
+    'canvas.hand': ['M'],
+    'global.save': ['Ctrl+Shift+S'],
+  };
+  const storage = memoryStorage({
+    [STORAGE_KEY]: JSON.stringify(payload),
+    [VERSION_KEY]: V2,
+  });
+  const mod = await loadShortcutModule(storage);
+  assert.deepEqual(mod.getBindings('page.tool.razor'), ['R']);
+  assert.deepEqual(mod.getBindings('page.tool.slip'), ['Y']);
+  assert.deepEqual(mod.getBindings('canvas.pivot'), [null]);
+  assert.deepEqual(mod.getBindings('canvas.hand'), ['M']);
+  assert.deepEqual(mod.getBindings('global.save'), ['Ctrl+Shift+S']);
+  assert.deepEqual(stored(storage), payload);
+  assert.equal(storage.getItem(VERSION_KEY), V2);
 });
 
 test('a failing storage write does not break in-session binding changes', async () => {

@@ -9,6 +9,7 @@ import './timeline-window.css';
 import './page-frame.css';
 import './effects.css';
 import './page-canvas.css';
+import './page-tools.css';
 import './shortcut-settings.css';
 
 applyTheme(loadTheme());

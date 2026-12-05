@@ -45,6 +45,15 @@ import { canSplitAudioClip, MIN_AUDIO_SPLIT_SECONDS } from '../core/audio-effect
 import { uniformShift } from './timeline-move';
 import { assetURL } from './api';
 import type { LayerPatch } from './TimelineInspectorControls';
+import type { PageTool } from './page-tools';
+import {
+  forwardSelection,
+  groupShiftLimits,
+  planRazorSplit,
+  planSlipCommit,
+  slipBounds,
+  slipOffsetAt,
+} from './page-timeline-tools';
 import {
   audioTrackLabel,
   buildTimelineTicks,
@@ -99,6 +108,11 @@ export type PageTimelineProps = {
   onSelectAudioClip?: (id: string) => void;
   /** Shared page playback clock from PageWorkspace (falls back locally when omitted). */
   playback?: PagePlayback;
+  /**
+   * Page-editing tool shared with the tool panel / canvas. M1.2B wires this
+   * from PageWorkspace; omitting it keeps the original select-tool gestures.
+   */
+  activeTool?: PageTool;
 };
 
 /** The audio id PageWorkspace should inspect, or '' when no audio clip is primary. */
@@ -151,6 +165,7 @@ export function PageTimeline({
   onOpenEffects,
   onSelectAudioClip,
   playback: externalPlayback,
+  activeTool = 'select',
 }: PageTimelineProps) {
   const timelineWindow = useContext(TimelineWindowContext);
   const fallbackPlayback = usePagePlayback({
@@ -212,6 +227,15 @@ export function PageTimeline({
     side: 'in' | 'out';
     duration: number;
   } | null>(null);
+  const [razorHover, setRazorHover] = useState<{
+    clipId: string;
+    at: number;
+    y: number;
+  } | null>(null);
+  /** Cancels a tool-only drag (track-select / slip) on mode, page or window change. */
+  const cancelToolGesture = useRef<(() => void) | null>(null);
+  const forwardSelectionTool = useRef<PageTool | null>(null);
+  const forwardTool = activeTool === 'track-select' || activeTool === 'track-select-current';
   const [clockDraft, setClockDraft] = useState(formatTimecode(time));
   const [menu, setMenu] = useState<TimelineMenu | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -337,6 +361,18 @@ export function PageTimeline({
     setAudioScroll(0);
     setFadeDraft(null);
   }, [page.id]);
+
+  // Tool-only gestures and razor feedback must not survive a mode switch, a
+  // page change, a detach/re-dock or the panel unmounting.
+  useLayoutEffect(
+    () => () => {
+      cancelToolGesture.current?.();
+      cancelToolGesture.current = null;
+      forwardSelectionTool.current = null;
+      setRazorHover(null);
+    },
+    [activeTool, page.id, timelineWindow?.popupDocument],
+  );
 
   // When the page grows while the view is still fully zoomed out, follow it.
   const previousDuration = useRef(duration);
@@ -514,6 +550,265 @@ export function PageTimeline({
     selectRef({ kind: 'audio', id: clip.id }, additive);
   }
 
+  /** Page-local second under a client X in the current scroll/zoom window. */
+  function timeAtClientX(clientX: number): number {
+    const rect = rightRef.current?.getBoundingClientRect();
+    if (!rect || !rect.width) return time;
+    return clamp(view.start + (clientX - rect.left) / cssPx, 0, PAGE_TIME_LIMIT);
+  }
+
+  function trackLockedNotice(kind: 'layer' | 'audio', trackId: string) {
+    if (kind === 'layer') {
+      const index = page.objectTracks.findIndex((track) => track.id === trackId);
+      setNotice(trackLabel(page.objectTracks.length, index) + ' 已锁定，先解锁再移动或裁剪');
+    } else {
+      const index = page.audioTracks.findIndex((track) => track.id === trackId);
+      setNotice(audioTrackLabel(index) + ' 已锁定，先解锁再移动或裁剪');
+    }
+  }
+
+  function applyForwardSelection(refs: ClipRef[], primary: ClipRef | null, trackId: string) {
+    forwardSelectionTool.current = activeTool;
+    setSelectedRefs(refs);
+    if (primary && refs.some((ref) => clipRefKey(ref) === clipRefKey(primary))) {
+      setSelection(primary);
+      reportLayer(primary.kind === 'layer' ? primary.id : '');
+    } else {
+      setSelection(null);
+      reportLayer('');
+    }
+    onSelectTrack(trackId);
+    setNotice('');
+  }
+
+  /** Track-select on a lane's empty area only replaces the selection. */
+  function beginForwardLaneSelect(
+    event: ReactPointerEvent<HTMLElement>,
+    kind: TrackFamily,
+    trackId: string,
+  ) {
+    if (!forwardTool || event.button !== 0) return;
+    event.preventDefault();
+    const result = forwardSelection(page, {
+      at: timeAtClientX(event.clientX),
+      duration,
+      track:
+        activeTool === 'track-select-current'
+          ? { id: trackId, kind: kind === 'object' ? 'layer' : 'audio' }
+          : undefined,
+    });
+    applyForwardSelection(result.refs, null, trackId);
+    if (!result.refs.length && result.blockedGroups.length)
+      setNotice('编组内含锁定轨道，整组未参与向前选择');
+  }
+
+  /**
+   * Track-select press: a clip that is already selected keeps the whole set so
+   * the user can drag it again; otherwise the pointer second reseeds the forward
+   * selection and that set becomes the drag. The pressed clip is kept inside its
+   * own open interval by 1 ms so a press on its right edge still selects it.
+   */
+  function beginForwardDrag(
+    event: ReactPointerEvent<HTMLElement>,
+    kind: 'layer' | 'audio',
+    id: string,
+  ) {
+    const clip =
+      kind === 'layer'
+        ? page.layers.find((item) => item.id === id)
+        : page.audioClips.find((item) => item.id === id);
+    if (!clip) return;
+    const trackId = clip.trackId;
+    const track =
+      kind === 'layer'
+        ? page.objectTracks.find((item) => item.id === trackId)
+        : page.audioTracks.find((item) => item.id === trackId);
+    if (track?.locked) {
+      event.preventDefault();
+      event.stopPropagation();
+      trackLockedNotice(kind, trackId);
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const pressed: ClipRef = { kind, id };
+    const pressedKey = clipRefKey(pressed);
+    let refs: ClipRef[];
+    if (
+      forwardSelectionTool.current === activeTool &&
+      selectedRefs.some((ref) => clipRefKey(ref) === pressedKey) &&
+      !selectedRefs.some((ref) => clipLocked(page, ref))
+    ) {
+      refs = expandGroups(selectedRefs);
+      setSelection(pressed);
+      onSelectTrack(trackId);
+      reportLayer(kind === 'layer' ? id : '');
+    } else {
+      const end =
+        kind === 'layer'
+          ? layerClipEnd(page, clip as Layer, duration)
+          : (clip as AudioClip).startAt + (clip as AudioClip).duration;
+      const at = Math.min(timeAtClientX(event.clientX), Math.max(0, end - 0.001));
+      const result = forwardSelection(page, {
+        at,
+        duration,
+        track: activeTool === 'track-select-current' ? { id: trackId, kind } : undefined,
+      });
+      if (!result.refs.some((ref) => clipRefKey(ref) === pressedKey)) {
+        applyForwardSelection(result.refs, null, trackId);
+        if (result.blockedGroups.length) setNotice('编组内含锁定轨道，整组未参与向前选择');
+        return;
+      }
+      refs = result.refs;
+      applyForwardSelection(refs, pressed, trackId);
+    }
+    beginGesture(event, kind, id, 'move', false, refs);
+  }
+
+  /**
+   * Slip (外滑): start, duration and track stay fixed while the source offset
+   * follows the drag inside the asset's legal range. Release emits one
+   * `audio.patch` with only `offset`; cancel, blur, page or tool changes drop
+   * the draft without writing.
+   */
+  function beginSlipDrag(event: ReactPointerEvent<HTMLElement>, clip: AudioClip) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const trackIndex = page.audioTracks.findIndex((track) => track.id === clip.trackId);
+    if (page.audioTracks[trackIndex]?.locked) {
+      setNotice(audioTrackLabel(trackIndex) + ' 已锁定，先解锁再外滑');
+      return;
+    }
+    const asset = project.assets.find((item) => item.id === clip.assetId);
+    const bounds = slipBounds(clip, asset?.duration);
+    if (!bounds.known) {
+      setNotice('素材时长未知，无法外滑');
+      return;
+    }
+    playback.pause();
+    cancelToolGesture.current?.();
+    const target = event.currentTarget;
+    const pointerId = event.pointerId;
+    const inputWindow = target.ownerDocument.defaultView ?? window;
+    const startX = event.clientX;
+    const initialOffset = clip.offset;
+    let offset = initialOffset;
+    let moved = false;
+    function update(clientX: number) {
+      offset = slipOffsetAt(bounds, initialOffset, (clientX - startX) / cssPx);
+      setDraft({
+        kind: 'audio',
+        id: clip.id,
+        trackId: clip.trackId,
+        start: clip.startAt,
+        end: clip.startAt + clip.duration,
+        offset,
+      });
+    }
+    function move(moveEvent: PointerEvent) {
+      if (moveEvent.pointerId !== pointerId) return;
+      if (!moved && Math.abs(moveEvent.clientX - startX) < 1) return;
+      moved = true;
+      update(moveEvent.clientX);
+    }
+    function cleanup() {
+      inputWindow.removeEventListener('pointermove', move);
+      inputWindow.removeEventListener('pointerup', end);
+      inputWindow.removeEventListener('pointercancel', cancel);
+      inputWindow.removeEventListener('blur', cancel);
+      target.removeEventListener('lostpointercapture', cancel);
+      if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+      cancelToolGesture.current = null;
+      setDraft(null);
+    }
+    function cancel() {
+      cleanup();
+    }
+    function end(endEvent: Event) {
+      if ('pointerId' in endEvent && (endEvent as PointerEvent).pointerId !== pointerId) return;
+      const commit =
+        endEvent.type === 'pointerup' && moved
+          ? planSlipCommit(page.id, clip.id, initialOffset, offset)
+          : null;
+      cleanup();
+      if (!commit || commit.type !== 'audio.patch') return;
+      onCommand(commit);
+      setNotice('外滑至 ' + formatSeconds(commit.patch.offset ?? offset));
+    }
+    update(startX);
+    cancelToolGesture.current = cancel;
+    inputWindow.addEventListener('pointermove', move);
+    inputWindow.addEventListener('pointerup', end);
+    inputWindow.addEventListener('pointercancel', cancel);
+    inputWindow.addEventListener('blur', cancel);
+    target.addEventListener('lostpointercapture', cancel);
+    target.setPointerCapture(pointerId);
+  }
+
+  function razorSplitAtPointer(event: ReactPointerEvent<HTMLElement>, clip: AudioClip) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const plan = planRazorSplit(page, clip.id, timeAtClientX(event.clientX));
+    setRazorHover(null);
+    if (!plan.ok) {
+      setNotice(plan.message);
+      return;
+    }
+    playback.pause();
+    onCommand(plan.command);
+    if (plan.command.type === 'audio.split')
+      setNotice('已在 ' + formatTimecode(plan.command.at) + ' 处剪开音频');
+  }
+
+  function updateRazorHover(event: ReactPointerEvent<HTMLElement>, clip: AudioClip) {
+    if (activeTool !== 'razor' || gestureRef.current) return;
+    const rect = rightRef.current?.getBoundingClientRect();
+    if (!rect || !rect.width) return;
+    const at = clamp(
+      roundMilliseconds(timeAtClientX(event.clientX)),
+      clip.startAt,
+      clip.startAt + clip.duration,
+    );
+    setRazorHover({
+      clipId: clip.id,
+      at,
+      y: clamp(event.clientY - rect.top, 0, rect.height),
+    });
+  }
+
+  function clearRazorHover(clipId: string) {
+    setRazorHover((current) => (current && current.clipId === clipId ? null : current));
+  }
+
+  /**
+   * Tool routing for a clip press. Only the tools this milestone implements act
+   * here; other tools, trim handles, object clips and Global Cue lanes keep the
+   * original move/trim gestures.
+   */
+  function onClipPointerDown(
+    event: ReactPointerEvent<HTMLElement>,
+    kind: 'layer' | 'audio',
+    id: string,
+    mode: GestureMode,
+    additive = false,
+  ) {
+    if (event.button !== 0) return;
+    if (forwardTool) {
+      beginForwardDrag(event, kind, id);
+      return;
+    }
+    if (activeTool === 'razor' || activeTool === 'slip') {
+      event.stopPropagation();
+      const clip = kind === 'audio' ? page.audioClips.find((item) => item.id === id) : undefined;
+      if (clip && activeTool === 'razor') razorSplitAtPointer(event, clip);
+      if (clip && activeTool === 'slip') beginSlipDrag(event, clip);
+      return;
+    }
+    beginGesture(event, kind, id, mode, additive);
+  }
+
   function toggleGlobalAudioPreview(enabled: boolean) {
     setGlobalAudioPreview(enabled);
     setGlobalAudioPreviewEnabled(enabled);
@@ -585,6 +880,10 @@ export function PageTimeline({
     side: 'in' | 'out',
   ) {
     if (event.button !== 0) return;
+    if (forwardTool || activeTool === 'razor' || activeTool === 'slip') {
+      onClipPointerDown(event, 'audio', clip.id, 'move');
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     if (!selectedRefs.some((ref) => ref.kind === 'audio' && ref.id === clip.id))
@@ -922,7 +1221,7 @@ export function PageTimeline({
     const dy = event.clientY - gesture.startY;
     if (!gesture.moved && Math.hypot(dx, dy) > 3) gesture.moved = true;
     const hoveredTrackId =
-      gesture.mode === 'move'
+      gesture.mode === 'move' && !gesture.lockTrack
         ? trackAtPointer(gesture.kind === 'layer' ? 'object' : 'audio', event.clientY)
         : null;
     const computed = computeClipGesturePreview({
@@ -1024,6 +1323,7 @@ export function PageTimeline({
     id: string,
     mode: GestureMode,
     additive = false,
+    refsOverride?: ClipRef[],
   ) {
     const inputWindow = event.currentTarget.ownerDocument.defaultView ?? window;
     if (event.button !== 0) return;
@@ -1054,14 +1354,17 @@ export function PageTimeline({
         return;
       }
       // Shift toggles the clip in the selection; a plain press on an already
-      // selected clip keeps the whole set so the drag moves all of it.
-      let refs = expandGroups(selectedRefs);
-      if (additive || !refs.some((ref) => ref.kind === kind && ref.id === id))
-        refs = selectRef({ kind, id }, additive);
-      else {
-        setSelection({ kind: 'layer', id: layer.id });
-        onSelectTrack(layer.trackId);
-        reportLayer(layer.id);
+      // selected clip keeps the whole set so the drag moves all of it. A tool
+      // may pass the set it already selected to avoid recomputing it here.
+      let refs = refsOverride ?? expandGroups(selectedRefs);
+      if (!refsOverride) {
+        if (additive || !refs.some((ref) => ref.kind === kind && ref.id === id))
+          refs = selectRef({ kind, id }, additive);
+        else {
+          setSelection({ kind: 'layer', id: layer.id });
+          onSelectTrack(layer.trackId);
+          reportLayer(layer.id);
+        }
       }
       const originalEnd = layerClipEnd(page, layer, duration);
       if (!refs.some((ref) => ref.kind === kind && ref.id === id)) return;
@@ -1081,6 +1384,13 @@ export function PageTimeline({
         assetDuration: 0,
         openEnded: layer.duration === null,
         moved: false,
+        ...(refsOverride
+          ? {
+              movingRefs: refs,
+              lockTrack: true,
+              shiftLimit: groupShiftLimits(page, refs, duration),
+            }
+          : {}),
         preview: {
           kind,
           id,
@@ -1100,13 +1410,15 @@ export function PageTimeline({
       locked(audioTrackLabel(index) + ' 已锁定，先解锁再移动或裁剪');
       return;
     }
-    let refs = expandGroups(selectedRefs);
-    if (additive || !refs.some((ref) => ref.kind === kind && ref.id === id))
-      refs = selectRef({ kind, id }, additive);
-    else {
-      setSelection({ kind: 'audio', id: clip.id });
-      onSelectTrack(clip.trackId);
-      reportLayer('');
+    let refs = refsOverride ?? expandGroups(selectedRefs);
+    if (!refsOverride) {
+      if (additive || !refs.some((ref) => ref.kind === kind && ref.id === id))
+        refs = selectRef({ kind, id }, additive);
+      else {
+        setSelection({ kind: 'audio', id: clip.id });
+        onSelectTrack(clip.trackId);
+        reportLayer('');
+      }
     }
     const asset = project.assets.find((item) => item.id === clip.assetId);
     if (!refs.some((ref) => ref.kind === kind && ref.id === id)) return;
@@ -1126,6 +1438,13 @@ export function PageTimeline({
       assetDuration: asset?.duration ?? 0,
       openEnded: false,
       moved: false,
+      ...(refsOverride
+        ? {
+            movingRefs: refs,
+            lockTrack: true,
+            shiftLimit: groupShiftLimits(page, refs, duration),
+          }
+        : {}),
       preview: {
         kind,
         id,
@@ -1174,8 +1493,7 @@ export function PageTimeline({
           frame = inputWindow.requestAnimationFrame(tick);
         }
       }
-      function end(e: Event) {
-        if ('pointerId' in e && e.pointerId !== event.pointerId) return;
+      function cleanup() {
         inputWindow.cancelAnimationFrame(frame);
         inputWindow.removeEventListener('pointermove', move);
         inputWindow.removeEventListener('pointerup', end);
@@ -1184,8 +1502,17 @@ export function PageTimeline({
         gestureRef.current = null;
         setDraft(null);
         setSnapGuide(null);
-        if (activeGesture.moved && e.type === 'pointerup') commitGesture(activeGesture);
+        if (activeGesture.lockTrack) cancelToolGesture.current = null;
       }
+      function end(e: Event) {
+        if ('pointerId' in e && e.pointerId !== event.pointerId) return;
+        const commit = activeGesture.moved && e.type === 'pointerup';
+        cleanup();
+        if (commit) commitGesture(activeGesture);
+      }
+      // A track-select drag is tool state: switching mode/page/window cancels it
+      // without writing, while the legacy select drag keeps its old contract.
+      if (activeGesture.lockTrack) cancelToolGesture.current = cleanup;
       inputWindow.addEventListener('pointermove', move);
       inputWindow.addEventListener('pointerup', end);
       inputWindow.addEventListener('pointercancel', end);
@@ -1499,6 +1826,7 @@ export function PageTimeline({
       className={'page-timeline' + (playing ? ' previewing' : '')}
       aria-label="时间线"
       data-testid="page-timeline"
+      data-active-tool={activeTool}
       onPointerDownCapture={(event) => {
         pointerAnchor.current = { x: event.clientX, y: event.clientY };
       }}
@@ -1693,6 +2021,19 @@ export function PageTimeline({
                 aria-hidden="true"
               />
             )}
+            {razorHover && (
+              <span
+                className="timeline-razor-guide"
+                data-testid="timeline-razor-guide"
+                data-razor-at={razorHover.at.toFixed(3)}
+                style={{ left: (razorHover.at - view.start) * cssPx }}
+                aria-hidden="true"
+              >
+                <span className="timeline-razor-time" style={{ top: razorHover.y }}>
+                  {formatTimecode(razorHover.at)}
+                </span>
+              </span>
+            )}
             <div
               className="timeline-group object"
               data-testid="timeline-object-group"
@@ -1720,6 +2061,7 @@ export function PageTimeline({
                     key={track.id}
                     data-testid="timeline-object-track"
                     data-track-id={track.id}
+                    onPointerDown={(event) => beginForwardLaneSelect(event, 'object', track.id)}
                     onDragOver={(event) => allowObjectDrop(event, track.id)}
                     onDragLeave={(event) => {
                       if (!event.currentTarget.contains(event.relatedTarget as Node | null))
@@ -1762,10 +2104,10 @@ export function PageTimeline({
                             }
                             style={{ left, width: clipWidth }}
                             onPointerDown={(event) =>
-                              beginGesture(event, 'layer', layer.id, 'move', event.shiftKey)
+                              onClipPointerDown(event, 'layer', layer.id, 'move', event.shiftKey)
                             }
                             onKeyDown={(event) => {
-                              if (event.key === 'Enter' || event.key === ' ') {
+                              if (event.key === 'Enter') {
                                 event.preventDefault();
                                 selectLayerClip(layer);
                               }
@@ -1775,14 +2117,14 @@ export function PageTimeline({
                               className="timeline-clip-handle start"
                               aria-hidden="true"
                               onPointerDown={(event) =>
-                                beginGesture(event, 'layer', layer.id, 'trim-start')
+                                onClipPointerDown(event, 'layer', layer.id, 'trim-start')
                               }
                             />
                             <span
                               className="timeline-clip-handle end"
                               aria-hidden="true"
                               onPointerDown={(event) =>
-                                beginGesture(event, 'layer', layer.id, 'trim-end')
+                                onClipPointerDown(event, 'layer', layer.id, 'trim-end')
                               }
                             />
                             {showThumbnails && layer.type === 'image' && layer.assetId && (
@@ -1879,6 +2221,7 @@ export function PageTimeline({
                       key={track.id}
                       data-testid="timeline-audio-track"
                       data-track-id={track.id}
+                      onPointerDown={(event) => beginForwardLaneSelect(event, 'audio', track.id)}
                       onDragOver={(event) => allowAudioDrop(event, track.id)}
                       onDragLeave={(event) => {
                         if (!event.currentTarget.contains(event.relatedTarget as Node))
@@ -1928,10 +2271,12 @@ export function PageTimeline({
                                 width: Math.max(14, (end - start) * cssPx),
                               }}
                               onPointerDown={(event) =>
-                                beginGesture(event, 'audio', clip.id, 'move', event.shiftKey)
+                                onClipPointerDown(event, 'audio', clip.id, 'move', event.shiftKey)
                               }
+                              onPointerMove={(event) => updateRazorHover(event, clip)}
+                              onPointerLeave={() => clearRazorHover(clip.id)}
                               onKeyDown={(event) => {
-                                if (event.key === 'Enter' || event.key === ' ') {
+                                if (event.key === 'Enter') {
                                   event.preventDefault();
                                   selectAudioClip(clip);
                                 }
@@ -1941,21 +2286,21 @@ export function PageTimeline({
                                 className="timeline-clip-handle start"
                                 aria-hidden="true"
                                 onPointerDown={(event) =>
-                                  beginGesture(event, 'audio', clip.id, 'trim-start')
+                                  onClipPointerDown(event, 'audio', clip.id, 'trim-start')
                                 }
                               />
                               <span
                                 className="timeline-clip-handle end"
                                 aria-hidden="true"
                                 onPointerDown={(event) =>
-                                  beginGesture(event, 'audio', clip.id, 'trim-end')
+                                  onClipPointerDown(event, 'audio', clip.id, 'trim-end')
                                 }
                               />
                               {showWaveforms && asset && (
                                 <TimelineWaveform
                                   project={project}
                                   assetId={asset.id}
-                                  offset={clip.offset}
+                                  offset={active?.offset ?? clip.offset}
                                   duration={clip.duration}
                                   assetDuration={asset.duration}
                                 />

@@ -126,7 +126,7 @@ try {
   await node.click();
   await page.getByRole('button', { name: /页面编辑/ }).click();
   const canvas = page.getByTestId('page-canvas');
-  const hand = page.getByTestId('canvas-toggle-hand');
+  const hand = page.getByTestId('page-tool-hand');
   assert.match(await hand.getAttribute('title'), /M/);
   await canvas.press('m');
   assert.equal(await hand.getAttribute('aria-pressed'), 'true');
@@ -241,8 +241,27 @@ try {
   await settings();
   assert.equal(await slot('canvas.hand').innerText(), 'M');
   assert.equal(await slot('global.save').innerText(), 'Ctrl+Shift+S');
+  await closeSettings();
+  await page.evaluate(() => {
+    localStorage.setItem('ubfoldia.shortcuts.version', '1');
+    localStorage.setItem(
+      'ubfoldia.shortcuts',
+      JSON.stringify({
+        'canvas.hand': ['M'],
+        'canvas.pivot': ['Q'],
+        'global.save': ['Ctrl+Shift+S'],
+      }),
+    );
+  });
+  await page.reload();
+  await settings();
+  assert.equal(await slot('canvas.hand').innerText(), 'M');
+  assert.equal(await slot('canvas.pivot').innerText(), 'Q');
+  assert.equal(await slot('global.save').innerText(), 'Ctrl+Shift+S');
+  assert.equal(await page.evaluate(() => localStorage.getItem('ubfoldia.shortcuts.version')), '2');
   await page.getByRole('button', { name: '全部恢复默认' }).click();
   assert.equal(await slot('canvas.hand').innerText(), 'H');
+  assert.equal(await slot('canvas.pivot').innerText(), 'G');
   assert.equal(await slot('global.save').innerText(), 'Ctrl+S');
   assert.equal(await row('canvas.hand').getByRole('button', { name: '恢复默认' }).count(), 0);
   await session.app.evaluate(({ BrowserWindow }) =>

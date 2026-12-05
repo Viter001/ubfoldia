@@ -1,0 +1,197 @@
+/*
+ * PR-style page tool strip (M1.2B).
+ *
+ * The shell keeps a fixed compact width; the measured content box decides one
+ * column, two columns, a flowing grid or one horizontal row. Buttons stay
+ * 32x32 and the strip owns its scrolling so a 38px minimum panel never spills.
+ */
+
+.page-tools-panel {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 3px 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--panel);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.page-tools-panel::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.page-tools-panel::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 2px;
+}
+
+.page-tools-grid {
+  display: grid;
+  grid-template-columns: 32px;
+  gap: 4px;
+  justify-content: center;
+  align-content: start;
+}
+
+.page-tools-panel[data-layout='grid'] .page-tools-grid {
+  grid-template-columns: repeat(2, 32px);
+}
+
+.page-tools-panel[data-layout='flow'] .page-tools-grid {
+  grid-template-columns: repeat(auto-fill, 32px);
+  justify-content: start;
+  padding: 0 4px;
+}
+
+.page-tools-panel[data-layout='row'] {
+  padding: 0 3px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.page-tools-panel[data-layout='row'] .page-tools-grid {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  min-height: 100%;
+  width: max-content;
+}
+
+.page-tool-btn {
+  position: relative;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex: 0 0 32px;
+}
+
+.page-tool-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.page-tool-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.page-tool-btn[aria-pressed='true'] {
+  color: var(--primary-text);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.page-tool-btn[aria-pressed='true']:hover {
+  color: var(--primary-text);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.page-tool-btn[data-has-menu='true']::after {
+  content: '';
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 0;
+  height: 0;
+  border-left: 3px solid transparent;
+  border-bottom: 3px solid currentColor;
+  opacity: 0.55;
+}
+
+.page-tool-btn[aria-pressed='true'][data-has-menu='true']::after {
+  opacity: 0.9;
+}
+
+.page-tool-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* Fixed-position menu escapes the narrow proportional container instead of
+   being clipped by the scrolling leaf. */
+.page-tool-menu {
+  position: fixed;
+  z-index: 80;
+  box-sizing: border-box;
+  min-width: 216px;
+  max-width: 280px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+}
+
+.page-tool-menu button {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.page-tool-menu button:hover:not(:disabled),
+.page-tool-menu button:focus-visible {
+  background: var(--accent-soft);
+  outline: none;
+}
+
+.page-tool-menu button[aria-checked='true'] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.page-tool-menu button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.page-tool-menu kbd {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid var(--hairline);
+  border-radius: 3px;
+  background: var(--menu-hover);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.page-tool-stage {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 400;
+}

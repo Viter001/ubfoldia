@@ -7,6 +7,7 @@ import { CommandService, createProject } from '../src/core/project.ts';
 import { CommandRibbon } from '../src/ui/CommandRibbon.tsx';
 import { ImportProgress } from '../src/ui/ImportProgress.tsx';
 import { PageWorkspace } from '../src/ui/PageWorkspace.tsx';
+import { PageToolsPanel, toolsLayoutFor } from '../src/ui/PageToolsPanel.tsx';
 import { FlowInspector } from '../src/ui/FlowInspector.tsx';
 import { WorkspaceControls } from '../src/ui/WorkspaceControls.tsx';
 import { WorkspacePanelGroup } from '../src/ui/WorkspacePanelGroup.tsx';
@@ -598,7 +599,7 @@ test('detaching the timeline keeps the center-bottom host while effects remains'
   assert.doesNotMatch(timelineOnly, /data-testid="page-h-region-bottom"/);
 });
 
-test('the reserved tools and mixer shells render instead of the page inspector fallback', () => {
+test('the tools panel and mixer shell render instead of the page inspector fallback', () => {
   const { project, pageId, layerId } = sample();
   const page = project.pages.find((item) => item.id === pageId)!;
   const html = renderToStaticMarkup(
@@ -636,7 +637,68 @@ test('the reserved tools and mixer shells render instead of the page inspector f
     }),
   );
   assert.match(html, /data-testid="page-tools-panel"/);
+  assert.match(html, /data-testid="page-tool-select"[^>]*aria-pressed="true"/);
   assert.match(html, /data-testid="page-mixer-panel"/);
   assert.doesNotMatch(html, /class="inspector"/);
   assert.equal(html.includes('页面名称'), false);
+});
+
+test('the tools panel exposes nine PR-style tools with stage-3 entries disabled', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(PageToolsPanel, {
+      activeTool: 'select',
+      onToolChange: noop,
+    }),
+  );
+  assert.match(html, /data-testid="page-tools-panel"/);
+  assert.match(html, /data-active-tool="select"/);
+  assert.match(html, /role="toolbar" aria-label="页面工具"/);
+  const mainTools = [
+    'select',
+    'track-select',
+    'razor',
+    'slip',
+    'crop',
+    'hand',
+    'text',
+    'pen',
+    'path-shape',
+  ];
+  for (const tool of mainTools) {
+    assert.match(html, new RegExp('data-testid="page-tool-' + tool + '"'), tool + ' main slot');
+  }
+  assert.match(html, /data-testid="page-tool-select"[^>]*aria-pressed="true"/);
+  assert.match(html, /data-testid="page-tool-hand"[^>]*aria-pressed="false"/);
+  assert.match(html, /data-testid="page-tool-pen"[^>]*disabled=""/);
+  assert.match(html, /data-testid="page-tool-path-shape"[^>]*disabled=""/);
+  assert.match(html, /data-testid="page-tool-hand"[^>]*title="[^"]*H[^"]*Z/);
+});
+
+test('the tool panel marks the active submenu variant while keeping the group pressed', () => {
+  const zoom = renderToStaticMarkup(
+    React.createElement(PageToolsPanel, { activeTool: 'zoom', onToolChange: noop }),
+  );
+  assert.match(zoom, /data-testid="page-tools-panel"/);
+  assert.match(zoom, /data-testid="page-tool-hand"[^>]*aria-pressed="true"/);
+  assert.match(zoom, /data-testid="page-tool-crop"[^>]*aria-pressed="false"/);
+
+  const pivot = renderToStaticMarkup(
+    React.createElement(PageToolsPanel, { activeTool: 'pivot', onToolChange: noop }),
+  );
+  assert.match(pivot, /data-testid="page-tool-crop"[^>]*aria-pressed="true"/);
+});
+
+test('the tools panel layout follows its measured content box at the minimum width', () => {
+  assert.equal(toolsLayoutFor(undefined, undefined), 'column');
+  assert.equal(toolsLayoutFor(38, 300), 'column');
+  assert.equal(toolsLayoutFor(44, 300), 'column');
+  assert.equal(toolsLayoutFor(71, 300), 'column');
+  assert.equal(toolsLayoutFor(72, 300), 'grid');
+  assert.equal(toolsLayoutFor(130, 300), 'grid');
+  assert.equal(toolsLayoutFor(131, 300), 'flow');
+  assert.equal(toolsLayoutFor(320, 180), 'flow');
+  assert.equal(toolsLayoutFor(300, 71), 'row');
+  assert.equal(toolsLayoutFor(300, 72), 'flow');
+  assert.equal(toolsLayoutFor(60, 50), 'row');
+  assert.equal(toolsLayoutFor(50, 60), 'column');
 });

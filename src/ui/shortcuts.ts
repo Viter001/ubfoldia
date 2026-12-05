@@ -28,6 +28,14 @@ export type ShortcutId =
   | 'canvas.zoomOut'
   | 'canvas.hand'
   | 'canvas.pivot'
+  | 'page.tool.select'
+  | 'page.tool.track-select'
+  | 'page.tool.track-select-current'
+  | 'page.tool.razor'
+  | 'page.tool.slip'
+  | 'page.tool.crop'
+  | 'page.tool.zoom'
+  | 'page.tool.text'
   | 'canvas.home'
   | 'canvas.end'
   | 'canvas.move'
@@ -56,6 +64,7 @@ export type ShortcutAction = {
   label: string;
   condition: string;
   scope: ShortcutScope;
+  focusScope?: ShortcutScope;
   editable: boolean;
   defaults: readonly string[];
   allowInInput: boolean;
@@ -64,6 +73,7 @@ export type ShortcutAction = {
 const GROUP_GLOBAL = '工作台通用';
 const GROUP_FLOW = '流程编排';
 const GROUP_CANVAS = '页面画布';
+const GROUP_TOOLS = '页面工具';
 const GROUP_TIMELINE = '页内时间线与播放';
 const GROUP_EFFECTS = '效果控件';
 const GROUP_PREVIEW = '阅读预览';
@@ -188,23 +198,107 @@ const DEFINITIONS: readonly ShortcutAction[] = [
     allowInInput: false,
   },
   {
+    id: 'page.tool.select',
+    group: GROUP_TOOLS,
+    label: '选择工具',
+    condition: '页面编辑模式，非文本输入；恢复画布与时间线的默认操作',
+    scope: 'mode:page',
+    editable: true,
+    defaults: ['V'],
+    allowInInput: false,
+  },
+  {
+    id: 'page.tool.track-select',
+    group: GROUP_TOOLS,
+    label: '向前选择轨道',
+    condition: '页面编辑模式，非文本输入；在时间线点击取样全部轨道',
+    scope: 'mode:page',
+    editable: true,
+    defaults: ['A'],
+    allowInInput: false,
+  },
+  {
+    id: 'page.tool.track-select-current',
+    group: GROUP_TOOLS,
+    label: '向前选择仅当前轨',
+    condition: '页面编辑模式，非文本输入；在时间线点击取样指针所在轨道',
+    scope: 'mode:page',
+    editable: true,
+    defaults: ['Shift+A'],
+    allowInInput: false,
+  },
+  {
+    id: 'page.tool.razor',
+    group: GROUP_TOOLS,
+    label: '剃刀工具',
+    condition: '页面编辑模式，非文本输入；在时间线音频片段上点击剪开',
+    scope: 'mode:page',
+    editable: true,
+    defaults: ['C'],
+    allowInInput: false,
+  },
+  {
+    id: 'page.tool.slip',
+    group: GROUP_TOOLS,
+    label: '外滑工具',
+    condition: '页面编辑模式，非文本输入；在时间线音频片段上拖动起播偏移',
+    scope: 'mode:page',
+    editable: true,
+    defaults: ['Y'],
+    allowInInput: false,
+  },
+  {
+    id: 'page.tool.crop',
+    group: GROUP_TOOLS,
+    label: '裁剪工具',
+    condition: '页面编辑模式，非文本输入；选中可裁剪图片图层后在画布操作',
+    scope: 'mode:page',
+    editable: true,
+    defaults: ['K'],
+    allowInInput: false,
+  },
+  {
+    // The page tool is available throughout the mode. When a timeline action
+    // shares the binding, the focused panel gets priority (D-102).
+    id: 'canvas.pivot',
+    group: GROUP_TOOLS,
+    label: '轴点编辑',
+    condition: '页面编辑模式，非文本输入；选中可设锚点图层后在画布操作',
+    scope: 'mode:page',
+    focusScope: 'panel:page-canvas',
+    editable: true,
+    defaults: ['G'],
+    allowInInput: false,
+  },
+  {
     id: 'canvas.hand',
-    group: GROUP_CANVAS,
-    label: '切换抓手模式',
-    condition: '焦点在画布，非文本输入',
-    scope: 'panel:page-canvas',
+    group: GROUP_TOOLS,
+    label: '抓手平移',
+    condition: '页面编辑模式，非文本输入；也可用鼠标中键平移',
+    scope: 'mode:page',
+    focusScope: 'panel:page-canvas',
     editable: true,
     defaults: ['H'],
     allowInInput: false,
   },
   {
-    id: 'canvas.pivot',
-    group: GROUP_CANVAS,
-    label: '切换锚点模式',
-    condition: '焦点在画布，非文本输入，选中可设锚点图层',
-    scope: 'panel:page-canvas',
+    id: 'page.tool.zoom',
+    group: GROUP_TOOLS,
+    label: '缩放工具',
+    condition: '页面编辑模式，非文本输入；画布单击放大，Alt 单击缩小，拖框放大',
+    scope: 'mode:page',
     editable: true,
-    defaults: ['A'],
+    defaults: ['Z'],
+    allowInInput: false,
+  },
+  {
+    id: 'page.tool.text',
+    group: GROUP_TOOLS,
+    label: '文字工具',
+    condition: '页面编辑模式，非文本输入；在页面范围内点击新建文字图层',
+    scope: 'mode:page',
+    editable: true,
+    defaults: ['T'],
     allowInInput: false,
   },
   {
@@ -430,7 +524,13 @@ export const shortcuts: readonly ShortcutAction[] = Object.freeze(
 
 export const SHORTCUT_STORAGE_KEY = 'ubfoldia.shortcuts';
 export const SHORTCUT_STORAGE_VERSION_KEY = 'ubfoldia.shortcuts.version';
-export const SHORTCUT_STORAGE_VERSION = '1';
+/**
+ * v2 adds the page-tool action ids, moves the pivot default from A to G and
+ * keeps the old hand/pivot ids and their focus precedence. v1 data is migrated once on
+ * read and immediately rewritten with this version.
+ */
+export const SHORTCUT_STORAGE_VERSION = '2';
+const SHORTCUT_STORAGE_VERSION_V1 = '1';
 
 type Binding = string | null;
 type ShortcutStorage = Pick<Storage, 'getItem' | 'setItem'>;
@@ -441,6 +541,24 @@ export type ShortcutSnapshot = {
 
 const actionById = new Map<ShortcutId, ShortcutAction>(
   shortcuts.map((action) => [action.id, action]),
+);
+
+/**
+ * Frozen view of the v1 registry: every action that existed before M1.2B, with
+ * its v1 default slots. Only canvas.pivot's default differs from the current
+ * registry (A in v1, G in v2); the new page.tool.* ids are deliberately absent
+ * so a v1 payload can never override them by name.
+ */
+const LEGACY_V1_DEFAULTS = new Map<ShortcutId, readonly Binding[]>(
+  shortcuts
+    .filter((action) => !action.id.startsWith('page.tool.'))
+    .map(
+      (action) =>
+        [action.id, action.id === 'canvas.pivot' ? ['A'] : action.defaults] as [
+          ShortcutId,
+          readonly Binding[],
+        ],
+    ),
 );
 
 const SCOPE_PARENT: Record<ShortcutScope, ShortcutScope | null> = {
@@ -503,7 +621,9 @@ function isAncestorScope(ancestor: ShortcutScope, scope: ShortcutScope): boolean
   return false;
 }
 
-function scopesConflict(left: ShortcutScope, right: ShortcutScope): boolean {
+function actionsConflict(first: ShortcutAction, second: ShortcutAction): boolean {
+  const left = first.focusScope ?? first.scope;
+  const right = second.focusScope ?? second.scope;
   return left === right || isAncestorScope(left, right) || isAncestorScope(right, left);
 }
 
@@ -539,7 +659,7 @@ function ownersFor(action: ShortcutAction, desired: readonly Binding[]): Shortcu
   const owners: ShortcutId[] = [];
   for (const other of shortcuts) {
     if (other.id === action.id) continue;
-    if (!scopesConflict(action.scope, other.scope)) continue;
+    if (!actionsConflict(action, other)) continue;
     if (shareBinding(desired, currentSlots(other))) owners.push(other.id);
   }
   return owners;
@@ -567,7 +687,7 @@ function sanitizeOverrides(source: Map<ShortcutId, Binding[]>): Map<ShortcutId, 
       if (!slots) continue;
       for (const other of shortcuts) {
         if (other.id === id) continue;
-        if (!scopesConflict(action.scope, other.scope)) continue;
+        if (!actionsConflict(action, other)) continue;
         const otherSlots = result.get(other.id) ?? other.defaults;
         if (!shareBinding(slots, otherSlots)) continue;
         drop.add(id);
@@ -582,25 +702,8 @@ function sanitizeOverrides(source: Map<ShortcutId, Binding[]>): Map<ShortcutId, 
   return result;
 }
 
-function loadOverrides(): Map<ShortcutId, Binding[]> {
+function parseCurrentOverrides(parsed: Record<string, unknown>): Map<ShortcutId, Binding[]> {
   const result = new Map<ShortcutId, Binding[]>();
-  const storage = defaultStorage();
-  if (!storage) return result;
-  let raw: string | null;
-  try {
-    if (storage.getItem(SHORTCUT_STORAGE_VERSION_KEY) !== SHORTCUT_STORAGE_VERSION) return result;
-    raw = storage.getItem(SHORTCUT_STORAGE_KEY);
-  } catch {
-    return result;
-  }
-  if (!raw) return result;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return result;
-  }
-  if (!isPlainRecord(parsed)) return result;
   for (const action of shortcuts) {
     if (!action.editable) continue;
     if (!Object.prototype.hasOwnProperty.call(parsed, action.id)) continue;
@@ -610,6 +713,83 @@ function loadOverrides(): Map<ShortcutId, Binding[]> {
     result.set(action.id, desired);
   }
   return sanitizeOverrides(result);
+}
+
+/**
+ * One-time v1 -> v2 conversion.
+ *
+ * Rules (D-102):
+ * - explicit v1 remaps and unbindings survive unchanged;
+ * - canvas.pivot's old default A was not a customization, so an untouched or
+ *   default-equal pivot moves to the new G default;
+ * - an old explicit binding wins over a new tool default: the new action is
+ *   stored as explicitly unbound so the settings table shows the real binding
+ *   while the mouse and a later rebind still work;
+ * - keys of untouched old defaults also shield a colliding new default, so the
+ *   migration never silently takes a working historical key.
+ */
+function migrateV1Overrides(parsed: Record<string, unknown>): Map<ShortcutId, Binding[]> {
+  const legacy = new Map<ShortcutId, Binding[]>();
+  for (const [id, defaults] of LEGACY_V1_DEFAULTS) {
+    const action = actionById.get(id);
+    if (!action || !action.editable) continue;
+    if (!Object.prototype.hasOwnProperty.call(parsed, id)) continue;
+    const desired = prepareSlots(parsed[id], defaults.length);
+    if (!desired) continue;
+    // A stored value equal to its v1 default is not a customization. For
+    // canvas.pivot this deliberately turns a stored A into the new G default.
+    if (sameBindings(desired, defaults)) continue;
+    legacy.set(id, desired);
+  }
+
+  const migrated = new Map(legacy);
+  for (const action of shortcuts) {
+    if (action.group !== GROUP_TOOLS || legacy.has(action.id)) continue;
+    // Evaluate ownership by focus. A marker can share G with the canvas pivot;
+    // only a binding that can intercept the same focused action displaces it.
+    const shielded = shortcuts.some((previous) => {
+      if (previous.id === action.id || !LEGACY_V1_DEFAULTS.has(previous.id)) return false;
+      if (!actionsConflict(action, previous)) return false;
+      return shareBinding(action.defaults, migrated.get(previous.id) ?? previous.defaults);
+    });
+    if (shielded)
+      migrated.set(
+        action.id,
+        action.defaults.map(() => null),
+      );
+  }
+
+  return sanitizeOverrides(migrated);
+}
+
+function loadOverrides(): Map<ShortcutId, Binding[]> {
+  const storage = defaultStorage();
+  if (!storage) return new Map();
+  let version: string | null;
+  let raw: string | null;
+  try {
+    version = storage.getItem(SHORTCUT_STORAGE_VERSION_KEY);
+    raw = storage.getItem(SHORTCUT_STORAGE_KEY);
+  } catch {
+    return new Map();
+  }
+  if (!raw) return new Map();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return new Map();
+  }
+  if (!isPlainRecord(parsed)) return new Map();
+
+  if (version === SHORTCUT_STORAGE_VERSION) return parseCurrentOverrides(parsed);
+  if (version !== SHORTCUT_STORAGE_VERSION_V1) return new Map();
+
+  const migrated = migrateV1Overrides(parsed);
+  // Persist the converted payload with the v2 marker so the next boot reads it
+  // losslessly instead of re-applying v1 default rules to the same data.
+  persist(migrated);
+  return migrated;
 }
 
 function ensureLoaded(): void {
@@ -1001,8 +1181,8 @@ export function displayKey(binding: string): string {
   return parts.join('+');
 }
 
-function prepareDesired(action: ShortcutAction, value: unknown): Binding[] | null {
-  if (!Array.isArray(value) || value.length !== action.defaults.length) return null;
+function prepareSlots(value: unknown, length: number): Binding[] | null {
+  if (!Array.isArray(value) || value.length !== length) return null;
   const result: Binding[] = [];
   const seen = new Set<string>();
   for (const entry of value) {
@@ -1018,6 +1198,10 @@ function prepareDesired(action: ShortcutAction, value: unknown): Binding[] | nul
     result.push(canonical);
   }
   return result;
+}
+
+function prepareDesired(action: ShortcutAction, value: unknown): Binding[] | null {
+  return prepareSlots(value, action.defaults.length);
 }
 
 export function conflictsFor(id: string, desired: readonly (string | null)[]): readonly string[] {

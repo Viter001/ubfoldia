@@ -10,6 +10,7 @@ import {
 import { MIN_AUDIO_SPLIT_SECONDS } from '../core/audio-effects';
 import { snapEdges } from './timeline-snap';
 import { clamp } from './timeline-scale';
+import { groupShiftLimits, withoutMovingClips, type ShiftLimit } from './page-timeline-tools';
 
 export type TrackFamily = 'object' | 'audio';
 export type TimelineSelection =
@@ -43,6 +44,12 @@ export type Gesture = {
   assetDuration: number;
   openEnded: boolean;
   moved: boolean;
+  /** Every clip a forward-selection drag moves; ignored as track obstacles. */
+  movingRefs?: ClipRef[];
+  /** Track-select keeps its clips on their own tracks while dragging. */
+  lockTrack?: boolean;
+  /** Precomputed once per forward drag; recomputed on demand when absent. */
+  shiftLimit?: ShiftLimit;
   preview: Draft;
 };
 
@@ -113,13 +120,24 @@ export function computeClipGesturePreview({
     const layer = page.layers.find((item) => item.id === gesture.id);
     if (!layer) return null;
     if (gesture.mode === 'move') {
+      const moving =
+        gesture.movingRefs && gesture.movingRefs.length > 1 ? gesture.movingRefs : null;
+      const gapPage = moving ? withoutMovingClips(page, moving) : page;
+      const gapClipId = moving ? null : gesture.id;
+      const group = moving
+        ? (gesture.shiftLimit ?? groupShiftLimits(page, moving, duration))
+        : null;
       let trackId = gesture.originalTrackId;
-      if (hoveredTrackId && !page.objectTracks.find((track) => track.id === hoveredTrackId)?.locked)
+      if (
+        !gesture.lockTrack &&
+        hoveredTrackId &&
+        !page.objectTracks.find((track) => track.id === hoveredTrackId)?.locked
+      )
         trackId = hoveredTrackId;
       let gap = trackGap(
-        page,
+        gapPage,
         trackId,
-        gesture.id,
+        gapClipId,
         gesture.originalStart,
         gesture.originalEnd,
         duration,
@@ -127,9 +145,9 @@ export function computeClipGesturePreview({
       if (!gap) {
         trackId = gesture.originalTrackId;
         gap = trackGap(
-          page,
+          gapPage,
           trackId,
-          gesture.id,
+          gapClipId,
           gesture.originalStart,
           gesture.originalEnd,
           duration,
@@ -140,10 +158,15 @@ export function computeClipGesturePreview({
       const maxStart = gesture.openEnded
         ? Math.min(gap.end, duration) - MIN_CLIP_SECONDS
         : Math.min(gap.end, PAGE_TIME_LIMIT) - length;
-      let start = clamp(gesture.originalStart + delta, gap.start, Math.max(gap.start, maxStart));
+      const minimum = Math.max(gap.start, group ? gesture.originalStart + group.min : gap.start);
+      const maximum = Math.max(
+        minimum,
+        Math.min(maxStart, group ? gesture.originalStart + group.max : maxStart),
+      );
+      let start = clamp(gesture.originalStart + delta, minimum, maximum);
       let end = gesture.openEnded ? duration : start + length;
-      const snapped = snap(start, end, gap.start, maxStart, 'move');
-      start = clamp(snapped.start, gap.start, Math.max(gap.start, maxStart));
+      const snapped = snap(start, end, minimum, maximum, 'move');
+      start = clamp(snapped.start, minimum, maximum);
       end = gesture.openEnded ? duration : start + length;
       return { preview: { kind: 'layer', id: gesture.id, trackId, start, end }, guide };
     }
@@ -200,25 +223,34 @@ export function computeClipGesturePreview({
   const clip = page.audioClips.find((item) => item.id === gesture.id);
   if (!clip) return null;
   if (gesture.mode === 'move') {
+    const moving = gesture.movingRefs && gesture.movingRefs.length > 1 ? gesture.movingRefs : null;
+    const gapPage = moving ? withoutMovingClips(page, moving) : page;
+    const gapClipId = moving ? null : gesture.id;
+    const group = moving ? (gesture.shiftLimit ?? groupShiftLimits(page, moving, duration)) : null;
     let trackId = gesture.originalTrackId;
-    if (hoveredTrackId) trackId = hoveredTrackId;
-    let gap = audioTrackGap(page, trackId, gesture.id, gesture.originalStart, gesture.originalEnd);
+    if (!gesture.lockTrack && hoveredTrackId) trackId = hoveredTrackId;
+    let gap = audioTrackGap(
+      gapPage,
+      trackId,
+      gapClipId,
+      gesture.originalStart,
+      gesture.originalEnd,
+    );
     if (!gap) {
       trackId = gesture.originalTrackId;
-      gap = audioTrackGap(page, trackId, gesture.id, gesture.originalStart, gesture.originalEnd);
+      gap = audioTrackGap(gapPage, trackId, gapClipId, gesture.originalStart, gesture.originalEnd);
     }
     if (!gap) gap = { start: 0, end: Number.POSITIVE_INFINITY };
     const length = gesture.originalEnd - gesture.originalStart;
     const maxStart = Math.max(gap.start, Math.min(gap.end, PAGE_TIME_LIMIT) - length);
-    let start = clamp(gesture.originalStart + delta, gap.start, maxStart);
-    const snapped = snap(
-      start,
-      start + length,
-      gap.start,
-      Math.min(gap.end, PAGE_TIME_LIMIT) - length,
-      'move',
+    const minimum = Math.max(gap.start, group ? gesture.originalStart + group.min : gap.start);
+    const maximum = Math.max(
+      minimum,
+      Math.min(maxStart, group ? gesture.originalStart + group.max : maxStart),
     );
-    start = clamp(snapped.start, gap.start, maxStart);
+    let start = clamp(gesture.originalStart + delta, minimum, maximum);
+    const snapped = snap(start, start + length, minimum, maximum, 'move');
+    start = clamp(snapped.start, minimum, maximum);
     return {
       preview: {
         kind: 'audio',

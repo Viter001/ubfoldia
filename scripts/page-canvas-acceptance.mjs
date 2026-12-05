@@ -145,7 +145,7 @@ try {
   await page.getByTestId('canvas-zoom-trigger').click();
   await page.getByRole('menuitemradio', { name: '50%', exact: true }).click();
   assert.match(await page.getByTestId('canvas-zoom-trigger').innerText(), /50%/);
-  await page.getByTestId('canvas-toggle-hand').click();
+  await page.getByTestId('page-tool-hand').click();
   const vpBox = await page.getByTestId('page-canvas-viewport').boundingBox();
   await page.mouse.move(vpBox.x + vpBox.width / 2, vpBox.y + vpBox.height / 2);
   await page.mouse.down();
@@ -153,7 +153,7 @@ try {
     steps: 4,
   });
   await page.mouse.up();
-  await page.getByTestId('canvas-toggle-hand').click();
+  await page.getByTestId('page-canvas-viewport').press('v');
   await page.getByTestId('canvas-zoom-trigger').click();
   await page.getByRole('menuitemradio', { name: /适配画布/ }).click();
   const afterView = await getState();
@@ -233,7 +233,7 @@ try {
   await page.keyboard.press('Control+z');
 
   // 6. Anchor Mode (Option 1A) moves pivot + single undo restores.
-  await page.getByTestId('canvas-toggle-anchor').click();
+  await page.getByTestId('page-canvas-viewport').press('g');
   const pivotBox = await page.getByTestId('canvas-pivot-handle').boundingBox();
   await page.mouse.move(pivotBox.x + pivotBox.width / 2, pivotBox.y + pivotBox.height / 2);
   await page.mouse.down();
@@ -244,10 +244,10 @@ try {
   await waitUntil(async () => readImage(await getState()).pivot.x > 0.55);
   await page.keyboard.press('Control+z');
   await waitUntil(async () => Math.abs(readImage(await getState()).pivot.x - 0.5) < 0.01);
-  await page.getByTestId('canvas-toggle-anchor').click();
+  await page.getByTestId('page-canvas-viewport').press('v');
 
   // 7. Image Crop Mode updates crop & syncs to Effects, single undo restores.
-  await page.getByTestId('canvas-toggle-crop').click();
+  await page.getByTestId('page-tool-crop').click();
   const wCrop = await page.getByTestId('canvas-handle-w').boundingBox();
   await page.mouse.move(wCrop.x + wCrop.width / 2, wCrop.y + wCrop.height / 2);
   await page.mouse.down();
@@ -256,12 +256,20 @@ try {
   await waitUntil(async () => (readImage(await getState()).crop?.x ?? 0) > 0.02);
   assert.equal(readImage(await getState()).crop.enabled, true);
   await page.keyboard.press('Enter');
+  await waitUntil(
+    async () =>
+      (await page.getByTestId('page-canvas').getAttribute('data-active-tool')) === 'select',
+  );
   await page.keyboard.press('Control+z');
+  await waitUntil(async () => !readImage(await getState()).crop?.enabled);
 
   // 8. Motion path nodes appear with >=2 position keyframes and dragging node updates keyframe.
   await page.getByTestId('stopwatch-position').click();
+  await waitUntil(async () => readImage(await getState()).motion?.translate?.length === 1);
   await page.getByTestId('canvas-step-forward').click();
+  await waitUntil(async () => (await timecode.inputValue()) === '00:00:01.000');
   await page.getByTestId('canvas-step-forward').click();
+  await waitUntil(async () => (await timecode.inputValue()) === '00:00:02.000');
   const imgBox2 = await imgLoc.boundingBox();
   await page.mouse.move(imgBox2.x + imgBox2.width / 2, imgBox2.y + imgBox2.height / 2);
   await page.mouse.down();
