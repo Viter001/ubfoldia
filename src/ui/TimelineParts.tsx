@@ -4,6 +4,8 @@ import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import type { Command, Page, Project } from '../core/project';
 import { pageExtent } from '../core/timeline-model';
 import { TimelineGlobalAudioHeads } from './TimelineGlobalAudio';
+import { CompactGainChip } from './AudioGainControl';
+import type { GlobalChannelPreview } from './global-audio-preview';
 import { roundMilliseconds } from '../core/timeline-model';
 import { scrubTimeline } from './scrubTimeline';
 import type { TrackFamily } from './timeline-gestures';
@@ -99,71 +101,6 @@ function TrackLock({ locked }: { locked: boolean }) {
       <rect x="3.5" y="7" width="9" height="7" rx="1.5" />
       <path d={locked ? 'M5 7V5a3 3 0 0 1 6 0v2' : 'M5 7V5a3 3 0 0 1 5.8-1'} />
     </svg>
-  );
-}
-
-/**
- * Compact dB fader for an audio track head. Dragging updates only local state;
- * a single track.patch is committed on pointer release / blur / arrow key so
- * one gesture stays one undo step.
- */
-function AudioFader({
-  value,
-  label,
-  disabled,
-  onCommit,
-}: {
-  value: number;
-  label: string;
-  disabled: boolean;
-  onCommit: (value: number) => void;
-}) {
-  const [draft, setDraft] = useState(value);
-  const latest = useRef(value);
-  useEffect(() => {
-    setDraft(value);
-    latest.current = value;
-  }, [value]);
-  function commit() {
-    const next = Math.round(latest.current * 10) / 10;
-    if (Math.abs(next - value) >= 0.05) onCommit(next);
-  }
-  return (
-    <span className="timeline-fader">
-      <input
-        type="range"
-        className="timeline-track-fader"
-        min={-60}
-        max={6}
-        step={0.5}
-        value={draft}
-        disabled={disabled}
-        aria-label={label}
-        aria-valuetext={draft.toFixed(1) + ' dB'}
-        title={label + '：' + draft.toFixed(1) + ' dB'}
-        onChange={(event) => {
-          const next = Number(event.currentTarget.value);
-          latest.current = next;
-          setDraft(next);
-        }}
-        onPointerUp={commit}
-        onBlur={commit}
-        onKeyUp={(event) => {
-          if (
-            event.key === 'ArrowLeft' ||
-            event.key === 'ArrowRight' ||
-            event.key === 'Home' ||
-            event.key === 'End' ||
-            event.key === 'PageUp' ||
-            event.key === 'PageDown'
-          )
-            commit();
-        }}
-      />
-      <span className="timeline-fader-value" aria-hidden="true">
-        {draft.toFixed(1)} dB
-      </span>
-    </span>
   );
 }
 
@@ -483,8 +420,11 @@ export function TimelineTrackHeads({
   project,
   page,
   onCommand,
-  globalAudioPreviewEnabled,
-  onGlobalAudioPreviewEnabled,
+  globalAudioPreview,
+  onToggleGlobalAudioPreview,
+  globalAudioExpanded,
+  onToggleGlobalAudioExpanded,
+  onGainPreview,
   onFocusAudioCue,
   split,
   objectRowHeight,
@@ -504,8 +444,15 @@ export function TimelineTrackHeads({
   project: Project;
   page: Page;
   onCommand: (command: Command) => void;
-  globalAudioPreviewEnabled: boolean;
-  onGlobalAudioPreviewEnabled: (enabled: boolean) => void;
+  globalAudioPreview: GlobalChannelPreview;
+  onToggleGlobalAudioPreview: (channel: 'bgm' | 'ambience') => void;
+  globalAudioExpanded: boolean;
+  onToggleGlobalAudioExpanded: () => void;
+  onGainPreview: (
+    trackId: string,
+    gainDb: number | null,
+    completed?: { expected: number; keepGain: boolean },
+  ) => void;
   onFocusAudioCue: (cueId: string) => void;
   split: number;
   objectRowHeight: number;
@@ -530,7 +477,7 @@ export function TimelineTrackHeads({
       gainDb?: number;
       name?: string;
     },
-  ) => void;
+  ) => void | Promise<unknown>;
   reorderTrack: (group: TrackFamily, trackId: string, toIndex: number) => void;
 }) {
   function renameField(group: TrackFamily, track: { id: string; name: string }) {
@@ -686,16 +633,19 @@ export function TimelineTrackHeads({
       </div>
       <div className="timeline-divider-spacer" style={{ height: DIVIDER_HEIGHT }} />
       <div className="timeline-heads audio" style={{ flexGrow: 1 - split, flexBasis: 0 }}>
-        <TimelineGlobalAudioHeads
-          project={project}
-          page={page}
-          onCommand={onCommand}
-          previewEnabled={globalAudioPreviewEnabled}
-          onPreviewEnabled={onGlobalAudioPreviewEnabled}
-          onFocusCue={onFocusAudioCue}
-        />
         <div className="timeline-heads-scroll">
           <div className="timeline-heads-inner" style={{ top: -audioScroll }}>
+            <TimelineGlobalAudioHeads
+              project={project}
+              page={page}
+              onCommand={onCommand}
+              preview={globalAudioPreview}
+              onTogglePreview={onToggleGlobalAudioPreview}
+              onFocusCue={onFocusAudioCue}
+              expanded={globalAudioExpanded}
+              onToggleExpanded={onToggleGlobalAudioExpanded}
+              rowHeight={audioRowHeight}
+            />
             {page.audioTracks.map((track, index) => (
               <div
                 className={
@@ -752,10 +702,11 @@ export function TimelineTrackHeads({
                 >
                   S
                 </button>
-                <AudioFader
+                <CompactGainChip
                   value={track.gainDb ?? 0}
                   label={'音频轨 ' + (index + 1) + ' 增益'}
                   disabled={track.locked}
+                  onPreview={(gainDb, completed) => onGainPreview(track.id, gainDb, completed)}
                   onCommit={(gainDb) => patchTrack('audio', track.id, { gainDb })}
                 />
                 <button

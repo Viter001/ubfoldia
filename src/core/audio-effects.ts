@@ -26,8 +26,8 @@ import type {
 export const MIN_AUDIO_SPLIT_SECONDS = 0.05;
 /** Gain floor; -60 dB is treated as silence and `null` in the model. */
 export const MIN_AUDIO_GAIN_DB = -60;
-/** Gain ceiling accepted by the schema and the sampler. */
-export const MAX_AUDIO_GAIN_DB = 6;
+/** Gain ceiling accepted by the schema and the sampler (+15 dB is about 5.62x). */
+export const MAX_AUDIO_GAIN_DB = 15;
 
 function finite(value: number, fallback = 0): number {
   return Number.isFinite(value) ? value : fallback;
@@ -37,7 +37,7 @@ function clamp(value: number, minimum: number, maximum: number): number {
   return Math.max(minimum, Math.min(maximum, value));
 }
 
-/** Clamps a decibel value to the supported -60 .. +6 range. */
+/** Clamps a decibel value to the supported -60 .. +15 range. */
 export function clampAudioDb(db: number): number {
   const value = finite(db);
   return clamp(value, MIN_AUDIO_GAIN_DB, MAX_AUDIO_GAIN_DB);
@@ -45,7 +45,7 @@ export function clampAudioDb(db: number): number {
 
 /**
  * Decibel -> linear gain. `null`, -Infinity and anything at or below -60 dB is
- * silence (0); +6 dB is about 2.0. Values above +6 are clamped.
+ * silence (0); +15 dB is about 5.62. Values above +15 are clamped.
  */
 export function dbToGain(db: number | null | undefined): number {
   if (db === null || db === undefined) return 0;

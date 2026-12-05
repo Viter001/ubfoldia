@@ -8,8 +8,11 @@ import {
   type Project,
 } from '../src/core/project.ts';
 import {
+  MAX_AUDIO_GAIN_DB,
+  MIN_AUDIO_GAIN_DB,
   MIN_AUDIO_SPLIT_SECONDS,
   canSplitAudioClip,
+  clampAudioDb,
   dbToGain,
   gainToDb,
   resolvePageGlobalAudio,
@@ -120,7 +123,151 @@ test('decibel helpers match the documented conversion table', () => {
   close(gainToDb(0.5)!, -6.0206, 1e-3);
   assert.equal(gainToDb(0), null);
   assert.equal(gainToDb(0.0005), null);
-  assert.equal(gainToDb(4), 6);
+  close(gainToDb(4)!, 20 * Math.log10(4), 1e-9);
+});
+
+test('gain ceiling is +15 dB across helpers, project schema and command schema', () => {
+  assert.equal(MAX_AUDIO_GAIN_DB, 15);
+  assert.equal(MIN_AUDIO_GAIN_DB, -60);
+  close(dbToGain(15), Math.pow(10, 15 / 20), 1e-9);
+  close(dbToGain(15), 5.623413251903491, 1e-9);
+  close(dbToGain(20), dbToGain(15), 1e-9);
+  close(dbToGain(Number.POSITIVE_INFINITY), dbToGain(15), 1e-9);
+  assert.equal(dbToGain(Number.NEGATIVE_INFINITY), 0);
+  assert.equal(dbToGain(Number.NaN), 0);
+  assert.equal(clampAudioDb(15), 15);
+  assert.equal(clampAudioDb(15.1), 15);
+  assert.equal(clampAudioDb(99), 15);
+  assert.equal(clampAudioDb(-60), -60);
+  assert.equal(clampAudioDb(-200), -60);
+  assert.equal(clampAudioDb(Number.NaN), 0);
+  close(gainToDb(Math.pow(10, 15 / 20))!, 15, 1e-9);
+  assert.equal(gainToDb(100), 15);
+
+  const levelClip = (gainDb: number) => ({
+    id: 'clip-level',
+    trackId: 'at-loud',
+    assetId: 'aud-bgm',
+    startAt: 0,
+    duration: 2,
+    offset: 0,
+    volume: 1,
+    loop: false,
+    enabled: true,
+    gainDb,
+  });
+  const loud = () => ({
+    schemaVersion: 1 as const,
+    id: 'loud-work',
+    name: '响度',
+    revision: 0,
+    width: 800,
+    height: 600,
+    startPageId: 'p1',
+    audioCues: [
+      {
+        id: 'cue-loud',
+        name: '响度',
+        channel: 'bgm' as const,
+        mode: 'play' as const,
+        assetId: 'aud-bgm',
+        volumeDb: 15,
+      },
+    ],
+    pages: [
+      {
+        id: 'p1',
+        name: 'P1',
+        position: { x: 0, y: 0 },
+        layers: [],
+        exits: [],
+        music: null,
+        voice: null,
+        transition: { type: 'none' as const, duration: 0.5 },
+        background: '#ffffff',
+        audioTracks: [{ id: 'at-loud', name: '大电平', muted: false, gainDb: 15 }],
+        audioClips: [levelClip(15)],
+      },
+    ],
+    assets: [audioAsset('aud-bgm')],
+  });
+
+  const valid = validateProject(loud());
+  assert.equal(valid.pages[0].audioTracks[0].gainDb, 15);
+  assert.equal(valid.pages[0].audioClips[0].gainDb, 15);
+  assert.equal(valid.audioCues[0].volumeDb, 15);
+
+  const overTrack = structuredClone(loud());
+  overTrack.pages[0].audioTracks[0].gainDb = 15.1;
+  assert.throws(() => validateProject(overTrack));
+  const overClip = structuredClone(loud());
+  overClip.pages[0].audioClips[0].gainDb = 15.1;
+  assert.throws(() => validateProject(overClip));
+  const overCue = structuredClone(loud());
+  overCue.audioCues[0].volumeDb = 15.1;
+  assert.throws(() => validateProject(overCue));
+
+  // Gain keyframes share one unbounded schema field (pan reuses it), so the
+  // sampler keeps clamping them to the new ceiling instead of rejecting them.
+  const keyed = clip({
+    gainDb: 0,
+    audioEffects: { gainKeyframes: [{ time: 0, value: 20 }] },
+  });
+  close(sampleAudioClip(keyed, 0).baseGain, dbToGain(15), 1e-9);
+  const panKeyed = clip({
+    gainDb: 0,
+    audioEffects: { panKeyframes: [{ time: 0, value: 0.5 }] },
+  });
+  close(sampleAudioClip(panKeyed, 0).pan, 0.5, 1e-9);
+
+  const service = makeService();
+  const pageId = addPage(service, 'A');
+  const trackId = service.project.pages[0].audioTracks[0].id;
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'audio',
+    trackId,
+    patch: { gainDb: 15 },
+  });
+  assert.equal(service.project.pages[0].audioTracks[0].gainDb, 15);
+  assert.throws(
+    () =>
+      service.execute({
+        type: 'track.patch',
+        pageId,
+        group: 'audio',
+        trackId,
+        patch: { gainDb: 15.1 },
+      }),
+    /INVALID_COMMAND/,
+  );
+
+  const clipId = service.execute({ type: 'audio.add', pageId, assetId: 'aud-bgm', at: 0 }).id!;
+  service.execute({ type: 'audio.patch', pageId, clipId, patch: { gainDb: 15 } });
+  assert.equal(service.project.pages[0].audioClips[0].gainDb, 15);
+  assert.throws(
+    () => service.execute({ type: 'audio.patch', pageId, clipId, patch: { gainDb: 15.1 } }),
+    /INVALID_COMMAND/,
+  );
+
+  const cueId = service.execute({
+    type: 'audioCue.add',
+    channel: 'bgm',
+    assetId: 'aud-bgm',
+    volumeDb: 15,
+  }).id!;
+  assert.equal(service.project.audioCues.find((cue) => cue.id === cueId)?.volumeDb, 15);
+  assert.throws(
+    () =>
+      service.execute({
+        type: 'audioCue.add',
+        channel: 'bgm',
+        assetId: 'aud-bgm',
+        volumeDb: 15.1,
+      }),
+    /INVALID_COMMAND/,
+  );
 });
 
 test('audioCue.add applies defaults and rejects invalid asset/channel combinations', () => {

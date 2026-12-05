@@ -37,19 +37,27 @@ try {
       sources = new WeakMap();
     const connect = AudioNode.prototype.connect;
     AudioNode.prototype.connect = function (...args) {
-      next.set(this, args[0]);
+      const outputs = next.get(this) ?? new Set();
+      outputs.add(args[0]);
+      next.set(this, outputs);
       if (this instanceof MediaElementAudioSourceNode) sources.set(this.mediaElement, this);
       return Reflect.apply(connect, this, args);
     };
     window.__effectiveGain = (element) => {
-      let level = element.volume;
-      let node = sources.get(element);
-      if (!node) return NaN;
-      while (node) {
+      function toMaster(node, level, seen) {
+        if (!node || seen.has(node)) return NaN;
         if (node instanceof GainNode) level *= node.gain.value;
-        node = next.get(node);
+        if (node instanceof DynamicsCompressorNode || node === node.context?.destination)
+          return level;
+        const path = new Set(seen).add(node);
+        // Meter branches end in a silent sink. Follow all connections so a
+        // tap added after the audible connection cannot replace that path.
+        const gains = [...(next.get(node) ?? [])]
+          .map((output) => toMaster(output, level, path))
+          .filter(Number.isFinite);
+        return gains.length ? Math.max(...gains) : NaN;
       }
-      return level;
+      return toMaster(sources.get(element), element.volume, new Set());
     };
     window.Audio = new Proxy(window.Audio, {
       construct(target, args) {

@@ -16,6 +16,7 @@ import type { Command, Layer, Page, Project } from '../core/project';
 import { AssetsPanel } from './AssetsPanel';
 import { LayersPanel } from './LayersPanel';
 import { AudioEffectsPanel } from './AudioEffectsPanel';
+import { AudioMixerPanel } from './AudioMixerPanel';
 import { EffectControlsPanel } from './EffectControlsPanel';
 import { PageCanvas } from './PageCanvas';
 import { PageInspector } from './PageInspector';
@@ -82,7 +83,7 @@ export function PageWorkspace({
   onOpenExternal?: (assetId: string) => void;
   onPlay: (assetId: string) => void;
   onStop: () => void;
-  onCommand: (command: Command) => void;
+  onCommand: (command: Command) => void | Promise<unknown>;
   /** Optional shared import lock/progress, wired by App when available. */
   importBusy?: boolean;
   importHint?: string;
@@ -308,7 +309,10 @@ export function PageWorkspace({
     if (id === 'page') return <PageInspector page={page} onCommand={onCommand} />;
     if (id === 'tools')
       return <PageToolsPanel activeTool={activeTool} onToolChange={setActiveTool} />;
-    if (id === 'mixer') return <div className="page-module-shell" data-testid="page-mixer-panel" />;
+    if (id === 'mixer')
+      return (
+        <AudioMixerPanel project={project} page={page} playback={playback} onCommand={onCommand} />
+      );
     // Unknown ids render nothing: the inspector must never stand in for a missing module.
     return null;
   }

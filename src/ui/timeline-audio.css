@@ -1,7 +1,7 @@
 /* Audio-specific timeline surface: global track rows, clip waveforms,
    fade-in/out handles and ramps, plus the solo switch and track fader. */
 
-/* --- Global audio rows (fixed above the local audio track scroller) --- */
+/* --- Global audio rows (first rows of the shared audio scroller) --- */
 .timeline-heads.audio {
   display: flex;
   flex-direction: column;
@@ -14,58 +14,83 @@
   overflow: hidden;
 }
 
-.timeline-global-heads {
-  flex: none;
-  position: relative;
-  z-index: 2;
-  background: var(--panel);
-}
-
+/* The two global rows share the local row language: same height, same 3px bar.
+   Two tight lines keep the title, monitor, overrides and collapse reachable in
+   the 150-188px head column. */
 .timeline-head-row.audio.global {
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: center;
-  gap: 1px;
-  padding: 2px 4px 1px 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: center;
+  justify-content: flex-start;
+  column-gap: 3px;
+  row-gap: 0;
+  padding: 1px 2px 1px 10px;
 }
 
-.timeline-head-row.audio.global::before {
-  display: none;
+.timeline-head-row.audio.global[data-channel='bgm']::before {
+  top: 0;
+  bottom: 0;
+  background: var(--track-bgm, var(--accent));
+}
+
+.timeline-head-row.audio.global[data-channel='ambience']::before {
+  top: 0;
+  bottom: 0;
+  background: var(--track-amb, var(--edge-branch, #399caa));
 }
 
 .timeline-head-row.audio.global.collapsed {
-  flex-direction: row;
-  align-items: center;
   justify-content: flex-start;
   gap: 5px;
+  padding-left: 10px;
 }
 
-.timeline-global-title-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.timeline-global-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-.timeline-global-dot.ambience {
-  background: var(--edge-branch, #399caa);
-}
-
-.timeline-head-row.audio.global.collapsed .timeline-global-dot {
+.timeline-head-row.audio.global.collapsed::before {
+  top: 0;
+  bottom: 0;
   background: var(--border-strong, var(--muted));
 }
 
-.timeline-global-name {
+.timeline-global-collapse {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.timeline-global-collapse:hover,
+.timeline-global-collapse:focus-visible {
+  background: var(--raised);
+  color: var(--text);
+  border-radius: 2px;
+}
+
+.timeline-global-collapse.wide {
+  order: 2;
   flex: 1;
   min-width: 0;
+  justify-content: flex-start;
+  height: auto;
+  align-self: stretch;
+}
+
+.timeline-global-caret {
+  font-size: 9px;
+}
+
+.timeline-global-name {
+  order: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
   padding: 0;
   border: 0;
   background: transparent;
@@ -92,19 +117,11 @@
 
 .timeline-head-row.audio.global.collapsed .timeline-global-name {
   flex: none;
-}
-
-.timeline-global-empty {
-  flex: 1;
-  min-width: 0;
-  color: var(--muted);
-  font-size: 9px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  max-width: calc(100% - 40px);
 }
 
 .timeline-global-listen {
+  order: 1;
   flex: none;
   width: 18px;
   height: 16px;
@@ -127,11 +144,39 @@
 }
 
 .timeline-global-overrides {
+  order: 10;
+  flex: 1 0 100%;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 2px;
   min-width: 0;
   overflow: hidden;
+}
+
+.timeline-head-row.audio.global.compact {
+  flex-wrap: nowrap;
+}
+
+.timeline-head-row.audio.global.compact .timeline-global-overrides {
+  order: 0;
+  flex: 0 0 auto;
+}
+
+.timeline-head-row.audio.global.compact .timeline-global-name {
+  flex: 1 1 0;
+  max-width: none;
+}
+
+.timeline-global-override-select {
+  flex: 0 0 auto;
+  width: 48px;
+  height: 17px;
+  padding: 0 2px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 9px;
 }
 
 .timeline-global-overrides button {
@@ -171,13 +216,6 @@
   font:
     9px/12px Consolas,
     monospace;
-}
-
-.timeline-global-lanes {
-  flex: none;
-  margin-right: 14px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--border);
 }
 
 .timeline-global-lane {
@@ -327,9 +365,9 @@
   outline-offset: 1px;
 }
 
-/* --- Audio track head: solo switch and compact dB fader --- */
+/* --- Audio track head: solo switch and compact dB chip --- */
 .timeline-head-row.audio:not(.global) {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-content: center;
   column-gap: 2px;
   row-gap: 0;
@@ -347,11 +385,55 @@
   opacity: 0.55;
 }
 
-.timeline-head-row.audio:not(.global) .timeline-fader {
-  order: 10;
-  flex: 1 0 100%;
-  justify-content: flex-end;
-  height: 14px;
+/* Compact dB value: horizontal drag previews, double click types an exact value. */
+.timeline-gain-chip {
+  flex: none;
+  min-width: 34px;
+  max-width: 46px;
+  height: 18px;
+  padding: 0 3px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--bg);
+  color: var(--text);
+  font:
+    9px/16px Consolas,
+    monospace;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.timeline-gain-chip:hover,
+.timeline-gain-chip:focus-visible {
+  border-color: var(--border-strong);
+  color: var(--accent);
+}
+
+.timeline-gain-chip.disabled,
+.timeline-gain-chip[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.timeline-gain-input {
+  flex: none;
+  width: 42px;
+  height: 18px;
+  padding: 0 2px;
+  box-sizing: border-box;
+  border: 1px solid var(--accent-border, var(--accent));
+  background: var(--bg);
+  color: var(--text);
+  font:
+    9px/16px Consolas,
+    monospace;
+  text-align: center;
 }
 
 .timeline-head-row.audio:not(.global) .timeline-track-arrows {
@@ -374,45 +456,14 @@
   background: var(--accent-soft);
 }
 
-.timeline-fader {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 1px;
-}
-
-.timeline-track-fader {
-  flex: none;
-  width: 38px;
-  min-width: 0;
-  height: 14px;
-  margin: 0 1px;
-  accent-color: var(--accent);
-}
-
-.timeline-fader-value {
-  flex: none;
-  width: 34px;
-  color: var(--muted);
-  font:
-    8px/1 Consolas,
-    monospace;
-  text-align: right;
-  white-space: nowrap;
-}
-
 .timeline-tools > button:disabled {
   opacity: 0.35;
   cursor: default;
 }
 
 @container timeline (max-width: 620px) {
-  .timeline-fader-value {
-    display: none;
-  }
-
-  .timeline-track-fader {
-    width: 30px;
+  .timeline-gain-chip {
+    min-width: 30px;
   }
 
   .timeline-global-overrides button {

@@ -11,8 +11,9 @@ import {
   resolvePageGlobalAudio,
   type GlobalAudioResolution,
 } from '../core/audio-effects';
+import type { GlobalChannelPreview } from './global-audio-preview';
 
-/** Height of one compact global-audio row; the lane and head use the same value. */
+/** Height of one compact audio row in the head and lane columns (base size). */
 export const GLOBAL_AUDIO_ROW_HEIGHT = 34;
 
 const CHANNEL_LABEL: Record<GlobalAudioChannel, string> = {
@@ -55,12 +56,15 @@ export function globalAudioConfigured(project: Project, page: Page): boolean {
   );
 }
 
-/** Pixel height reserved above the local audio tracks (one row when collapsed). */
-export function globalAudioAreaHeight(project: Project, page: Page): number {
-  return (
-    (globalAudioConfigured(project, page) ? GLOBAL_AUDIO_CHANNELS.length : 1) *
-    GLOBAL_AUDIO_ROW_HEIGHT
-  );
+/** Pixel height the global rows occupy inside the shared audio scroller. */
+export function globalAudioAreaHeight(
+  project: Project,
+  page: Page,
+  expanded = globalAudioConfigured(project, page),
+  rowHeight = GLOBAL_AUDIO_ROW_HEIGHT,
+): number {
+  const rows = expanded ? GLOBAL_AUDIO_CHANNELS.length : 1;
+  return rows * rowHeight;
 }
 
 /** UI copy for the effective source of one channel (direct/inherited/ambiguous/none). */
@@ -114,23 +118,27 @@ function overrideText(override: PageGlobalAudioOverride, duckDb: number): string
 }
 
 function PreviewToggle({
+  channel,
   enabled,
   onChange,
 }: {
+  channel: GlobalAudioChannel;
   enabled: boolean;
   onChange: (enabled: boolean) => void;
 }) {
+  const label = CHANNEL_LABEL[channel];
   return (
     <button
       type="button"
       className="timeline-global-listen"
       data-testid="timeline-global-preview"
-      aria-label={enabled ? '预览时静音全局音频' : '预览时监听全局音频'}
-      aria-pressed={!enabled}
+      data-channel={channel}
+      aria-label={enabled ? '预览时静音' + label : '预览时监听' + label}
+      aria-pressed={enabled}
       title={
         enabled
-          ? '预览时听全局音频（仅本机试听，不改作品数据）'
-          : '预览时静音全局音频（仅本机试听，不改作品数据）'
+          ? '预览时听' + label + '（仅本机试听，不改作品数据）'
+          : '预览时静音' + label + '（仅本机试听，不改作品数据）'
       }
       onClick={() => onChange(!enabled)}
     >
@@ -181,6 +189,9 @@ function GlobalAudioHead({
   previewEnabled,
   onPreviewEnabled,
   onFocusCue,
+  expanded,
+  onToggleExpanded,
+  rowHeight,
 }: {
   project: Project;
   page: Page;
@@ -189,6 +200,9 @@ function GlobalAudioHead({
   previewEnabled: boolean;
   onPreviewEnabled: (enabled: boolean) => void;
   onFocusCue: (cueId: string) => void;
+  expanded: boolean;
+  onToggleExpanded: () => void;
+  rowHeight: number;
 }) {
   const resolution = useMemo(
     () => resolvePageGlobalAudio(project, page.id, channel),
@@ -199,55 +213,71 @@ function GlobalAudioHead({
   const duckDb = clamp(slot.duckDb ?? -8, -40, 0);
   const cueId = globalAudioCueId(resolution);
   const label = CHANNEL_LABEL[channel];
+  const compact = rowHeight < 32;
+  function changeOverride(value: PageGlobalAudioOverride) {
+    if (value === override) return;
+    onCommand({
+      type: 'globalAudio.override',
+      pageId: page.id,
+      channel,
+      override: value,
+      ...(value === 'duck' ? { duckDb } : {}),
+    });
+  }
   return (
     <div
-      className="timeline-head-row audio global"
-      style={{ height: GLOBAL_AUDIO_ROW_HEIGHT }}
+      className={'timeline-head-row audio global ' + channel + (compact ? ' compact' : '')}
+      style={{ height: rowHeight }}
       data-testid="timeline-global-audio-head"
       data-channel={channel}
       data-override={override}
     >
-      <div className="timeline-global-title-row">
-        <span className={'timeline-global-dot ' + channel} aria-hidden="true" />
-        <button
-          type="button"
-          className="timeline-global-name"
-          disabled={!cueId}
-          title={cueId ? '在流程编排 → 音频视图中定位这张音频卡' : '当前通道没有可定位的音频卡'}
-          onClick={() => cueId && onFocusCue(cueId)}
-        >
-          {label}
-        </button>
-        <PreviewToggle enabled={previewEnabled} onChange={onPreviewEnabled} />
-      </div>
+      <button
+        type="button"
+        className="timeline-global-name"
+        disabled={!cueId}
+        title={cueId ? '在流程编排 → 音频视图中定位这张音频卡' : '当前通道没有可定位的音频卡'}
+        onClick={() => cueId && onFocusCue(cueId)}
+      >
+        {label}
+      </button>
+      <PreviewToggle channel={channel} enabled={previewEnabled} onChange={onPreviewEnabled} />
       <div className="timeline-global-overrides" role="group" aria-label={label + ' 单页覆写'}>
-        {OVERRIDES.map((item) => (
-          <button
-            type="button"
-            key={item.value}
-            aria-label={label + ' ' + item.label}
-            aria-pressed={override === item.value}
-            title={
-              item.value === 'duck'
-                ? '本页压低 ' + duckDb.toFixed(0) + ' dB'
-                : item.value === 'ignore'
-                  ? '本页忽略全局音频'
-                  : '跟随上一页/音频卡'
+        {compact ? (
+          <select
+            className="timeline-global-override-select"
+            aria-label={label + ' 单页覆写'}
+            value={override}
+            onChange={(event) =>
+              changeOverride(event.currentTarget.value as PageGlobalAudioOverride)
             }
-            onClick={() => {
-              if (item.value === override) return;
-              onCommand({
-                type: 'globalAudio.override',
-                pageId: page.id,
-                channel,
-                override: item.value,
-                ...(item.value === 'duck' ? { duckDb } : {}),
-              });
-            }}
           >
-            {item.label}
-          </button>
-        ))}
+            {OVERRIDES.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        ) : (
+          OVERRIDES.map((item) => (
+            <button
+              type="button"
+              key={item.value}
+              aria-label={label + ' ' + item.label}
+              aria-pressed={override === item.value}
+              title={
+                item.value === 'duck'
+                  ? '本页压低 ' + duckDb.toFixed(0) + ' dB'
+                  : item.value === 'ignore'
+                    ? '本页忽略全局音频'
+                    : '跟随上一页/音频卡'
+              }
+              onClick={() => changeOverride(item.value)}
+            >
+              {item.label}
+            </button>
+          ))
+        )}
         {override === 'duck' && (
           <DuckInput
             value={duckDb}
@@ -264,58 +294,91 @@ function GlobalAudioHead({
           />
         )}
       </div>
+      {channel === 'bgm' && (
+        <button
+          type="button"
+          className="timeline-global-collapse"
+          data-testid="timeline-global-audio-collapse-toggle"
+          aria-expanded={expanded}
+          aria-label="收起全局音轨"
+          title="收起全局音轨（仅界面状态）"
+          onClick={onToggleExpanded}
+        >
+          <span aria-hidden="true">▾</span>
+        </button>
+      )}
     </div>
   );
 }
 
-/** Left-side heads for the global BGM/ambience rows, fixed above local tracks. */
+/**
+ * Global BGM/ambience heads. They are the first two rows of the same audio
+ * column and scroll together with the local tracks; an unbound book collapses
+ * them into one lightweight row.
+ */
 export function TimelineGlobalAudioHeads({
   project,
   page,
   onCommand,
-  previewEnabled,
-  onPreviewEnabled,
+  preview,
+  onTogglePreview,
   onFocusCue,
+  expanded,
+  onToggleExpanded,
+  rowHeight,
 }: {
   project: Project;
   page: Page;
   onCommand: (command: Command) => void;
-  previewEnabled: boolean;
-  onPreviewEnabled: (enabled: boolean) => void;
+  preview: GlobalChannelPreview;
+  onTogglePreview: (channel: GlobalAudioChannel) => void;
   onFocusCue: (cueId: string) => void;
+  expanded: boolean;
+  onToggleExpanded: () => void;
+  rowHeight: number;
 }) {
-  const configured = globalAudioConfigured(project, page);
-  return (
-    <div
-      className="timeline-global-heads"
-      data-testid="timeline-global-audio-heads"
-      style={{ height: globalAudioAreaHeight(project, page) }}
-    >
-      {configured ? (
-        GLOBAL_AUDIO_CHANNELS.map((channel) => (
+  if (expanded)
+    return (
+      <>
+        {GLOBAL_AUDIO_CHANNELS.map((channel) => (
           <GlobalAudioHead
             key={channel}
             project={project}
             page={page}
             channel={channel}
             onCommand={onCommand}
-            previewEnabled={previewEnabled}
-            onPreviewEnabled={onPreviewEnabled}
+            previewEnabled={preview[channel]}
+            onPreviewEnabled={() => onTogglePreview(channel)}
             onFocusCue={onFocusCue}
+            expanded={expanded}
+            onToggleExpanded={onToggleExpanded}
+            rowHeight={rowHeight}
           />
-        ))
-      ) : (
-        <div
-          className="timeline-head-row audio global collapsed"
-          style={{ height: GLOBAL_AUDIO_ROW_HEIGHT }}
-          data-testid="timeline-global-audio-collapsed"
-        >
-          <span className="timeline-global-dot" aria-hidden="true" />
-          <span className="timeline-global-name static">全局音频</span>
-          <span className="timeline-global-empty">未配置</span>
-          <PreviewToggle enabled={previewEnabled} onChange={onPreviewEnabled} />
-        </div>
-      )}
+        ))}
+      </>
+    );
+  const configured = globalAudioConfigured(project, page);
+  return (
+    <div
+      className="timeline-head-row audio global collapsed"
+      style={{ height: rowHeight }}
+      data-testid="timeline-global-audio-collapsed"
+    >
+      <button
+        type="button"
+        className="timeline-global-collapse wide"
+        data-testid="timeline-global-audio-collapse-toggle"
+        aria-expanded={false}
+        title="展开全局 BGM 与环境音两行"
+        onClick={onToggleExpanded}
+      >
+        <span className="timeline-global-caret" aria-hidden="true">
+          ▸
+        </span>
+        <span className="timeline-global-name static">
+          {configured ? '全局音轨' : '全局音轨（未绑定）'}
+        </span>
+      </button>
     </div>
   );
 }
@@ -325,11 +388,13 @@ function GlobalAudioLane({
   page,
   channel,
   onFocusCue,
+  rowHeight,
 }: {
   project: Project;
   page: Page;
   channel: GlobalAudioChannel;
   onFocusCue: (cueId: string) => void;
+  rowHeight: number;
 }) {
   const resolution = useMemo(
     () => resolvePageGlobalAudio(project, page.id, channel),
@@ -352,7 +417,7 @@ function GlobalAudioLane({
   return (
     <div
       className={'timeline-global-lane ' + channel}
-      style={{ height: GLOBAL_AUDIO_ROW_HEIGHT }}
+      style={{ height: rowHeight }}
       data-testid="timeline-global-audio-lane"
       data-channel={channel}
       data-cue-id={cueId ?? undefined}
@@ -375,43 +440,48 @@ function GlobalAudioLane({
   );
 }
 
-/** Right-side global audio lanes, fixed above the scrollable local audio rows. */
+/** Right-side global audio lanes, leading the same scrollable audio rows. */
 export function TimelineGlobalAudioLanes({
   project,
   page,
   onFocusCue,
+  expanded,
+  rowHeight,
 }: {
   project: Project;
   page: Page;
   onFocusCue: (cueId: string) => void;
+  expanded: boolean;
+  rowHeight: number;
 }) {
-  const configured = globalAudioConfigured(project, page);
-  return (
-    <div
-      className="timeline-global-lanes"
-      data-testid="timeline-global-audio-lanes"
-      style={{ height: globalAudioAreaHeight(project, page) }}
-    >
-      {configured ? (
-        GLOBAL_AUDIO_CHANNELS.map((channel) => (
+  if (expanded)
+    return (
+      <>
+        {GLOBAL_AUDIO_CHANNELS.map((channel) => (
           <GlobalAudioLane
             key={channel}
             project={project}
             page={page}
             channel={channel}
             onFocusCue={onFocusCue}
+            rowHeight={rowHeight}
           />
-        ))
-      ) : (
-        <div
-          className="timeline-global-lane collapsed"
-          style={{ height: GLOBAL_AUDIO_ROW_HEIGHT }}
-          data-testid="timeline-global-audio-lane"
-        >
-          <span className="timeline-global-source static">无全局配乐</span>
-          <span className="timeline-global-meta">在流程音频视图新建卡片后同步</span>
-        </div>
-      )}
+        ))}
+      </>
+    );
+  const configured = globalAudioConfigured(project, page);
+  return (
+    <div
+      className="timeline-global-lane collapsed"
+      style={{ height: rowHeight }}
+      data-testid="timeline-global-audio-lane"
+    >
+      <span className="timeline-global-source static">
+        {configured ? '全局音轨（已收起）' : '无全局配乐'}
+      </span>
+      <span className="timeline-global-meta">
+        {configured ? '点左侧行头展开' : '在流程音频视图新建卡片后同步'}
+      </span>
     </div>
   );
 }

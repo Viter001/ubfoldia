@@ -10,13 +10,30 @@ import {
   timelineSplitState,
 } from '../src/ui/PageTimeline.tsx';
 import { commitDuckDbDraft, focusAudioCue } from '../src/ui/TimelineGlobalAudio.tsx';
-import { setGlobalAudioPreviewEnabled } from '../src/ui/global-audio-preview.ts';
+import {
+  setAllGlobalChannelPreview,
+  setGlobalAudioPreviewEnabled,
+} from '../src/ui/global-audio-preview.ts';
 import { computeClipGesturePreview, type Gesture } from '../src/ui/timeline-gestures.ts';
 import {
   audioCueCenter,
   clampAudioCuePatch,
   mergeAudioFlowNodes,
 } from '../src/ui/audio-flow-model.ts';
+import {
+  formatGainDb,
+  gainDbToPosition,
+  parseGainDbDraft,
+  positionToGainDb,
+} from '../src/ui/AudioGainControl.tsx';
+import { AudioMixerPanel } from '../src/ui/AudioMixerPanel.tsx';
+import { AudioEffectsPanel } from '../src/ui/AudioEffectsPanel.tsx';
+import {
+  changedTrackGains,
+  pageAudioTopologySignature,
+  pageTrackGains,
+  type PagePlayback,
+} from '../src/ui/usePagePlayback.ts';
 
 const audio: Asset = {
   id: 'audio-timeline',
@@ -192,7 +209,11 @@ test('clip fade ramps, corner handles and track solo/fader render from audio eff
   assert.match(html, /aria-label="关闭独奏音频轨 1" aria-pressed="true"/);
   assert.match(html, /aria-label="音频轨 1 增益"/);
   assert.match(html, /aria-valuetext="-6.0 dB"/);
-  assert.match(html, /value="-6"/);
+  // M1.3 replaces the head's permanent horizontal range with a compact dB chip.
+  assert.match(html, /data-testid="timeline-track-gain"/);
+  assert.match(html, /data-gain-db="-6"/);
+  assert.doesNotMatch(html, /class="timeline-track-fader"/);
+  assert.doesNotMatch(html, /type="range"/);
 });
 
 test('the split button only enables when the playhead leaves 0.05s on both sides', () => {
@@ -379,4 +400,275 @@ test('jump and preview session events expose the runtime contract', () => {
     if (originalWindow === undefined) Reflect.deleteProperty(globalThis, 'window');
     else (globalThis as { window?: unknown }).window = originalWindow;
   }
+});
+
+// --- M1.3B: segmented fader scale, compact track gain, standard global rows, mixer ---
+
+function playbackStub(overrides: Partial<PagePlayback> = {}): PagePlayback {
+  return {
+    time: 2,
+    duration: 10,
+    playing: false,
+    rate: 1,
+    audioNotice: null,
+    clearAudioNotice: noop,
+    seek: noop,
+    togglePlay: noop,
+    pause: noop,
+    step: noop,
+    setRate: noop,
+    readMeter: () => 0,
+    setTrackGainPreview: noop,
+    ...overrides,
+  };
+}
+
+test('the PR fader scale places the printed stops on equal segments', () => {
+  const stops = [15, 6, 0, -6, -12, -24, -48, -60];
+  assert.equal(positionToGainDb(0), 15);
+  assert.equal(positionToGainDb(1), -60);
+  assert.equal(positionToGainDb(-0.5), 15);
+  assert.equal(positionToGainDb(1.5), -60);
+  assert.ok(Math.abs(gainDbToPosition(0) - 2 / 7) < 1e-9, '0 dB sits two segments down');
+  for (let index = 1; index < stops.length; index += 1) {
+    assert.ok(
+      gainDbToPosition(stops[index]) > gainDbToPosition(stops[index - 1]),
+      'lower dB must sit further down: ' + stops[index],
+    );
+  }
+  for (const db of stops) {
+    assert.ok(Math.abs(positionToGainDb(gainDbToPosition(db)) - db) < 1e-9, 'roundtrip ' + db);
+  }
+});
+
+test('gain text keeps -Infinity semantics and ignores empty or invalid drafts', () => {
+  assert.equal(parseGainDbDraft('-∞', 3), -60);
+  assert.equal(parseGainDbDraft('−∞', 3), -60);
+  assert.equal(parseGainDbDraft('-inf', 3), -60);
+  assert.equal(parseGainDbDraft('', 3), 3);
+  assert.equal(parseGainDbDraft('  ', 3), 3);
+  assert.equal(parseGainDbDraft('-', 3), 3);
+  assert.equal(parseGainDbDraft('abc', 3), 3);
+  assert.equal(parseGainDbDraft('6.5', 0), 6.5);
+  assert.equal(parseGainDbDraft('+6.5', 0), 6.5);
+  assert.equal(parseGainDbDraft('20', 0), 15);
+  assert.equal(parseGainDbDraft('-100', 0), -60);
+  assert.equal(formatGainDb(-60), '-∞');
+  assert.equal(formatGainDb(0), '0.0');
+  assert.equal(formatGainDb(6), '+6.0');
+  assert.equal(formatGainDb(-12.44), '-12.4');
+});
+
+test('global audio heads and lanes live inside the shared audio scrollers', () => {
+  const { service, pageId } = sampleWithClip();
+  const cueId = service.execute({
+    type: 'audioCue.add',
+    channel: 'bgm',
+    assetId: audio.id,
+    name: '森林夜曲',
+    id: 'cue-scroll',
+  }).id!;
+  service.execute({ type: 'globalAudio.assign', pageIds: [pageId], channel: 'bgm', cueId });
+  const html = render(service, service.project.pages[0]);
+  const scrollAt = html.indexOf('timeline-heads-scroll');
+  const globalHeadAt = html.indexOf('data-testid="timeline-global-audio-head"');
+  const localHeadAt = html.indexOf('data-testid="timeline-audio-track-head"');
+  assert.ok(scrollAt > 0 && globalHeadAt > scrollAt, 'global heads join the audio head scroller');
+  assert.ok(localHeadAt > globalHeadAt, 'global heads precede local heads');
+  const lanesAt = html.indexOf('timeline-audio-lanes');
+  const globalLaneAt = html.indexOf('data-testid="timeline-global-audio-lane"');
+  const localLaneAt = html.indexOf('data-testid="timeline-audio-track"');
+  assert.ok(lanesAt > 0 && globalLaneAt > lanesAt, 'global lanes join the audio lane scroller');
+  assert.ok(localLaneAt > globalLaneAt, 'global lanes precede local lanes');
+  assert.doesNotMatch(html, /timeline-global-heads/);
+  assert.doesNotMatch(html, /timeline-global-lanes/);
+  assert.match(html, /timeline-global-audio-collapse-toggle[^>]*aria-expanded="true"/);
+});
+
+test('an unbound global area collapses to one row and expands without dirtying the project', () => {
+  const { service } = sampleWithClip();
+  const page = service.project.pages[0];
+  const revision = service.project.revision;
+  const html = render(service, page);
+  assert.match(html, /data-testid="timeline-global-audio-collapsed"/);
+  assert.match(
+    html,
+    /data-testid="timeline-global-audio-collapse-toggle"[^>]*aria-expanded="false"/,
+  );
+  assert.match(html, /全局音轨（未绑定）/);
+  assert.doesNotMatch(html, /data-testid="timeline-global-audio-head"/);
+  assert.equal(service.project.revision, revision);
+});
+
+test('the mixer renders PR channel strips with faders, meters and a read-only master', () => {
+  const { service, pageId } = sampleWithClip();
+  const initial = service.project.pages[0];
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'audio',
+    trackId: initial.audioTracks[0].id,
+    patch: { gainDb: -6 },
+  });
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'audio',
+    trackId: initial.audioTracks[2].id,
+    patch: { locked: true },
+  });
+  const page = service.project.pages[0];
+  const html = renderToStaticMarkup(
+    React.createElement(AudioMixerPanel, {
+      project: service.project,
+      page,
+      playback: playbackStub(),
+      onCommand: noop,
+    }),
+  );
+  assert.match(html, /data-testid="page-mixer-panel"/);
+  assert.equal((html.match(/data-testid="mixer-track"/g) ?? []).length, page.audioTracks.length);
+  assert.match(
+    html,
+    new RegExp('data-testid="mixer-track" data-track-id="' + page.audioTracks[0].id + '"'),
+  );
+  assert.match(html, /data-testid="mixer-track-fader"/);
+  assert.match(html, /data-testid="mixer-track-gain-input"/);
+  assert.match(html, /aria-valuenow="-6"/);
+  assert.match(html, /aria-valuetext="-6.0 dB"/);
+  assert.match(html, /data-testid="mixer-master"/);
+  assert.match(html, /data-testid="mixer-meter" data-peak="0"/);
+  assert.match(html, /class="mixer-strip-meter-fill"/);
+  // A locked track keeps its strip but refuses the fader and the exact input.
+  const lockedAt = html.indexOf('data-track-id="' + page.audioTracks[2].id + '"');
+  const lockedChunk = html.slice(lockedAt, html.indexOf('data-testid="mixer-master"'));
+  assert.match(lockedChunk, /data-testid="mixer-track-fader"[^>]*aria-disabled="true"/);
+  assert.match(lockedChunk, /data-testid="mixer-track-gain-input"[^>]*disabled/);
+  // No global strips until the book owns a cue.
+  assert.doesNotMatch(html, /data-testid="mixer-global-track"/);
+});
+
+test('the mixer exposes the per-channel override, monitor and source label', () => {
+  setAllGlobalChannelPreview(true);
+  const { service, pageId } = sampleWithClip();
+  const cueId = service.execute({
+    type: 'audioCue.add',
+    channel: 'bgm',
+    assetId: audio.id,
+    name: '混音配乐',
+    id: 'cue-mixer',
+    volumeDb: 15,
+  }).id!;
+  service.execute({ type: 'globalAudio.assign', pageIds: [pageId], channel: 'bgm', cueId });
+  service.execute({
+    type: 'globalAudio.override',
+    pageId,
+    channel: 'bgm',
+    override: 'duck',
+    duckDb: -10,
+  });
+  const page = service.project.pages[0];
+  const html = renderToStaticMarkup(
+    React.createElement(AudioMixerPanel, {
+      project: service.project,
+      page,
+      playback: playbackStub({ playing: true }),
+      onCommand: noop,
+    }),
+  );
+  assert.equal((html.match(/data-testid="mixer-global-track"/g) ?? []).length, 2);
+  assert.match(html, /data-testid="mixer-global-track" data-channel="bgm"/);
+  assert.match(html, /data-testid="mixer-global-track" data-channel="ambience"/);
+  assert.match(
+    html,
+    /<select[^>]*data-testid="mixer-global-override"|<select[^>]*aria-label="全局 BGM 覆写"/,
+  );
+  assert.match(html, /<option value="follow"/);
+  assert.match(html, /<option value="duck" selected=""/);
+  assert.match(html, /<option value="ignore"/);
+  assert.match(html, /data-testid="mixer-global-monitor"[^>]*aria-pressed="true"/);
+  assert.match(html, /value="-10/);
+  assert.match(html, /来自流程音频卡/);
+  assert.match(html, /data-testid="mixer-meter"/);
+});
+
+test('the local mix signature separates hot gain moves from clip and M/S rebuilds', () => {
+  const { service, pageId, clipId } = sampleWithClip();
+  const first = service.project.pages[0];
+  const topology = pageAudioTopologySignature(first);
+  const gains = pageTrackGains(first);
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'audio',
+    trackId: first.audioTracks[0].id,
+    patch: { gainDb: 6 },
+  });
+  const moved = service.project.pages[0];
+  assert.equal(pageAudioTopologySignature(moved), topology, 'a pure gain move must not rebuild');
+  assert.deepEqual(changedTrackGains(gains, pageTrackGains(moved)), [
+    { trackId: first.audioTracks[0].id, gainDb: 6 },
+  ]);
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'audio',
+    trackId: first.audioTracks[0].id,
+    patch: { name: '改名' },
+  });
+  assert.equal(
+    pageAudioTopologySignature(service.project.pages[0]),
+    topology,
+    'names and locks never rebuild audio',
+  );
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'audio',
+    trackId: first.audioTracks[0].id,
+    patch: { muted: true },
+  });
+  assert.notEqual(pageAudioTopologySignature(service.project.pages[0]), topology);
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'audio',
+    trackId: first.audioTracks[0].id,
+    patch: { muted: false },
+  });
+  service.execute({ type: 'audio.patch', pageId, clipId, patch: { duration: 3 } });
+  assert.notEqual(
+    pageAudioTopologySignature(service.project.pages[0]),
+    topology,
+    'clip edits still restart local voices',
+  );
+});
+
+test('the clip gain envelope and cue cards share the +15 dB ceiling', () => {
+  const { service, clipId } = sampleWithClip();
+  const page = service.project.pages[0];
+  const clip = page.audioClips.find((item) => item.id === clipId)!;
+  service.execute({ type: 'audio.patch', pageId: page.id, clipId, patch: { gainDb: 12 } });
+  const patched = service.project.pages[0];
+  const nextClip = patched.audioClips.find((item) => item.id === clipId)!;
+  const html = renderToStaticMarkup(
+    React.createElement(AudioEffectsPanel, {
+      clip: nextClip,
+      track: patched.audioTracks[0],
+      name: '森林夜曲.mp3',
+      time: 2,
+      seek: noop,
+      patch: noop,
+      remove: noop,
+      play: noop,
+      stop: noop,
+    }),
+  );
+  assert.match(html, /aria-label="音量推子" type="range" min="-60" max="15"/);
+  assert.match(html, /增益（dB）/);
+  assert.match(html, /max="15"/);
+  assert.match(html, /data-testid="timeline-audio-controls"/);
+  assert.equal(clampAudioCuePatch({ volumeDb: 20 }).volumeDb, 15);
+  assert.equal(clampAudioCuePatch({ volumeDb: -100 }).volumeDb, -60);
+  assert.equal(clip.gainDb ?? 0, 0, 'the stored snapshot stays untouched by SSR');
 });

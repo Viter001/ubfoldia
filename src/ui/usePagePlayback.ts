@@ -2,15 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Page, Project } from '../core/project';
 import { PAGE_TIME_LIMIT } from '../core/project';
 import { roundMilliseconds } from '../core/timeline-model';
-import {
-  AudioPlaybackEngine,
-  GLOBAL_AUDIO_PREVIEW_ALIAS,
-  GLOBAL_AUDIO_PREVIEW_EVENT,
-  GLOBAL_AUDIO_PREVIEW_TOGGLE_EVENT,
-  globalAudioPreviewEnabled,
-} from '../player/audio-engine';
+import { AudioPlaybackEngine, type AudioMeterSource } from '../player/audio-engine';
 import { assetURL } from './api';
-import { readGlobalAudioPreviewEnabled } from './global-audio-preview';
+import {
+  GLOBAL_AUDIO_PREVIEW_CHANNELS,
+  readGlobalChannelPreview,
+  subscribeGlobalChannelPreview,
+} from './global-audio-preview';
 import { hasWorkbenchModal } from './shortcut-routing';
 import { matchesShortcut } from './shortcuts';
 import { clamp, timelineExtent } from './timeline-scale';
@@ -18,17 +16,42 @@ import { clamp, timelineExtent } from './timeline-scale';
 export const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4] as const;
 export type PlaybackRate = (typeof PLAYBACK_RATES)[number];
 
-/** Compact signature of the live local mix: mute, solo and the track fader. */
-function pageAudioMixSignature(page: Page): string {
+/** Live per-track fader values keyed by track id. */
+export type TrackGainMap = Record<string, number>;
+
+/**
+ * Structural signature of one page's local mix: clips plus the mute/solo
+ * topology. Pure gain moves, locks and names are deliberately excluded so a
+ * fader drag can hot-update the running graph instead of restarting it.
+ */
+export function pageAudioTopologySignature(page: Page): string {
   return JSON.stringify({
     tracks: page.audioTracks.map((track) => ({
       id: track.id,
       muted: track.muted === true,
       solo: track.solo === true,
-      gainDb: track.gainDb ?? 0,
     })),
     clips: page.audioClips,
+    music: page.music,
+    voice: page.voice,
   });
+}
+
+/** Current fader values, for the gain-only diff between two snapshots. */
+export function pageTrackGains(page: Page): TrackGainMap {
+  return Object.fromEntries(page.audioTracks.map((track) => [track.id, track.gainDb ?? 0]));
+}
+
+/** Track gains that changed between two snapshots, in track order. */
+export function changedTrackGains(
+  previous: TrackGainMap,
+  next: TrackGainMap,
+): Array<{ trackId: string; gainDb: number }> {
+  const changed: Array<{ trackId: string; gainDb: number }> = [];
+  for (const trackId of Object.keys(next)) {
+    if (previous[trackId] !== next[trackId]) changed.push({ trackId, gainDb: next[trackId] });
+  }
+  return changed;
 }
 
 /** Compact signature of the global cards and this page's override slot. */
@@ -65,6 +88,17 @@ export type PagePlayback = {
   pause: () => void;
   step: (deltaSeconds: number) => void;
   setRate: (rate: PlaybackRate) => void;
+  /** Peak linear amplitude of one mixer meter; 0 while idle or HTMLAudio-only. */
+  readMeter: (source: AudioMeterSource) => number;
+  /**
+   * Live fader preview for one local track (no project write) while a mixer or
+   * head drag is in flight; `null` restores the stored value.
+   */
+  setTrackGainPreview: (
+    trackId: string,
+    gainDb: number | null,
+    completed?: { expected: number; keepGain: boolean },
+  ) => void;
 };
 
 /**
@@ -100,21 +134,29 @@ export function usePagePlayback({
   durationRef.current = duration;
   const onTimeRef = useRef(onTime);
   onTimeRef.current = onTime;
+  const pageRef = useRef(page);
+  pageRef.current = page;
 
   const engineRef = useRef<AudioPlaybackEngine | null>(null);
-  const audioMixRef = useRef<{
+  const mixRef = useRef<{
     pageId: string;
-    global: string;
-    tracks: string;
+    topology: string;
+    gains: TrackGainMap;
   } | null>(null);
-  const globalPreviewRef = useRef(readGlobalAudioPreviewEnabled());
+  /** Last global-card signature, so a fader move never re-schedules a global voice. */
+  const globalSignatureRef = useRef<string | null>(null);
+  /** Previews are dropped on commit, cancel, page switch and unmount. */
+  const gainPreviewRef = useRef<Map<string, number>>(new Map());
   const getAudioEngine = useCallback(() => {
     if (!engineRef.current) {
-      engineRef.current = new AudioPlaybackEngine({
+      const engine = new AudioPlaybackEngine({
         resolveAssetUrl: assetURL,
         onError: (message) => setAudioNotice(message),
       });
-      engineRef.current.setGlobalAudioEnabled(globalPreviewRef.current);
+      const preview = readGlobalChannelPreview();
+      for (const channel of GLOBAL_AUDIO_PREVIEW_CHANNELS)
+        engine.setGlobalChannelPreviewEnabled(channel, preview[channel]);
+      engineRef.current = engine;
     }
     return engineRef.current;
   }, []);
@@ -122,6 +164,9 @@ export function usePagePlayback({
   useEffect(() => {
     setPlaying(false);
     setAudioNotice(null);
+    gainPreviewRef.current.clear();
+    mixRef.current = null;
+    globalSignatureRef.current = null;
     engineRef.current?.stopAll();
   }, [project.id, page.id]);
 
@@ -132,28 +177,17 @@ export function usePagePlayback({
     };
   }, []);
 
-  // The timeline's "listen to the global track" switch is a session event so the
-  // transport can keep one hook instance while the timeline header re-renders.
+  // The timeline heads and the mixer strips observe one authoring-only session
+  // state, so a channel switch never writes the project or cuts the other channel.
   useEffect(() => {
-    globalPreviewRef.current = readGlobalAudioPreviewEnabled();
-    if (typeof window === 'undefined') return;
-    const apply = (enabled: boolean | null) => {
-      if (enabled === null) return;
-      globalPreviewRef.current = enabled;
-      engineRef.current?.setGlobalAudioEnabled(enabled);
-    };
-    const onPreview = (event: Event) =>
-      apply(globalAudioPreviewEnabled((event as CustomEvent).detail));
-    const onToggle = () => apply(!globalPreviewRef.current);
-    window.addEventListener(GLOBAL_AUDIO_PREVIEW_EVENT, onPreview);
-    window.addEventListener(GLOBAL_AUDIO_PREVIEW_ALIAS, onPreview);
-    window.addEventListener(GLOBAL_AUDIO_PREVIEW_TOGGLE_EVENT, onToggle);
-    return () => {
-      window.removeEventListener(GLOBAL_AUDIO_PREVIEW_EVENT, onPreview);
-      window.removeEventListener(GLOBAL_AUDIO_PREVIEW_ALIAS, onPreview);
-      window.removeEventListener(GLOBAL_AUDIO_PREVIEW_TOGGLE_EVENT, onToggle);
-    };
-  }, []);
+    if (!enabled) return;
+    return subscribeGlobalChannelPreview((state) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      for (const channel of GLOBAL_AUDIO_PREVIEW_CHANNELS)
+        engine.setGlobalChannelPreviewEnabled(channel, state[channel]);
+    });
+  }, [enabled]);
 
   useEffect(() => {
     if (!enabled || !playing) return;
@@ -161,19 +195,24 @@ export function usePagePlayback({
     const from = timeRef.current >= total ? 0 : timeRef.current;
     if (from === 0 && timeRef.current >= total) onTimeRef.current(0);
     const audio = getAudioEngine();
+    const preview = readGlobalChannelPreview();
+    for (const channel of GLOBAL_AUDIO_PREVIEW_CHANNELS)
+      audio.setGlobalChannelPreviewEnabled(channel, preview[channel]);
     audio.setProject(project);
-    audio.setGlobalAudioEnabled(globalPreviewRef.current);
     audio.startPage(project, page, {
       from,
       rate,
       inheritedGlobal: true,
-      includeGlobal: globalPreviewRef.current,
     });
-    audioMixRef.current = {
+    for (const [trackId, db] of gainPreviewRef.current) audio.setLocalTrackGain(trackId, db);
+    mixRef.current = {
       pageId: page.id,
-      global: projectGlobalAudioSignature(project),
-      tracks: pageAudioMixSignature(page),
+      topology: pageAudioTopologySignature(page),
+      gains: pageTrackGains(page),
     };
+    // startPage already applied these cards; remember them so the first mix pass
+    // never schedules the global voices a second time.
+    globalSignatureRef.current = projectGlobalAudioSignature(project);
     const started = performance.now();
     let frame = 0;
     const tick = (now: number) => {
@@ -197,33 +236,64 @@ export function usePagePlayback({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, playing, rate, project.id, page.id]);
 
-  // While the clock runs, keep the engine pointed at the latest snapshots and
-  // push mute/solo/fader or global-card edits through without restarting the
-  // transport. Local clips restart at the current page time only for mix edits.
+  // While the clock runs, keep the engine pointed at the latest snapshots. A clip
+  // or M/S topology change restarts the local voices at the current page time;
+  // pure fader moves hot-update the shared bus without a restart or a seek.
   useEffect(() => {
     if (!enabled || !playing) return;
     const audio = engineRef.current;
     if (!audio) return;
     const global = projectGlobalAudioSignature(project);
-    const tracks = pageAudioMixSignature(page);
-    const previous = audioMixRef.current;
+    const topology = pageAudioTopologySignature(page);
+    const gains = pageTrackGains(page);
+    const previous = mixRef.current;
     if (!previous || previous.pageId !== page.id) {
       // A page/project switch is handled by the play-start effect; do not
       // resurrect the previous page's audio from this update pass.
-      audioMixRef.current = { pageId: page.id, global, tracks };
+      mixRef.current = { pageId: page.id, topology, gains };
       return;
     }
     audio.setProject(project);
-    if (previous.tracks !== tracks) {
+    if (previous.topology !== topology) {
       audio.startLocal(page, timeRef.current, rate);
+      for (const [trackId, db] of gainPreviewRef.current) audio.setLocalTrackGain(trackId, db);
+    } else {
+      for (const change of changedTrackGains(previous.gains, gains))
+        if (!gainPreviewRef.current.has(change.trackId))
+          audio.setLocalTrackGain(change.trackId, change.gainDb);
     }
-    if (previous.tracks !== tracks || previous.global !== global) {
+    // Global cards and the page override slot ride their own signature so a
+    // fader move never re-schedules a global voice.
+    if (previous.topology !== topology || globalSignatureRef.current !== global) {
       audio.reapplyGlobal(project, page);
     }
-    audioMixRef.current = { pageId: page.id, global, tracks };
+    globalSignatureRef.current = global;
+    mixRef.current = { pageId: page.id, topology, gains };
     // The clock and engine refs are intentionally read live; only real snapshot
     // or mix changes should re-settle the audio graph.
   }, [enabled, playing, project, page, rate]);
+
+  const setTrackGainPreview = useCallback<PagePlayback['setTrackGainPreview']>(
+    (trackId, gainDb, completed) => {
+      if (gainDb === null) {
+        const active = gainPreviewRef.current.get(trackId);
+        if (active === undefined || (completed && active !== completed.expected)) return;
+        gainPreviewRef.current.delete(trackId);
+        if (completed?.keepGain) return;
+        const track = pageRef.current.audioTracks.find((item) => item.id === trackId);
+        engineRef.current?.setLocalTrackGain(trackId, track?.gainDb ?? 0);
+        return;
+      }
+      gainPreviewRef.current.set(trackId, gainDb);
+      engineRef.current?.setLocalTrackGain(trackId, gainDb);
+    },
+    [],
+  );
+
+  const readMeter = useCallback(
+    (source: AudioMeterSource) => engineRef.current?.readMeter(source) ?? 0,
+    [],
+  );
 
   const pause = useCallback(() => {
     setPlaying(false);
@@ -308,5 +378,7 @@ export function usePagePlayback({
     pause,
     step,
     setRate,
+    readMeter,
+    setTrackGainPreview,
   };
 }

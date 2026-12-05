@@ -11,6 +11,7 @@ import './effects.css';
 import './page-canvas.css';
 import './page-tools.css';
 import './shortcut-settings.css';
+import './audio-mixer.css';
 
 applyTheme(loadTheme());
 createRoot(document.getElementById('root')!).render(

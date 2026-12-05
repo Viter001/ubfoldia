@@ -1,4 +1,9 @@
-import { dbToGain, resolvePageGlobalAudio, sampleAudioClip } from '../core/audio-effects';
+import {
+  clampAudioDb,
+  dbToGain,
+  resolvePageGlobalAudio,
+  sampleAudioClip,
+} from '../core/audio-effects';
 import type {
   AudioClip,
   AudioCue,
@@ -45,6 +50,35 @@ export type GlobalChannelSnapshot = {
   gainDb: number | null;
 };
 
+/**
+ * Address of one mixer meter: a local track bus, one persistent global channel
+ * bus, or the main output after the limiter. A HTMLAudio-only session has no
+ * analysers, so every reading is 0 (the UI shows an idle meter).
+ */
+export type AudioMeterSource =
+  | { kind: 'track'; trackId: string }
+  | { kind: 'global'; channel: GlobalAudioChannel }
+  | { kind: 'master' };
+
+/** Time constant for a live fader move; fast enough to feel immediate. */
+const FADER_SMOOTH_SECONDS = 0.03;
+/** Time constant for the editor-only per-channel preview mute. */
+const CHANNEL_SMOOTH_SECONDS = 0.02;
+/** Analyser window used by the mixer meters (about 46 ms at 44.1 kHz). */
+const METER_FFT_SIZE = 2048;
+const PEAK_CURVE_RANGE = 4;
+const PEAK_KNEE = 0.9;
+const PEAK_CURVE_POINTS = 1025;
+const masterPeakCurve = Float32Array.from({ length: PEAK_CURVE_POINTS }, (_, index) => {
+  // A WaveShaper's input spans [-1, 1]. The paired gain maps overshoots in
+  // [-4, 4] into that domain while the curve preserves the original low levels.
+  const sample = ((2 * index) / (PEAK_CURVE_POINTS - 1) - 1) * PEAK_CURVE_RANGE;
+  const magnitude = Math.abs(sample);
+  if (magnitude <= PEAK_KNEE) return sample;
+  const margin = 1 - PEAK_KNEE;
+  return Math.sign(sample) * (1 - margin * Math.exp((PEAK_KNEE - magnitude) / margin));
+});
+
 type Ramp = { from: number; to: number; start: number; duration: number };
 
 type WebNodes = {
@@ -53,7 +87,19 @@ type WebNodes = {
   extraNodes: AudioNode[];
   panner: StereoPannerNode | null;
   clipGain: GainNode;
-  trackGain: GainNode;
+};
+
+/**
+ * One persistent bus: the audio gain plus channel meter taps. The taps split
+ * left/right so an anti-phase stereo source cannot cancel itself in the meter;
+ * their outputs end in a shared silent sink that keeps them processed. When a
+ * splitter is unavailable the bus falls back to one in-path analyser.
+ */
+type MeterBus = {
+  gain: GainNode;
+  taps: Array<{ analyser: AnalyserNode; buffer: Float32Array<ArrayBuffer> }>;
+  /** Extra nodes owned by the bus (the channel splitter / fallback analyser). */
+  extra: AudioNode[];
 };
 
 type Voice = {
@@ -68,6 +114,8 @@ type Voice = {
   rate: number;
   clip: AudioClip | null;
   trackGainDb: number;
+  /** Global channel owning this voice; null for local clips and one-shots. */
+  channel: GlobalAudioChannel | null;
   /** Page-local second at which the voice must stop, if finite. */
   endPageTime: number | null;
   /** Wall-clock second at which a global fade-out finishes. */
@@ -205,6 +253,15 @@ export class AudioPlaybackEngine {
   private page: Page | null = null;
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
+  private limiter: DynamicsCompressorNode | null = null;
+  private peakScale: GainNode | null = null;
+  private peakShaper: WaveShaperNode | null = null;
+  private masterAnalyser: AnalyserNode | null = null;
+  private masterMeterBuffer: Float32Array<ArrayBuffer> | null = null;
+  private masterTaps: MeterBus['taps'] = [];
+  private masterTapNodes: AudioNode[] = [];
+  /** Silent gain that keeps meter taps connected to the destination graph. */
+  private meterSink: GainNode | null = null;
   private webAudioBlocked = false;
   private muted = false;
   private disposed = false;
@@ -212,6 +269,13 @@ export class AudioPlaybackEngine {
   private local: LocalSession | null = null;
   private clips = new Set<Voice>();
   private globals = new Set<Voice>();
+  /** Persistent buses keyed by local track id (never by display name). */
+  private trackBuses = new Map<string, MeterBus>();
+  /** Persistent buses for the two fixed global channels, keyed separately. */
+  private channelBuses = new Map<GlobalAudioChannel, MeterBus>();
+  /** Latest fader values of the local session, read again by pending clips. */
+  private trackGains = new Map<string, number>();
+  private channelPreview: Record<GlobalAudioChannel, boolean> = { bgm: true, ambience: true };
   private dialogueStop: (() => void) | null = null;
   private channels: Record<GlobalAudioChannel, ChannelState> = {
     bgm: { voice: null, cueId: null, assetId: null, baseDb: 0 },
@@ -293,7 +357,11 @@ export class AudioPlaybackEngine {
     };
     this.local = session;
     const audible = audibleAudioTrackIds(page);
-    const trackGain = new Map(page.audioTracks.map((track) => [track.id, track.gainDb]));
+    // The fader table is mutable for the whole session: setLocalTrackGain edits
+    // it and both running and still-scheduled clips read it when they sound.
+    this.trackGains = new Map(
+      page.audioTracks.map((track) => [track.id, clampAudioDb(track.gainDb ?? 0)]),
+    );
     for (const clip of pageLocalAudioClips(project, page)) {
       if (clip.enabled === false) continue;
       if (clip.trackId && !audible.has(clip.trackId)) continue;
@@ -306,7 +374,14 @@ export class AudioPlaybackEngine {
       if (!clip.loop && asset.duration && offset >= asset.duration) continue;
       const fire = () => {
         if (this.disposed || this.local !== session) return;
-        this.startClipVoice(session, clip, start, end, offset, trackGain.get(clip.trackId) ?? 0);
+        this.startClipVoice(
+          session,
+          clip,
+          start,
+          end,
+          offset,
+          this.trackGains.get(clip.trackId) ?? 0,
+        );
       };
       if (start <= from + 0.0001) fire();
       else {
@@ -336,12 +411,14 @@ export class AudioPlaybackEngine {
       rate: 1,
       clip: null,
       trackGainDb: 0,
+      channel: null,
       endPageTime: null,
       stopAt: null,
       stopTimer: null,
     };
     this.clips.add(voice);
     this.connectVoice(voice, url);
+    this.applyElementMute(voice);
     this.setVoiceGain(voice, voice.gain);
     const stop = () => {
       element.onended = null;
@@ -398,6 +475,8 @@ export class AudioPlaybackEngine {
     this.local = null;
     for (const voice of [...this.clips]) this.stopVoice(voice);
     this.clips.clear();
+    this.releaseBuses(this.trackBuses);
+    this.trackGains.clear();
     this.stopTickIfIdle();
   }
 
@@ -409,6 +488,7 @@ export class AudioPlaybackEngine {
     for (const channel of CHANNELS) {
       this.channels[channel] = { voice: null, cueId: null, assetId: null, baseDb: 0 };
     }
+    this.releaseBuses(this.channelBuses);
     // A stopped transport must not resume the global track merely because the
     // timeline toggles its authoring preview switch back on.
     this.page = null;
@@ -460,6 +540,96 @@ export class AudioPlaybackEngine {
     return this.globalAudioEnabled;
   }
 
+  /**
+   * Live fader move for one local track. The shared bus of that track (Web
+   * Audio) or every element volume (HTMLAudio fallback) is updated in place, so
+   * already-running voices and still-scheduled clips both observe the newest
+   * value without a restart, seek or pause. Safe before startLocal; startLocal
+   * seeds the table from the page, so callers push a move again after a restart.
+   */
+  setLocalTrackGain(trackId: string, gainDb: number): void {
+    if (this.disposed) return;
+    const db = clampAudioDb(gainDb);
+    this.trackGains.set(trackId, db);
+    const now = this.now();
+    for (const voice of this.clips) {
+      if (voice.channel !== null || voice.clip?.trackId !== trackId) continue;
+      voice.trackGainDb = db;
+      if (voice.nodes) continue;
+      const pageTime = voice.originPageTime + (now - voice.originNow) * voice.rate;
+      this.applyClipSample(voice, pageTime);
+    }
+    const bus = this.trackBuses.get(trackId);
+    if (bus && this.context)
+      bus.gain.gain.setTargetAtTime(dbToGain(db), this.context.currentTime, FADER_SMOOTH_SECONDS);
+  }
+
+  /**
+   * Editor-only listen switch for one global channel. The channel bus ramps to
+   * silence while the voice keeps running, so unmuting resumes the same song at
+   * the same position. The HTMLAudio fallback mutes that channel's element and
+   * keeps applying the cue envelope; the master mute still wins.
+   */
+  setGlobalChannelPreviewEnabled(channel: GlobalAudioChannel, enabled: boolean): void {
+    if (this.disposed) return;
+    if (this.channelPreview[channel] === enabled) return;
+    this.channelPreview[channel] = enabled;
+    const bus = this.channelBuses.get(channel);
+    if (bus && this.context)
+      bus.gain.gain.setTargetAtTime(
+        enabled ? 1 : 0,
+        this.context.currentTime,
+        CHANNEL_SMOOTH_SECONDS,
+      );
+    for (const voice of this.globals) if (voice.channel === channel) this.applyElementMute(voice);
+  }
+
+  /**
+   * Peak linear amplitude (0..1) of one mixer meter. Readings come from the
+   * analysers already sitting in the graph (track bus, channel bus, master
+   * output), using their reused time-domain buffer, so no context or node is
+   * created for an idle source. HTMLAudio sessions and unknown buses read 0.
+   */
+  readMeter(source: AudioMeterSource): number {
+    if (this.disposed) return 0;
+    if (source.kind === 'master')
+      return this.masterTaps.length
+        ? this.readTaps(this.masterTaps)
+        : this.peakOf(this.masterAnalyser, this.masterMeterBuffer);
+    const bus =
+      source.kind === 'global'
+        ? (this.channelBuses.get(source.channel) ?? null)
+        : (this.trackBuses.get(source.trackId) ?? null);
+    return bus ? this.readTaps(bus.taps) : 0;
+  }
+
+  private readTaps(taps: MeterBus['taps']): number {
+    // Each tap is a full-band channel waveform; the reference peak is their
+    // maximum, never a sum, so an anti-phase pair still reads its real level.
+    let peak = 0;
+    for (const tap of taps) {
+      const value = this.peakOf(tap.analyser, tap.buffer);
+      if (value > peak) peak = value;
+    }
+    return peak;
+  }
+
+  /** Peak absolute sample of one analyser window; 0 when unavailable. */
+  private peakOf(analyser: AnalyserNode | null, buffer: Float32Array<ArrayBuffer> | null): number {
+    if (!analyser || !buffer) return 0;
+    try {
+      analyser.getFloatTimeDomainData(buffer);
+    } catch {
+      return 0;
+    }
+    let peak = 0;
+    for (let index = 0; index < buffer.length; index += 1) {
+      const value = Math.abs(buffer[index]);
+      if (value > peak) peak = value;
+    }
+    return peak;
+  }
+
   /** Applies ramps and clip keyframes. The rAF loop calls this automatically. */
   pump(): void {
     if (this.disposed) return;
@@ -497,7 +667,21 @@ export class AudioPlaybackEngine {
     this.timer = null;
     this.frame = null;
     this.master?.disconnect();
+    this.limiter?.disconnect();
+    this.peakScale?.disconnect();
+    this.peakShaper?.disconnect();
+    this.masterAnalyser?.disconnect();
+    for (const node of this.masterTapNodes) node.disconnect();
+    this.meterSink?.disconnect();
+    this.meterSink = null;
     this.master = null;
+    this.limiter = null;
+    this.peakScale = null;
+    this.peakShaper = null;
+    this.masterAnalyser = null;
+    this.masterMeterBuffer = null;
+    this.masterTaps = [];
+    this.masterTapNodes = [];
   }
 
   private now(): number {
@@ -516,18 +700,193 @@ export class AudioPlaybackEngine {
       ? this.options.createContext()
       : sharedAudioContext();
     if (!context) return null;
+    let master: GainNode | null = null;
+    let limiter: DynamicsCompressorNode | null = null;
+    let peakScale: GainNode | null = null;
+    let peakShaper: WaveShaperNode | null = null;
+    let analyser: AnalyserNode | null = null;
+    const masterTapNodes: AudioNode[] = [];
     try {
       if (context.state === 'suspended') void context.resume().catch(() => {});
-      const master = context.createGain();
+      master = context.createGain();
       master.gain.value = this.muted ? 0 : 1;
-      master.connect(context.destination);
+      // Keep a gentle safety limiter on the main bus: +15 dB faders can stack
+      // well past 0 dBFS, and the reader should never clip harshly.
+      let tail: AudioNode = master;
+      if (typeof context.createDynamicsCompressor === 'function') {
+        limiter = context.createDynamicsCompressor();
+        limiter.threshold.value = -1;
+        limiter.knee.value = 3;
+        limiter.ratio.value = 12;
+        limiter.attack.value = 0.003;
+        limiter.release.value = 0.1;
+        master.connect(limiter);
+        tail = limiter;
+      }
+      if (typeof context.createWaveShaper === 'function') {
+        // The compressor attenuates overload, but its finite ratio can still
+        // leave samples above full scale. Round off those peaks before metering.
+        peakScale = context.createGain();
+        peakScale.gain.value = 1 / PEAK_CURVE_RANGE;
+        peakShaper = context.createWaveShaper();
+        peakShaper.curve = masterPeakCurve;
+        tail.connect(peakScale);
+        peakScale.connect(peakShaper);
+        tail = peakShaper;
+      }
+      if (typeof context.createAnalyser === 'function') {
+        analyser = context.createAnalyser();
+        analyser.fftSize = METER_FFT_SIZE;
+        tail.connect(analyser);
+        analyser.connect(context.destination);
+        if (typeof context.createChannelSplitter === 'function') {
+          const sink = this.ensureMeterSink(context, analyser);
+          if (sink) this.masterTaps = this.connectStereoMeter(context, tail, sink, masterTapNodes);
+        }
+        this.masterAnalyser = analyser;
+        if (!this.masterTaps.length) this.masterMeterBuffer = new Float32Array(METER_FFT_SIZE);
+      } else {
+        tail.connect(context.destination);
+      }
       this.context = context;
       this.master = master;
+      this.limiter = limiter;
+      this.peakScale = peakScale;
+      this.peakShaper = peakShaper;
+      this.masterTapNodes = masterTapNodes;
       return { context, master };
     } catch {
+      for (const node of [
+        analyser,
+        peakShaper,
+        peakScale,
+        limiter,
+        master,
+        this.meterSink,
+        ...masterTapNodes,
+      ] as Array<AudioNode | null>) {
+        try {
+          node?.disconnect();
+        } catch {
+          // A partially built node list is allowed to already be detached.
+        }
+      }
+      this.masterAnalyser = null;
+      this.masterMeterBuffer = null;
+      this.masterTaps = [];
+      this.meterSink = null;
       this.webAudioBlocked = true;
       return null;
     }
+  }
+
+  /** Creates one persistent gain -> meter taps bus feeding the master gain. */
+  private createBus(gainValue: number): MeterBus | null {
+    const setup = this.ensureMaster();
+    if (!setup) return null;
+    const { context, master } = setup;
+    let gain: GainNode | null = null;
+    const extra: AudioNode[] = [];
+    try {
+      gain = context.createGain();
+      gain.gain.value = Math.max(0, finite(gainValue));
+      if (this.meterSink) {
+        gain.connect(master);
+        const taps = this.connectStereoMeter(context, gain, this.meterSink, extra);
+        return { gain, taps, extra };
+      }
+      const taps: MeterBus['taps'] = [];
+      if (typeof context.createAnalyser === 'function') {
+        // Contexts without a splitter keep the historical single analyser.
+        const analyser = context.createAnalyser();
+        analyser.fftSize = METER_FFT_SIZE;
+        gain.connect(analyser);
+        analyser.connect(master);
+        extra.push(analyser);
+        taps.push({ analyser, buffer: new Float32Array(METER_FFT_SIZE) });
+      } else {
+        gain.connect(master);
+      }
+      return { gain, taps, extra };
+    } catch {
+      for (const node of [gain, ...extra] as Array<AudioNode | null>) {
+        try {
+          node?.disconnect();
+        } catch {
+          // Already detached.
+        }
+      }
+      return null;
+    }
+  }
+
+  private connectStereoMeter(
+    context: AudioContext,
+    source: AudioNode,
+    sink: GainNode,
+    owned: AudioNode[],
+  ): MeterBus['taps'] {
+    const splitter = context.createChannelSplitter(2);
+    owned.push(splitter);
+    source.connect(splitter);
+    const taps: MeterBus['taps'] = [];
+    for (let index = 0; index < 2; index += 1) {
+      const analyser = context.createAnalyser();
+      owned.push(analyser);
+      analyser.fftSize = METER_FFT_SIZE;
+      splitter.connect(analyser, index);
+      analyser.connect(sink);
+      taps.push({ analyser, buffer: new Float32Array(METER_FFT_SIZE) });
+    }
+    return taps;
+  }
+
+  /** One silent gain shared by every tap so the analysers stay processed. */
+  private ensureMeterSink(context: AudioContext, output: AnalyserNode): GainNode | null {
+    if (this.meterSink) return this.meterSink;
+    try {
+      const sink = context.createGain();
+      sink.gain.value = 0;
+      // Meeting the audible path at the final analyser also lets a meter tap
+      // that already passed the limiter stay outside a feedback cycle.
+      sink.connect(output);
+      this.meterSink = sink;
+      return sink;
+    } catch {
+      return null;
+    }
+  }
+
+  /** One bus per local track id; reused by every clip of that track. */
+  private ensureTrackBus(trackId: string): MeterBus | null {
+    const existing = this.trackBuses.get(trackId);
+    if (existing) return existing;
+    const bus = this.createBus(dbToGain(this.trackGains.get(trackId) ?? 0));
+    if (bus) this.trackBuses.set(trackId, bus);
+    return bus;
+  }
+
+  /** One bus per fixed global channel, kept across page navigation. */
+  private ensureChannelBus(channel: GlobalAudioChannel): MeterBus | null {
+    const existing = this.channelBuses.get(channel);
+    if (existing) return existing;
+    const bus = this.createBus(this.channelPreview[channel] ? 1 : 0);
+    if (bus) this.channelBuses.set(channel, bus);
+    return bus;
+  }
+
+  /** Disconnects and forgets every bus in one registry. */
+  private releaseBuses(buses: Map<string, MeterBus>): void {
+    for (const bus of buses.values()) {
+      for (const node of [bus.gain, ...bus.extra] as AudioNode[]) {
+        try {
+          node.disconnect();
+        } catch {
+          // Already detached.
+        }
+      }
+    }
+    buses.clear();
   }
 
   private supportsWebAudio(url: string): boolean {
@@ -594,6 +953,7 @@ export class AudioPlaybackEngine {
       rate: session.rate,
       clip,
       trackGainDb,
+      channel: null,
       endPageTime: Number.isFinite(end) ? end : null,
       stopAt: null,
       stopTimer: null,
@@ -630,6 +990,7 @@ export class AudioPlaybackEngine {
       );
     }
     this.connectVoice(voice, url);
+    this.applyElementMute(voice);
     this.clips.add(voice);
     if (Number.isFinite(end)) {
       const delay = Math.max(0, ((end - start) * 1000) / session.rate + 20);
@@ -669,32 +1030,53 @@ export class AudioPlaybackEngine {
     this.setVoicePan(voice, sampled.pan);
   }
 
+  /**
+   * Routes one voice: source/filter/pan -> clip gain -> shared bus -> master.
+   * The bus owns the track fader (or the channel preview), so a fader move never
+   * rebuilds a voice. One-shots without a track go straight to the master.
+   */
   private connectVoice(voice: Voice, url: string): void {
     if (!this.supportsWebAudio(url)) return;
     const setup = this.ensureMaster();
     if (!setup) return;
     const { context, master } = setup;
+    const created = new Set<AudioNode>();
     try {
       const source = context.createMediaElementSource(voice.element);
+      created.add(source);
       const { output, extraNodes } = this.connectFilter(context, source, voice.clip?.filter);
+      created.add(output);
+      for (const node of extraNodes) created.add(node);
       const panner =
         typeof context.createStereoPanner === 'function' ? context.createStereoPanner() : null;
       const clipGain = context.createGain();
-      const trackGain = context.createGain();
-      trackGain.gain.value = dbToGain(voice.trackGainDb ?? 0);
+      created.add(clipGain);
       let tail: AudioNode = output;
       if (panner) {
+        created.add(panner);
         tail.connect(panner);
         tail = panner;
       }
       tail.connect(clipGain);
-      clipGain.connect(trackGain);
-      trackGain.connect(master);
+      const bus = voice.channel
+        ? this.ensureChannelBus(voice.channel)
+        : voice.clip
+          ? this.ensureTrackBus(voice.clip.trackId)
+          : null;
+      if (bus) clipGain.connect(bus.gain);
+      else clipGain.connect(master);
       clipGain.gain.value = 0;
-      voice.nodes = { source, output, extraNodes, panner, clipGain, trackGain };
+      voice.nodes = { source, output, extraNodes, panner, clipGain };
     } catch {
       // File-based export folders cannot own media through Web Audio: keep the
       // plain element and drive its volume envelope instead of going silent.
+      for (const node of created) {
+        try {
+          node.disconnect();
+        } catch {
+          // Partially built graphs may already be detached.
+        }
+      }
       this.webAudioBlocked = true;
       voice.nodes = null;
     }
@@ -758,7 +1140,11 @@ export class AudioPlaybackEngine {
   }
 
   private applyElementMute(voice: Voice): void {
-    voice.element.muted = this.muted;
+    // The Web Audio path mutes through the master gain / channel bus, so only a
+    // plain element fallback also needs the element-level channel mute.
+    const previewMuted =
+      voice.nodes === null && voice.channel !== null && !this.channelPreview[voice.channel];
+    voice.element.muted = this.muted || previewMuted;
   }
 
   private applyGlobalPage(page: Page, inherited: boolean): void {
@@ -856,11 +1242,13 @@ export class AudioPlaybackEngine {
       rate: 1,
       clip: null,
       trackGainDb: 0,
+      channel: cue.channel,
       endPageTime: null,
       stopAt: null,
       stopTimer: null,
     };
     this.connectVoice(voice, url);
+    this.applyElementMute(voice);
     this.setVoiceGain(voice, startGain);
     this.globals.add(voice);
     element.onended = () => {
@@ -939,7 +1327,6 @@ export class AudioPlaybackEngine {
         ...voice.nodes.extraNodes,
         voice.nodes.panner,
         voice.nodes.clipGain,
-        voice.nodes.trackGain,
       ];
       for (const node of nodes) {
         if (!node) continue;

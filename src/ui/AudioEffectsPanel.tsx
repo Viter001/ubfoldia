@@ -5,7 +5,7 @@ import {
   type AudioTrack,
   type KeyframeEasing,
 } from '../core/project';
-import { sampleAudioClip } from '../core/audio-effects';
+import { MAX_AUDIO_GAIN_DB, MIN_AUDIO_GAIN_DB, sampleAudioClip } from '../core/audio-effects';
 import { Field } from './RibbonControls';
 import { AudioClipControls } from './TimelineInspectorControls';
 
@@ -49,8 +49,8 @@ function Envelope({
 }) {
   const gain = prop === 'gainKeyframes';
   const keys = clip.audioEffects?.[prop] ?? [];
-  const min = gain ? -60 : -1,
-    max = gain ? 6 : 1;
+  const min = gain ? MIN_AUDIO_GAIN_DB : -1,
+    max = gain ? MAX_AUDIO_GAIN_DB : 1;
   const duration = Math.max(0.001, clip.duration);
   const t =
     Math.round(Math.max(clip.startAt, Math.min(time, clip.startAt + duration)) * 1000) / 1000;

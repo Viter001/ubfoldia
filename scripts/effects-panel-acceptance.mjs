@@ -230,7 +230,19 @@ try {
   assert.equal(readImage(await state()).opacity.keyframes[0].at, beforeNudgeOp);
 
   // Scenario 4: Non-uniform scale + add Crop + add Fade + verify DOM & save/reopen persistence.
-  await page.getByTestId('effects-uniform-scale').uncheck();
+  const uniformScale = page.getByTestId('effects-uniform-scale');
+  assert.equal(await uniformScale.isChecked(), true);
+  await uniformScale.click();
+  await waitForPredicate(
+    page,
+    async (layerId) => {
+      const state = (await window.studio.invoke('state')).value;
+      const layer = state.project.pages[0].layers.find((item) => item.id === layerId);
+      const checkbox = document.querySelector('[data-testid="effects-uniform-scale"]');
+      return layer?.motion?.uniformScale === false && checkbox?.checked === false;
+    },
+    image.id,
+  );
   const scaleXInput = page.getByTestId('effect-scale-x');
   const scaleYInput = page.getByTestId('effect-scale-y');
   await scaleXInput.click();

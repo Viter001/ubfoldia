@@ -13,6 +13,7 @@ import {
   type ReactFlowInstance,
 } from '@xyflow/react';
 import type { AudioCue, Command, Project } from '../core/project';
+import { MAX_AUDIO_GAIN_DB, MIN_AUDIO_GAIN_DB } from '../core/audio-effects';
 import { audioCueCenter, clampAudioCuePatch, mergeAudioFlowNodes } from './audio-flow-model';
 import { snapXToColumn } from './flow-layout';
 import { FlowColumns } from './FlowWorkspace';
@@ -472,8 +473,8 @@ export function AudioFlowInspector(props: Props) {
           label={label}
           type="number"
           step={0.1}
-          min={key === 'volumeDb' ? -60 : 0}
-          max={key === 'volumeDb' ? 6 : 15}
+          min={key === 'volumeDb' ? MIN_AUDIO_GAIN_DB : 0}
+          max={MAX_AUDIO_GAIN_DB}
           value={cue[key]}
           onChange={(v) => patch(clampAudioCuePatch({ [key]: Number(v) } as Partial<AudioCue>))}
         />

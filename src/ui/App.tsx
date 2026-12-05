@@ -273,6 +273,7 @@ export function App() {
           if (!error && edits.current.get(field) === response) edits.current.delete(field);
         });
       }
+      return result;
     },
     [invoke],
   );

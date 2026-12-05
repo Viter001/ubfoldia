@@ -623,13 +623,50 @@ export function collectRequiredCapabilities(book: ExportBook): ExportCapability[
 }
 
 /** True when pan/filter data will be reduced to plain volume under file://. */
-export function usesOfflineReducedAudio(page: Pick<ExportPage, 'audioClips'>): boolean {
+function usesOfflineAudioEffects(page: Pick<ExportPage, 'audioClips'>): boolean {
   return page.audioClips.some(
     (clip) =>
       (clip.pan !== undefined && clip.pan !== 0) ||
       (clip.audioEffects?.panKeyframes?.length ?? 0) > 0 ||
       (clip.filter !== undefined && clip.filter.enabled !== false && clip.filter.type !== 'none'),
   );
+}
+
+/** One exported page's retained audio; tracks stay optional for old callers. */
+type RetainedAudioPage = Pick<ExportPage, 'audioClips'> & Partial<Pick<ExportPage, 'audioTracks'>>;
+
+/** True when a clip's effective base gain (static value or keyframes) is above 0 dB. */
+function clipUsesPositiveGain(clip: ExportAudioClip): boolean {
+  if (clip.audioEffects?.volumeEnabled === false) return false;
+  if (clip.gainDb === null) return false;
+  const keys = clip.audioEffects?.gainKeyframes;
+  return keys?.length ? keys.some((key) => key.value > 0) : (clip.gainDb ?? 0) > 0;
+}
+
+/**
+ * True when the audio actually kept for one page asks for more than 0 dB.
+ *
+ * An HTMLAudio element caps `volume` at 1.0, so an exported folder opened by
+ * double-click (file://) plays those faders at 0 dB while an HTTP deployment or
+ * the desktop player reproduces the full boost. Only retained data counts:
+ * cropped clips, their surviving tracks and the global cards that reached the
+ * book (including cards inherited through the page graph).
+ */
+export function usesOfflineBoostedAudio(
+  page: RetainedAudioPage,
+  cues: readonly Pick<ExportAudioCue, 'assetId' | 'volumeDb'>[] = [],
+): boolean {
+  if (cues.some((cue) => Boolean(cue.assetId) && cue.volumeDb > 0)) return true;
+  if ((page.audioTracks ?? []).some((track) => (track.gainDb ?? 0) > 0)) return true;
+  return page.audioClips.some(clipUsesPositiveGain);
+}
+
+/** True when file:// playback reduces authored processing or positive gain. */
+export function usesOfflineReducedAudio(
+  page: RetainedAudioPage,
+  cues: readonly Pick<ExportAudioCue, 'assetId' | 'volumeDb'>[] = [],
+): boolean {
+  return usesOfflineAudioEffects(page) || usesOfflineBoostedAudio(page, cues);
 }
 
 /** 统计导出页数、图层、出口、音频片段与素材数量（图片/音频分别计数）。 */
@@ -714,11 +751,17 @@ export function buildExportWork(
     .map(({ note: _note, ...variable }) => variable);
   const usedCueIds = collectExportedCueIds(project, reachablePages);
   const audioCues = project.audioCues.filter((cue) => usedCueIds.has(cue.id)).map(toExportAudioCue);
-  if (pages.some(usesOfflineReducedAudio))
+  if (pages.some(usesOfflineAudioEffects))
     issues.push({
       severity: 'warning',
       message:
         '作品使用了声像或声音滤镜：离线双击打开将使用基础音量播放，部署 HTTP 或桌面播放可还原完整声像与滤镜',
+    });
+  if (pages.some((page) => usesOfflineBoostedAudio(page, audioCues)))
+    issues.push({
+      severity: 'warning',
+      message:
+        '作品保留了超过 0 dB 的正增益：离线双击（file://）打开时音量会被限制在 0 dB，部署 HTTP 站点或使用桌面播放器可完整还原正增益',
     });
   const referenced = collectReferencedAssetIds(pages, audioCues, dialogueStyles);
   const book: ExportBook = {

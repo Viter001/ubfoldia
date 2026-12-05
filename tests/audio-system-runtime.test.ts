@@ -10,11 +10,17 @@ import {
 import {
   buildExportWork,
   collectRequiredCapabilities,
+  usesOfflineBoostedAudio,
   usesOfflineReducedAudio,
   type ExportBook,
 } from '../src/core/export-work.ts';
 import { validateProject } from '../src/core/project.ts';
-import { dbToGain, gainToDb } from '../src/core/audio-effects.ts';
+import {
+  MAX_AUDIO_GAIN_DB,
+  MIN_AUDIO_GAIN_DB,
+  dbToGain,
+  gainToDb,
+} from '../src/core/audio-effects.ts';
 import { toRuntimeProject } from '../src/player/book.ts';
 
 const EXPORTED_AT = '2026-12-03T03:00:00.000Z';
@@ -805,17 +811,34 @@ test('preview event details and the file:// transport policy are well defined', 
   assert.equal(shouldUseWebAudio(undefined, './assets/a.wav', true), true);
 });
 
+type ParamTarget = { value: number; startTime: number; timeConstant: number };
+
+/** Records every automation call so tests can assert real parameter moves. */
 class FakeParam {
   value = 0;
-  setTargetAtTime(value: number) {
+  targets: ParamTarget[] = [];
+  setTargetAtTime(value: number, startTime = 0, timeConstant = 0) {
     this.value = value;
+    this.targets.push({ value, startTime, timeConstant });
+  }
+  latest(): ParamTarget | undefined {
+    return this.targets.at(-1);
   }
 }
+/** Records node-to-node connections so tests read the real graph, not indices. */
 class FakeNode {
+  connections: FakeNode[] = [];
   disconnected = 0;
-  connect() {}
+  connect(target: FakeNode) {
+    this.connections.push(target);
+    return target;
+  }
   disconnect() {
+    this.connections = [];
     this.disconnected += 1;
+  }
+  feeds(target: FakeNode | null | undefined): boolean {
+    return Boolean(target) && this.connections.includes(target as FakeNode);
   }
 }
 class FakeGain extends FakeNode {
@@ -832,6 +855,24 @@ class FakeBiquad extends FakeGain {
 class FakePanner extends FakeNode {
   pan = new FakeParam();
 }
+class FakeAnalyser extends FakeNode {
+  fftSize = 2048;
+  /** Waveform handed back by getFloatTimeDomainData; empty means silence. */
+  wave: number[] = [];
+  reads = 0;
+  getFloatTimeDomainData(array: Float32Array<ArrayBuffer>) {
+    this.reads += 1;
+    for (let index = 0; index < array.length; index += 1) array[index] = this.wave[index] ?? 0;
+  }
+}
+class FakeSplitter extends FakeNode {}
+class FakeCompressor extends FakeNode {
+  threshold = new FakeParam();
+  knee = new FakeParam();
+  ratio = new FakeParam();
+  attack = new FakeParam();
+  release = new FakeParam();
+}
 class FakeContext {
   state = 'running';
   resumeCalls = 0;
@@ -841,13 +882,19 @@ class FakeContext {
   panners: FakePanner[] = [];
   gains: FakeGain[] = [];
   delays: FakeDelay[] = [];
+  analysers: FakeAnalyser[] = [];
+  compressors: FakeCompressor[] = [];
+  splitters: FakeSplitter[] = [];
+  sources: FakeNode[] = [];
   createGain() {
     const node = new FakeGain();
     this.gains.push(node);
     return node;
   }
   createMediaElementSource() {
-    return new FakeNode();
+    const node = new FakeNode();
+    this.sources.push(node);
+    return node;
   }
   createStereoPanner() {
     const node = new FakePanner();
@@ -863,6 +910,21 @@ class FakeContext {
     const node = new FakeDelay();
     this.delays.push(node);
     return node as unknown as DelayNode;
+  }
+  createAnalyser() {
+    const node = new FakeAnalyser();
+    this.analysers.push(node);
+    return node;
+  }
+  createDynamicsCompressor() {
+    const node = new FakeCompressor();
+    this.compressors.push(node);
+    return node;
+  }
+  createChannelSplitter() {
+    const node = new FakeSplitter();
+    this.splitters.push(node);
+    return node;
   }
   async resume() {
     this.resumeCalls += 1;
@@ -915,8 +977,10 @@ test('Web Audio builds filter, pan and clip/track gain nodes', () => {
   clock.value = 1;
   engine.pump();
   approx(context.panners[0].pan.value, -0.5, 'pan reaches the panner');
-  approx(context.gains[1].gain.value, 1, 'clip gain excludes the track fader', 0.02);
-  approx(context.gains[2].gain.value, dbToGain(-6), 'track fader lives on its own node', 0.02);
+  const trackBus = busGains(context)[0];
+  const clipGain = context.gains.find((gain) => gain.feeds(trackBus))!;
+  approx(clipGain.gain.value, 1, 'clip gain excludes the track fader', 0.02);
+  approx(trackBus.gain.value, dbToGain(-6), 'track fader lives on its own node', 0.02);
   assert.equal(engine.usingElementFallback, false);
   engine.dispose();
 });
@@ -1040,14 +1104,24 @@ test('reverb filter disconnects delay/feedback nodes on stopLocal', () => {
   engine.setProject(project);
   engine.startPage(project, project.pages[0], { includeGlobal: false });
   assert.equal(context.delays.length, 1);
-  // gains: [master, reverbOutput, dry, wet, feedback, clipGain, trackGain]
-  assert.equal(context.gains.length, 7);
+  const meterSink = context.gains.find(
+    (gain) => gain.gain.value === 0 && gain.feeds(masterChain(context).masterAnalyser),
+  );
+  assert.ok(meterSink);
+  assert.equal(context.gains.length, 8);
   engine.stopLocal();
   assert.equal(context.delays[0].disconnected, 1);
   for (const node of context.gains.slice(1)) {
-    assert.ok(node.disconnected >= 1, 'every voice/reverb gain node disconnects');
+    if (node === meterSink) continue;
+    assert.ok(node.disconnected >= 1, 'every voice/reverb/bus gain node disconnects');
+  }
+  assert.equal(meterSink.disconnected, 0, 'the shared silent sink survives stopLocal');
+  const masterTaps = masterAnalysers(context);
+  for (const analyser of context.analysers.slice(1).filter((node) => !masterTaps.includes(node))) {
+    assert.ok(analyser.disconnected >= 1, 'every released bus analyser disconnects');
   }
   engine.dispose();
+  for (const analyser of masterTaps) assert.equal(analyser.disconnected, 1);
 });
 
 test('global audio preview toggle off -> start -> on resumes global track, and offset seeks on loadedmetadata', () => {
@@ -1258,5 +1332,735 @@ test('reapplyGlobal accepts a fresh project/page snapshot while playing', () => 
   assert.equal(engine.channel('bgm').cueId, 'cue-b');
   assert.equal(engine.channel('bgm').assetId, 'b');
   assert.equal(FakeAudio.created.length, createdBefore + 1);
+  engine.dispose();
+});
+// ---------------------------------------------------------------------------
+// M1.3A: shared per-track buses, master limiter, meters, hot fader moves and
+// the editor-only per-channel preview. The recording FakeContext above lets
+// these tests assert the real graph instead of node indices.
+// ---------------------------------------------------------------------------
+
+function masterChain(context: FakeContext) {
+  return {
+    master: context.gains[0],
+    limiter: context.compressors[0],
+    masterAnalyser: context.analysers[0],
+  };
+}
+
+function masterAnalysers(context: FakeContext): FakeAnalyser[] {
+  const { limiter } = masterChain(context);
+  const splitter = limiter.connections.find((connection) => connection instanceof FakeSplitter);
+  return (splitter?.connections ?? []).filter((node) => node instanceof FakeAnalyser);
+}
+
+/** Gains that own a meter splitter/analyser: per-track and per-channel buses. */
+function busGains(context: FakeContext): FakeGain[] {
+  const { master } = masterChain(context);
+  return context.gains.filter(
+    (gain) =>
+      gain.connections.some((node) => node instanceof FakeSplitter) ||
+      gain.connections.some((node) => node instanceof FakeAnalyser && node.feeds(master)),
+  );
+}
+
+/** Either the splitter's two channel taps or a single in-path analyser. */
+function analysersOf(bus: FakeGain): FakeAnalyser[] {
+  const splitter = bus.connections.find(
+    (node): node is FakeSplitter => node instanceof FakeSplitter,
+  );
+  const source = splitter ?? bus;
+  return source.connections.filter((node): node is FakeAnalyser => node instanceof FakeAnalyser);
+}
+
+function analyserOf(bus: FakeGain): FakeAnalyser {
+  const analyser = analysersOf(bus)[0];
+  assert.ok(analyser, 'bus must feed its own analyser');
+  return analyser;
+}
+
+function webaudioEngine(context: FakeContext, clock: { value: number }) {
+  return new AudioPlaybackEngine({
+    mode: 'webaudio',
+    autoTick: false,
+    now: () => clock.value,
+    resolveAssetUrl: (_project, id) => 'book-asset://local/' + id,
+    createAudio: () => new FakeAudio() as unknown as HTMLAudioElement,
+    createContext: () => context as unknown as AudioContext,
+  });
+}
+
+/** One local track with a clip plus both persistent global channels. */
+function meterProject() {
+  return validateProject({
+    schemaVersion: 1,
+    id: 'metered-audio',
+    name: '电平与总线',
+    revision: 0,
+    width: 800,
+    height: 600,
+    startPageId: 'p1',
+    audioCues: [
+      {
+        id: 'cue-bgm',
+        name: 'BGM',
+        channel: 'bgm',
+        mode: 'play',
+        assetId: 'a',
+        volumeDb: 0,
+        fadeIn: 0,
+        fadeOut: 0,
+        crossfade: 0,
+      },
+      {
+        id: 'cue-amb',
+        name: '环境',
+        channel: 'ambience',
+        mode: 'play',
+        assetId: 'b',
+        volumeDb: 0,
+        fadeIn: 0,
+        fadeOut: 0,
+        crossfade: 0,
+      },
+    ],
+    pages: [
+      page('p1', 'P1', {
+        audioTracks: [{ id: 'at-main', name: '主', muted: false, gainDb: -6 }],
+        audioClips: [
+          clip({
+            id: 'clip-main',
+            trackId: 'at-main',
+            assetId: 'a',
+            startAt: 0,
+            duration: 5,
+            gainDb: 0,
+          }),
+        ],
+        globalAudio: { bgm: { cueId: 'cue-bgm' }, ambience: { cueId: 'cue-amb' } },
+      }),
+    ],
+    assets: [audioAsset('a', 40), audioAsset('b', 40)],
+  });
+}
+
+test('Web Audio wires clip gain into one shared per-track bus and a limited master', () => {
+  FakeAudio.created = [];
+  const context = new FakeContext();
+  const clock = { value: 0 };
+  const project = meterProject();
+  const engine = webaudioEngine(context, clock);
+  engine.setProject(project);
+  engine.startLocal(project.pages[0], 0, 1);
+
+  const { master, limiter, masterAnalyser } = masterChain(context);
+  assert.equal(context.compressors.length, 1, 'exactly one master limiter');
+  approx(limiter.threshold.value, -1, 'limiter threshold', 1e-9);
+  approx(limiter.knee.value, 3, 'limiter knee', 1e-9);
+  approx(limiter.ratio.value, 12, 'limiter ratio', 1e-9);
+  approx(limiter.attack.value, 0.003, 'limiter attack', 1e-9);
+  approx(limiter.release.value, 0.1, 'limiter release', 1e-9);
+  assert.ok(master.feeds(limiter), 'master gain feeds the limiter');
+  assert.ok(limiter.feeds(masterAnalyser), 'limiter feeds the master analyser');
+  assert.ok(masterAnalyser.feeds(context.destination), 'master analyser feeds destination');
+
+  const buses = busGains(context);
+  assert.equal(buses.length, 1, 'the local track owns one bus');
+  const trackBus = buses[0];
+  approx(trackBus.gain.value, dbToGain(-6), 'track fader lives on the shared bus', 1e-6);
+  assert.ok(trackBus.feeds(master), 'the bus gain still carries audio to the master');
+  const splitter = trackBus.connections.find((node) => node instanceof FakeSplitter);
+  assert.ok(trackBus.feeds(splitter), 'the meter taps the bus after its fader');
+  const taps = analysersOf(trackBus);
+  assert.equal(taps.length, 2, 'one analyser per channel avoids an L+R down-mix');
+  const meterSink = context.gains.find(
+    (gain) => gain.gain.value === 0 && gain.feeds(masterAnalyser),
+  );
+  assert.ok(meterSink, 'taps feed a silent sink so they stay processed');
+  for (const tap of taps) assert.ok(tap.feeds(meterSink), 'each channel tap reaches the sink');
+
+  engine.setMuted(true);
+  approx(master.gain.latest()!.value, 0, 'master mute closes the master gain', 1e-9);
+  engine.setMuted(false);
+  approx(master.gain.latest()!.value, 1, 'unmute restores the master gain', 1e-9);
+
+  const clipGains = context.gains.filter((gain) => gain.feeds(trackBus));
+  assert.equal(clipGains.length, 1);
+  const source = context.sources[0];
+  const panner = context.panners[0];
+  assert.ok(source.feeds(panner), 'source enters the pan stage');
+  assert.ok(panner.feeds(clipGains[0]), 'pan feeds the clip gain');
+  approx(clipGains[0].gain.value, 1, 'clip gain excludes the track fader', 1e-6);
+  engine.dispose();
+});
+
+test('sequential clips on one track reuse a single persistent bus', (t) => {
+  FakeAudio.created = [];
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const context = new FakeContext();
+  const clock = { value: 0 };
+  const project = validateProject({
+    schemaVersion: 1,
+    id: 'shared-bus',
+    name: '共享总线',
+    revision: 0,
+    width: 800,
+    height: 600,
+    startPageId: 'p1',
+    pages: [
+      page('p1', 'P1', {
+        audioTracks: [{ id: 'at-main', name: '主', muted: false, gainDb: -3 }],
+        audioClips: [
+          clip({ id: 'clip-1', trackId: 'at-main', assetId: 'a', startAt: 0, duration: 1 }),
+          clip({ id: 'clip-2', trackId: 'at-main', assetId: 'a', startAt: 1, duration: 1 }),
+        ],
+      }),
+    ],
+    assets: [audioAsset('a', 20)],
+  });
+  const engine = webaudioEngine(context, clock);
+  engine.setProject(project);
+  engine.startLocal(project.pages[0], 0, 1);
+  const firstBuses = busGains(context);
+  assert.equal(firstBuses.length, 1);
+  const trackBus = firstBuses[0];
+  assert.equal(context.sources.length, 1);
+
+  t.mock.timers.tick(1005);
+  assert.equal(context.sources.length, 2, 'the pending clip started');
+  assert.deepEqual(busGains(context), [trackBus], 'the same bus is reused, no orphan');
+  assert.equal(
+    context.gains.filter((gain) => gain.feeds(trackBus)).length,
+    2,
+    'both clip gains feed the one track bus',
+  );
+  engine.dispose();
+});
+
+test('the main soft ceiling preserves quiet samples and protects the measured output', () => {
+  const context = new FakeContext();
+  const shaper = Object.assign(new FakeNode(), { curve: null as Float32Array | null });
+  Object.assign(context, { createWaveShaper: () => shaper });
+  const engine = webaudioEngine(context, { value: 0 });
+  const project = meterProject();
+  engine.setProject(project);
+  engine.startLocal(project.pages[0], 0, 1);
+
+  const { limiter, masterAnalyser } = masterChain(context);
+  const scale = context.gains.find((gain) => gain.feeds(shaper));
+  assert.ok(scale && limiter.feeds(scale));
+  assert.equal(scale.gain.value, 0.25);
+  assert.ok(shaper.feeds(masterAnalyser));
+  assert.ok(shaper.curve);
+  const midpoint = (shaper.curve.length - 1) / 2;
+  approx(shaper.curve[midpoint + midpoint / 8], 0.5, 'quiet levels remain linear');
+  approx(shaper.curve[midpoint - midpoint / 8], -0.5, 'the curve is symmetric');
+  assert.ok(shaper.curve[midpoint + midpoint / 2] > 0.9);
+  assert.ok(shaper.curve[midpoint + midpoint / 2] <= 1);
+  engine.dispose();
+  assert.ok(scale.disconnected > 0 && shaper.disconnected > 0);
+});
+
+test('a Web Audio context without channel splitting connects its mono-metered bus once', () => {
+  const context = new FakeContext();
+  Object.assign(context, { createChannelSplitter: undefined });
+  const engine = webaudioEngine(context, { value: 0 });
+  const project = meterProject();
+  engine.setProject(project);
+  engine.startLocal(project.pages[0], 0, 1);
+
+  const [bus] = busGains(context);
+  assert.equal(bus.connections.length, 1);
+  assert.ok(analyserOf(bus).feeds(masterChain(context).master));
+  engine.dispose();
+});
+
+test('readMeter reads track, channel and master peaks without building an idle context', () => {
+  FakeAudio.created = [];
+  const context = new FakeContext();
+  const clock = { value: 0 };
+  const project = meterProject();
+  let created = 0;
+  const engine = new AudioPlaybackEngine({
+    mode: 'webaudio',
+    autoTick: false,
+    now: () => clock.value,
+    resolveAssetUrl: (_project, id) => 'book-asset://local/' + id,
+    createAudio: () => new FakeAudio() as unknown as HTMLAudioElement,
+    createContext: () => {
+      created += 1;
+      return context as unknown as AudioContext;
+    },
+  });
+
+  assert.equal(engine.readMeter({ kind: 'master' }), 0);
+  assert.equal(engine.readMeter({ kind: 'track', trackId: 'at-main' }), 0);
+  assert.equal(engine.readMeter({ kind: 'global', channel: 'bgm' }), 0);
+  assert.equal(created, 0, 'idle meters never open an AudioContext');
+  assert.equal(context.gains.length, 0, 'idle meters never create nodes');
+
+  engine.setProject(project);
+  engine.startPage(project, project.pages[0], { includeGlobal: true });
+  const buses = busGains(context);
+  assert.equal(buses.length, 3, 'local + bgm + ambience buses');
+  analyserOf(buses[0]).wave = [0.1, -0.4, 0.25];
+  analyserOf(buses[1]).wave = [0.8, -0.1];
+  analyserOf(buses[2]).wave = [0.05];
+  masterAnalysers(context)[0].wave = [0.2, 0.9, -0.3];
+
+  approx(engine.readMeter({ kind: 'track', trackId: 'at-main' }), 0.4, 'track peak');
+  approx(engine.readMeter({ kind: 'global', channel: 'bgm' }), 0.8, 'bgm peak');
+  approx(engine.readMeter({ kind: 'global', channel: 'ambience' }), 0.05, 'ambience peak');
+  approx(engine.readMeter({ kind: 'master' }), 0.9, 'master peak');
+  assert.equal(engine.readMeter({ kind: 'track', trackId: 'missing' }), 0);
+
+  const readsBefore = analyserOf(buses[0]).reads;
+  analyserOf(buses[0]).wave = [];
+  assert.equal(engine.readMeter({ kind: 'track', trackId: 'at-main' }), 0, 'silence reads 0');
+  assert.equal(analyserOf(buses[0]).reads, readsBefore + 1, 'the reused buffer is sampled again');
+
+  const element = elementEngine(clock);
+  element.setProject(project);
+  element.startPage(project, project.pages[0], { includeGlobal: true });
+  assert.equal(element.readMeter({ kind: 'master' }), 0, 'HTMLAudio has no meter');
+  assert.equal(element.readMeter({ kind: 'track', trackId: 'at-main' }), 0);
+  engine.dispose();
+  element.dispose();
+});
+
+test('track meters sample both channels so anti-phase content never cancels out', () => {
+  FakeAudio.created = [];
+  const context = new FakeContext();
+  const clock = { value: 0 };
+  const project = meterProject();
+  const engine = webaudioEngine(context, clock);
+  engine.setProject(project);
+  engine.startLocal(project.pages[0], 0, 1);
+  const trackBus = busGains(context)[0];
+  const taps = analysersOf(trackBus);
+  assert.equal(taps.length, 2, 'the meter taps left and right separately');
+  // A hard anti-phase pair would read 0 through a summed mono analyser.
+  taps[0].wave = [0.4, -0.2, 0.1];
+  taps[1].wave = [-0.4, 0.2, -0.1];
+  approx(engine.readMeter({ kind: 'track', trackId: 'at-main' }), 0.4, 'peak is max(L, R)');
+  taps[1].wave = [-0.7];
+  approx(engine.readMeter({ kind: 'track', trackId: 'at-main' }), 0.7, 'the louder channel wins');
+  taps[0].wave = [];
+  taps[1].wave = [];
+  assert.equal(engine.readMeter({ kind: 'track', trackId: 'at-main' }), 0);
+  engine.dispose();
+});
+
+test('master reference keeps opposite-phase peaks after compression', () => {
+  const context = new FakeContext();
+  const engine = webaudioEngine(context, { value: 0 });
+  const project = meterProject();
+  engine.setProject(project);
+  engine.startLocal(project.pages[0], 0, 1);
+
+  const { limiter, masterAnalyser } = masterChain(context);
+  assert.ok(masterAnalyser.feeds(context.destination));
+  const splitter = limiter.connections.find((connection) => connection instanceof FakeSplitter);
+  assert.ok(splitter, 'the master meter samples compressed output in stereo');
+  const taps = splitter.connections.filter((node) => node instanceof FakeAnalyser);
+  assert.equal(taps.length, 2);
+  taps[0].wave = [0.3, -0.4];
+  taps[1].wave = [-0.3, 0.4];
+  approx(engine.readMeter({ kind: 'master' }), 0.4, 'opposite-phase audio remains visible');
+  engine.dispose();
+});
+
+test('setLocalTrackGain smooths the shared bus without restarting playback', () => {
+  FakeAudio.created = [];
+  const context = new FakeContext();
+  const clock = { value: 0 };
+  const project = meterProject();
+  const engine = webaudioEngine(context, clock);
+  engine.setProject(project);
+  engine.startLocal(project.pages[0], 0, 1);
+  const trackBus = busGains(context)[0];
+  const voice = FakeAudio.created[0];
+
+  engine.setLocalTrackGain('at-main', 12);
+  const move = trackBus.gain.latest();
+  assert.ok(move, 'the fader move reaches the bus');
+  approx(move!.value, dbToGain(12), 'smooth target is +12 dB', 1e-6);
+  assert.ok(move!.timeConstant > 0 && move!.timeConstant <= 0.05, 'hot moves are smoothed');
+  assert.equal(voice.playCalls, 1, 'no restart');
+  assert.equal(voice.pauseCalls, 0, 'no pause');
+  assert.equal(voice.currentTime, 0, 'no seek');
+  assert.equal(voice.paused, false);
+
+  engine.setLocalTrackGain('at-main', 99);
+  approx(trackBus.gain.latest()!.value, dbToGain(MAX_AUDIO_GAIN_DB), 'clamped to +15', 1e-6);
+  engine.setLocalTrackGain('at-main', -90);
+  approx(trackBus.gain.latest()!.value, 0, 'below -60 is silence', 1e-6);
+  engine.setLocalTrackGain('at-main', 6);
+  approx(trackBus.gain.latest()!.value, dbToGain(6), 'restored', 1e-6);
+  engine.dispose();
+});
+
+test('setLocalTrackGain recomputes the HTMLAudio envelope in place and clamps it', () => {
+  FakeAudio.created = [];
+  const clock = { value: 0 };
+  const project = singleClipProject({
+    gainDb: 0,
+    fadeIn: { duration: 1, curve: 'linear' },
+    duration: 4,
+  });
+  const engine = elementEngine(clock);
+  engine.setProject(project);
+  engine.startLocal(project.pages[0], 0, 1);
+  const voice = FakeAudio.created[0];
+  clock.value = 1.2;
+  engine.pump();
+  approx(voice.volume, 1, 'fade-in finished at 1.2 s');
+
+  engine.setLocalTrackGain('at-main', -12);
+  approx(voice.volume, dbToGain(-12), 'element volume follows the fader immediately', 1e-6);
+  assert.equal(voice.playCalls, 1, 'no restart');
+  assert.equal(voice.pauseCalls, 0);
+  assert.equal(voice.currentTime, 0, 'no seek');
+  assert.equal(FakeAudio.created.length, 1, 'the element is never recreated');
+
+  engine.setLocalTrackGain('at-main', 30);
+  approx(voice.volume, 1, 'HTMLAudio clamps +15 dB to 1.0');
+  engine.setLocalTrackGain('at-main', -60);
+  approx(voice.volume, 0, 'a track at -60 is silent');
+  engine.dispose();
+});
+
+test('a pending clip starts with the newest fader value set after scheduling', (t) => {
+  FakeAudio.created = [];
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const clock = { value: 0 };
+  const project = validateProject({
+    schemaVersion: 1,
+    id: 'pending-fader',
+    name: '待播推子',
+    revision: 0,
+    width: 800,
+    height: 600,
+    startPageId: 'p1',
+    pages: [
+      page('p1', 'P1', {
+        audioTracks: [{ id: 'at-main', name: '主', muted: false }],
+        audioClips: [
+          clip({
+            id: 'clip-later',
+            trackId: 'at-main',
+            assetId: 'a',
+            startAt: 0.05,
+            duration: 1,
+            volume: 1,
+          }),
+        ],
+      }),
+    ],
+    assets: [audioAsset('a', 20)],
+  });
+  const engine = elementEngine(clock);
+  engine.setProject(project);
+  engine.startLocal(project.pages[0], 0, 1);
+  assert.equal(FakeAudio.created.length, 0, 'the clip is scheduled, not playing');
+  engine.setLocalTrackGain('at-main', -12);
+  t.mock.timers.tick(60);
+  assert.equal(FakeAudio.created.length, 1);
+  approx(FakeAudio.created[0].volume, dbToGain(-12), 'the new fader wins at start', 1e-6);
+  assert.equal(FakeAudio.created[0].playCalls, 1);
+  engine.dispose();
+});
+
+test('setLocalTrackGain is safe before startLocal and initialises from the page', () => {
+  FakeAudio.created = [];
+  const context = new FakeContext();
+  const clock = { value: 0 };
+  const project = meterProject();
+  let created = 0;
+  const engine = new AudioPlaybackEngine({
+    mode: 'webaudio',
+    autoTick: false,
+    now: () => clock.value,
+    resolveAssetUrl: (_project, id) => 'book-asset://local/' + id,
+    createAudio: () => new FakeAudio() as unknown as HTMLAudioElement,
+    createContext: () => {
+      created += 1;
+      return context as unknown as AudioContext;
+    },
+  });
+  assert.doesNotThrow(() => engine.setLocalTrackGain('at-main', 6));
+  assert.equal(created, 0, 'a fader write alone never opens a context');
+
+  engine.setProject(project);
+  engine.startLocal(project.pages[0], 0, 1);
+  approx(
+    busGains(context)[0].gain.value,
+    dbToGain(-6),
+    'startLocal seeds the table from the page',
+    1e-6,
+  );
+  engine.dispose();
+});
+
+test('per-channel preview mutes only its own bus and keeps playback progress', () => {
+  FakeAudio.created = [];
+  const context = new FakeContext();
+  const clock = { value: 0 };
+  const project = meterProject();
+  const engine = webaudioEngine(context, clock);
+  engine.setProject(project);
+  engine.startPage(project, project.pages[0], { includeGlobal: true });
+  const buses = busGains(context);
+  assert.equal(buses.length, 3);
+  const [, bgmBus, ambienceBus] = buses;
+  const bgmVoice = FakeAudio.created.find((voice) => voice.src.includes('/a'))!;
+  const ambienceVoice = FakeAudio.created.find((voice) => voice.src.includes('/b'))!;
+  bgmVoice.currentTime = 7;
+  ambienceVoice.currentTime = 3;
+
+  engine.setGlobalChannelPreviewEnabled('bgm', false);
+  approx(bgmBus.gain.latest()!.value, 0, 'the bgm bus is muted');
+  assert.equal(ambienceBus.gain.latest(), undefined, 'the ambience bus is untouched');
+  assert.equal(engine.channel('bgm').playing, true, 'the voice keeps running');
+  assert.equal(engine.channel('bgm').cueId, 'cue-bgm');
+  assert.equal(bgmVoice.paused, false);
+  assert.equal(bgmVoice.playCalls, 1);
+  assert.equal(bgmVoice.currentTime, 7, 'progress is preserved');
+  assert.equal(engine.channel('ambience').playing, true);
+
+  engine.setGlobalChannelPreviewEnabled('bgm', true);
+  approx(bgmBus.gain.latest()!.value, 1, 'the bus restores smoothly');
+  assert.equal(bgmVoice.currentTime, 7);
+  engine.dispose();
+});
+
+test('element fallback preview mutes one channel element while its envelope runs', () => {
+  FakeAudio.created = [];
+  const clock = { value: 0 };
+  const project = validateProject({
+    schemaVersion: 1,
+    id: 'element-channel-preview',
+    name: '元素通道监听',
+    revision: 0,
+    width: 800,
+    height: 600,
+    startPageId: 'p1',
+    audioCues: [
+      {
+        id: 'cue-bgm',
+        name: 'BGM',
+        channel: 'bgm',
+        mode: 'play',
+        assetId: 'a',
+        volumeDb: 0,
+        fadeIn: 0.5,
+        fadeOut: 0.6,
+        crossfade: 0.8,
+      },
+      {
+        id: 'cue-amb',
+        name: '环境',
+        channel: 'ambience',
+        mode: 'play',
+        assetId: 'b',
+        volumeDb: 0,
+        fadeIn: 0.5,
+        fadeOut: 0.6,
+        crossfade: 0.8,
+      },
+    ],
+    pages: [
+      page('p1', 'P1', {
+        globalAudio: { bgm: { cueId: 'cue-bgm' }, ambience: { cueId: 'cue-amb' } },
+      }),
+    ],
+    assets: [audioAsset('a', 40), audioAsset('b', 40)],
+  });
+  const engine = elementEngine(clock);
+  engine.setProject(project);
+  engine.startPage(project, project.pages[0], { includeGlobal: true });
+  const bgmVoice = FakeAudio.created[0];
+  const ambienceVoice = FakeAudio.created[1];
+
+  engine.setGlobalChannelPreviewEnabled('bgm', false);
+  assert.equal(bgmVoice.muted, true);
+  assert.equal(ambienceVoice.muted, false);
+  clock.value = 0.25;
+  engine.pump();
+  approx(bgmVoice.volume, 0.5, 'the fade-in keeps advancing while muted');
+  bgmVoice.currentTime = 4;
+
+  engine.setGlobalChannelPreviewEnabled('bgm', true);
+  assert.equal(bgmVoice.muted, false);
+  assert.equal(bgmVoice.currentTime, 4);
+
+  engine.setMuted(true);
+  assert.equal(bgmVoice.muted, true);
+  engine.setMuted(false);
+  assert.equal(bgmVoice.muted, false);
+  engine.setGlobalChannelPreviewEnabled('bgm', false);
+  engine.setMuted(true);
+  engine.setMuted(false);
+  assert.equal(bgmVoice.muted, true, 'per-channel preview survives the master toggle');
+  engine.dispose();
+});
+
+// ---------------------------------------------------------------------------
+// The offline precheck describes positive gain and pan/filter in separate warnings.
+// ---------------------------------------------------------------------------
+
+test('export flags the file:// 0 dB limit only for retained audio above 0 dB', () => {
+  const fixture = validateProject(exportFixture());
+  fixture.pages[0].audioClips[0].audioEffects!.gainKeyframes![1].value = 2.5;
+  const result = buildExportWork(fixture, '9.9.9', EXPORTED_AT);
+  const boost = result.issues.find((issue) => issue.message.includes('正增益'));
+  assert.ok(boost, 'the retained clip reaches +2.5 dB in its active envelope');
+  assert.equal(boost.severity, 'warning');
+  assert.match(boost.message, /file:\/\//);
+  assert.match(boost.message, /0 dB/);
+  assert.match(boost.message, /HTTP|桌面播放/);
+  assert.notEqual(
+    boost,
+    result.issues.find((issue) => issue.message.includes('声像或声音滤镜')),
+  );
+
+  const legacy = buildExportWork(
+    {
+      schemaVersion: 1,
+      id: 'quiet-work',
+      name: '无正增益',
+      revision: 0,
+      width: 800,
+      height: 600,
+      startPageId: 'page-only',
+      pages: [page('page-only', '唯一页')],
+      assets: [],
+    },
+    '9.9.9',
+    EXPORTED_AT,
+  );
+  assert.equal(
+    legacy.issues.some((issue) => issue.message.includes('正增益')),
+    false,
+  );
+});
+
+test('positive-gain precheck ignores unreachable cards and stop cards without an asset', () => {
+  /** The export fixture without its +2.5 dB clip, so only the mutated card can warn. */
+  const quiet = () => {
+    const fixture = exportFixture();
+    const start = fixture.pages[0] as unknown as {
+      audioClips: Array<{ gainDb?: number | null }>;
+      audioTracks: Array<{ gainDb?: number }>;
+    };
+    start.audioClips[0].gainDb = 0;
+    start.audioTracks[0].gainDb = -6;
+    return fixture;
+  };
+  const warns = (fixture: unknown) =>
+    buildExportWork(fixture, '9.9.9', EXPORTED_AT).issues.some((issue) =>
+      issue.message.includes('正增益'),
+    );
+
+  assert.equal(warns(quiet()), false, 'baseline stays quiet');
+
+  const unreachable = quiet();
+  unreachable.audioCues[3].volumeDb = 15; // cue-unused only lives on the unreachable page-e
+  assert.equal(warns(unreachable), false, 'a dropped card cannot warn');
+
+  const stopCard = quiet();
+  stopCard.audioCues[1].volumeDb = 15; // a stop card has no asset and never sounds
+  assert.equal(warns(stopCard), false, 'an asset-less stop card cannot warn');
+
+  const retained = quiet();
+  retained.audioCues[0].volumeDb = 15; // cue-bgm-a is kept and inherited by page-b/page-c
+  assert.equal(warns(retained), true, 'kept cards (direct or inherited) count');
+});
+
+test('usesOfflineBoostedAudio grades tracks, clip bases, keyframes and global cards', () => {
+  const asset = { assetId: 'aud', volumeDb: 0 };
+  assert.equal(usesOfflineBoostedAudio({ audioClips: [] }), false);
+  assert.equal(
+    usesOfflineBoostedAudio({ audioClips: [], audioTracks: [{ gainDb: 0 } as never] }),
+    false,
+  );
+  assert.equal(
+    usesOfflineBoostedAudio({ audioClips: [], audioTracks: [{ gainDb: 0.5 } as never] }),
+    true,
+  );
+  assert.equal(usesOfflineBoostedAudio({ audioClips: [clip({ gainDb: 0 }) as never] }), false);
+  assert.equal(usesOfflineBoostedAudio({ audioClips: [clip({ gainDb: 3 }) as never] }), true);
+  assert.equal(usesOfflineReducedAudio({ audioClips: [clip({ gainDb: 3 }) as never] }), true);
+  assert.equal(
+    usesOfflineBoostedAudio({
+      audioClips: [
+        clip({ gainDb: 3, audioEffects: { gainKeyframes: [{ time: 0, value: -6 }] } }) as never,
+      ],
+    }),
+    false,
+    'an active gain envelope replaces the static boost',
+  );
+  assert.equal(
+    usesOfflineBoostedAudio({
+      audioClips: [
+        clip({ gainDb: null, audioEffects: { gainKeyframes: [{ time: 0, value: 12 }] } }) as never,
+      ],
+    }),
+    false,
+    'a muted clip ignores its gain envelope',
+  );
+  assert.equal(
+    usesOfflineBoostedAudio({
+      audioClips: [
+        clip({
+          gainDb: undefined,
+          audioEffects: {
+            gainKeyframes: [
+              { time: 0, value: -6 },
+              { time: 1, value: 12 },
+            ],
+          },
+        }) as never,
+      ],
+    }),
+    true,
+  );
+  assert.equal(
+    usesOfflineBoostedAudio({
+      audioClips: [clip({ gainDb: 0, audioEffects: { volumeEnabled: false } }) as never],
+    }),
+    false,
+    'a disabled volume envelope cannot boost the signal',
+  );
+  assert.equal(usesOfflineBoostedAudio({ audioClips: [] }, [asset]), false);
+  assert.equal(
+    usesOfflineBoostedAudio({ audioClips: [] }, [{ assetId: 'aud', volumeDb: 3 }]),
+    true,
+  );
+  assert.equal(
+    usesOfflineBoostedAudio({ audioClips: [] }, [{ assetId: null, volumeDb: 12 }]),
+    false,
+    'a stop card has no source to boost',
+  );
+  assert.equal(
+    usesOfflineReducedAudio({ audioClips: [clip({ pan: -0.2 }) as never] }),
+    true,
+    'the existing single-argument call still detects pan',
+  );
+});
+
+test('setGlobalChannelPreviewEnabled leaves the project and the other channel alone', () => {
+  FakeAudio.created = [];
+  const context = new FakeContext();
+  const clock = { value: 0 };
+  const project = meterProject();
+  const before = JSON.stringify(project);
+  const engine = webaudioEngine(context, clock);
+  engine.setProject(project);
+  engine.startPage(project, project.pages[0], { includeGlobal: true });
+  engine.setGlobalChannelPreviewEnabled('ambience', false);
+  engine.setGlobalChannelPreviewEnabled('ambience', true);
+  assert.equal(JSON.stringify(project), before, 'preview toggles never touch the project');
+  assert.equal(engine.channel('bgm').cueId, 'cue-bgm');
   engine.dispose();
 });

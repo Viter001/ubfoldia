@@ -35,12 +35,12 @@ import type { TimelineClipboard } from '../core/timeline-clipboard';
 import { usePagePlayback, type PagePlayback } from './usePagePlayback';
 import { hasWorkbenchModal, runShortcutSteps } from './shortcut-routing';
 import { TimelineWaveform } from './TimelineWaveform';
-import { TimelineGlobalAudioLanes, focusAudioCue } from './TimelineGlobalAudio';
 import {
-  readGlobalAudioPreviewEnabled,
-  setGlobalAudioPreviewEnabled,
-  subscribeGlobalAudioPreview,
-} from './global-audio-preview';
+  TimelineGlobalAudioLanes,
+  focusAudioCue,
+  globalAudioConfigured,
+} from './TimelineGlobalAudio';
+import { useGlobalChannelPreview } from './global-audio-preview';
 import { canSplitAudioClip, MIN_AUDIO_SPLIT_SECONDS } from '../core/audio-effects';
 import { uniformShift } from './timeline-move';
 import { assetURL } from './api';
@@ -99,7 +99,7 @@ export type PageTimelineProps = {
   onTime: (time: number) => void;
   onSelectTrack: (trackId: string) => void;
   onSelectLayer: (layerId: string) => void;
-  onCommand: (command: Command) => void;
+  onCommand: (command: Command) => void | Promise<unknown>;
   missing: string[];
   onPlay?: (assetId: string) => void;
   onStop?: () => void;
@@ -219,9 +219,16 @@ export function PageTimeline({
   } | null>(null);
   const [showThumbnails, setShowThumbnails] = useState(false);
   const [showWaveforms, setShowWaveforms] = useState(true);
-  const [globalAudioPreview, setGlobalAudioPreview] = useState(() =>
-    readGlobalAudioPreviewEnabled(),
+  const [globalAudioPreview, toggleChannelPreview] = useGlobalChannelPreview();
+  // Expanded/collapsed is transient UI state: never written to the project.
+  const [globalAudioExpanded, setGlobalAudioExpanded] = useState(() =>
+    globalAudioConfigured(project, page),
   );
+  const globalAudioReady = globalAudioConfigured(project, page);
+  useEffect(() => {
+    setGlobalAudioExpanded(globalAudioReady);
+  }, [page.id, globalAudioReady]);
+  const audioRowCount = (globalAudioExpanded ? 2 : 1) + page.audioTracks.length;
   const [fadeDraft, setFadeDraft] = useState<{
     clipId: string;
     side: 'in' | 'out';
@@ -417,9 +424,8 @@ export function PageTimeline({
     onSelectAudioClip?.(id);
   }, [page, selection, onSelectAudioClip]);
 
-  // A toolbar/menu or another timeline surface may publish the same session
-  // switch; keep this panel's icon and the runtime in agreement.
-  useEffect(() => subscribeGlobalAudioPreview(setGlobalAudioPreview), []);
+  // The timeline heads and the mixer strips share one session switch; the
+  // shared store keeps both surfaces (and the runtime) in agreement.
 
   useEffect(() => {
     if (!notice || held.current) return;
@@ -437,7 +443,7 @@ export function PageTimeline({
   }, [playback.audioNotice]);
 
   function clampScroll(kind: TrackFamily, value: number) {
-    const rows = kind === 'object' ? page.objectTracks.length : page.audioTracks.length;
+    const rows = kind === 'object' ? page.objectTracks.length : audioRowCount;
     const rowHeight = kind === 'object' ? objectRowHeight : audioRowHeight;
     const element = kind === 'object' ? objectGroupRef.current : audioGroupRef.current;
     const visible = element ? element.clientHeight : 0;
@@ -809,11 +815,6 @@ export function PageTimeline({
     beginGesture(event, kind, id, mode, additive);
   }
 
-  function toggleGlobalAudioPreview(enabled: boolean) {
-    setGlobalAudioPreview(enabled);
-    setGlobalAudioPreviewEnabled(enabled);
-  }
-
   function splitAudioClipAt(clip: AudioClip) {
     const index = page.audioTracks.findIndex((track) => track.id === clip.trackId);
     if (page.audioTracks[index]?.locked) {
@@ -948,7 +949,7 @@ export function PageTimeline({
       name?: string;
     },
   ) {
-    onCommand({ type: 'track.patch', pageId: page.id, group, trackId, patch });
+    return onCommand({ type: 'track.patch', pageId: page.id, group, trackId, patch });
   }
 
   function addTrack(group: TrackFamily) {
@@ -1207,12 +1208,12 @@ export function PageTimeline({
     const rect = group.querySelector('.timeline-rows')?.getBoundingClientRect();
     if (!rect) return null;
     const rowHeight = kind === 'object' ? objectRowHeight : audioRowHeight;
-    const index = Math.floor(
-      (clientY - rect.top) /
-        (rect.height / (kind === 'object' ? page.objectTracks.length : page.audioTracks.length) ||
-          rowHeight),
-    );
+    // The audio scroller leads with the global BGM/ambience rows; they are not
+    // local tracks, so a pointer hovering them must never resolve to one.
+    const globalRows = kind === 'audio' ? audioRowCount - page.audioTracks.length : 0;
+    const index = Math.floor((clientY - rect.top) / rowHeight) - globalRows;
     const tracks = kind === 'object' ? page.objectTracks : page.audioTracks;
+    if (index < 0) return null;
     return tracks[index]?.id ?? null;
   }
 
@@ -1949,8 +1950,11 @@ export function PageTimeline({
               project={project}
               page={page}
               onCommand={onCommand}
-              globalAudioPreviewEnabled={globalAudioPreview}
-              onGlobalAudioPreviewEnabled={toggleGlobalAudioPreview}
+              globalAudioPreview={globalAudioPreview}
+              onToggleGlobalAudioPreview={toggleChannelPreview}
+              globalAudioExpanded={globalAudioExpanded}
+              onToggleGlobalAudioExpanded={() => setGlobalAudioExpanded((value) => !value)}
+              onGainPreview={playback.setTrackGainPreview}
               onFocusAudioCue={focusAudioCue}
               split={split}
               objectRowHeight={objectRowHeight}
@@ -2206,9 +2210,15 @@ export function PageTimeline({
                 setAudioScroll((value) => clampScroll('audio', value + event.deltaY));
               }}
             >
-              <TimelineGlobalAudioLanes project={project} page={page} onFocusCue={focusAudioCue} />
               <div className="timeline-audio-lanes" ref={audioGroupRef}>
                 <div className="timeline-rows" style={{ top: -audioScroll }}>
+                  <TimelineGlobalAudioLanes
+                    project={project}
+                    page={page}
+                    onFocusCue={focusAudioCue}
+                    expanded={globalAudioExpanded}
+                    rowHeight={audioRowHeight}
+                  />
                   {page.audioTracks.map((track, trackIndex) => (
                     <div
                       className={
@@ -2397,7 +2407,7 @@ export function PageTimeline({
                 <VerticalRange
                   label="音频轨范围"
                   testId="timeline-vbar-audio"
-                  rows={page.audioTracks.length}
+                  rows={audioRowCount}
                   rowHeight={audioRowHeight}
                   scroll={audioScroll}
                   onScroll={(value) => setAudioScroll(clampScroll('audio', value))}

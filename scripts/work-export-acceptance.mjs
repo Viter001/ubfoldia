@@ -18,6 +18,7 @@ await cp('examples/林间来信', source, { recursive: true });
 const projectFile = join(source, 'project.json');
 const fixture = JSON.parse(await readFile(projectFile, 'utf8'));
 const first = fixture.pages[0];
+const musicAssetId = first.music.assetId;
 const voiceAssetId = first.voice.assetId;
 const privateName = '仅作者可见的草稿';
 const studioDraftName = '仅素材处理可见的草稿';
@@ -38,7 +39,10 @@ await writeFile(
     updatedAt: new Date().toISOString(),
   }),
 );
-first.audioTracks = ['music', 'voice'].map((kind) => ({ id: kind, name: kind }));
+first.audioTracks = [
+  { id: 'music', name: 'music', gainDb: 15 },
+  { id: 'voice', name: 'voice' },
+];
 first.audioClips = ['music', 'voice'].map((kind) => ({
   id: kind + '-clip',
   trackId: kind,
@@ -150,6 +154,10 @@ let webDir;
 try {
   await menu();
   await editor.getByRole('dialog').getByText(new RegExp(privateName)).waitFor();
+  await editor
+    .getByRole('dialog')
+    .getByText(/(?=.*0\s*dB)(?=.*(?:HTTP|桌面))/i)
+    .waitFor();
   await pick(source);
   await button('选择导出位置…').click();
   await editor.getByText('阻断', { exact: true }).first().waitFor();
@@ -209,10 +217,12 @@ const book = JSON.parse(await readFile(join(standalone, 'book.json'), 'utf8'));
 assert.equal(book.pages.length, 5);
 assert.equal(book.assets.length, 8);
 assert.equal(book.audioCues.length, 3);
+assert.equal(book.pages[0].audioTracks.find((track) => track.id === 'music').gainDb, 15);
 assert.ok(
   book.audioCues.every((cue) => !['x', 'y', 'width', 'color'].some((field) => field in cue)),
 );
 const scorePath = book.assets.find((a) => a.id === ambient.id).path;
+const musicPath = book.assets.find((a) => a.id === musicAssetId).path;
 const voicePath = book.assets.find((a) => a.id === voiceAssetId).path;
 for (const output of [standalone, extracted]) {
   assert.ok(!(await readdir(output)).includes('studio'));
@@ -293,6 +303,13 @@ try {
         return Reflect.apply(play, this, []);
       };
       if (location.protocol === 'http:') {
+        window.testAudioGains = [];
+        const createGain = AudioContext.prototype.createGain;
+        AudioContext.prototype.createGain = function () {
+          const node = Reflect.apply(createGain, this, []);
+          window.testAudioGains.push(node);
+          return node;
+        };
         const connect = AudioNode.prototype.connect;
         AudioNode.prototype.connect = function (...args) {
           const result = Reflect.apply(connect, this, args);
@@ -338,6 +355,13 @@ try {
         voicePath,
       );
       assert.equal(voiceStart?.volume, 0, '离线播放中，旁白淡入从静音起播');
+      const musicVolume = await page.evaluate(
+        (path) =>
+          window.testAudio.find((audio) => new URL(audio.src).pathname.endsWith('/' + path))
+            ?.volume,
+        musicPath,
+      );
+      assert.equal(musicVolume, 1, '+15 dB 的合成音量在离线元素上限幅为 1');
     }
     await page.evaluate((path) => {
       window.globalVoice = window.testAudio.find((a) =>
@@ -353,7 +377,10 @@ try {
         if (!analyser) return false;
         const data = new Float32Array(analyser.fftSize);
         analyser.getFloatTimeDomainData(data);
-        return data.some((v) => Math.abs(v) > 0.0001);
+        const positiveGain = window.testAudioGains.some(
+          (node) => Math.abs(node.gain.value - Math.pow(10, 15 / 20)) < 0.05,
+        );
+        return positiveGain && data.some((v) => Math.abs(v) > 0.0001);
       });
     await page.getByRole('button', { name: '静音', exact: true }).click();
     assert.ok(await page.evaluate(() => window.testAudio.every((a) => a.muted)));

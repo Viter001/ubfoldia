@@ -33,7 +33,13 @@ import {
 } from './interaction-model';
 import { BoundedReceiptStore } from './receipts';
 import { assetUsageInPages, referencedAssetIdsInPages } from './assets-cleanup';
-import { dbToGain, gainToDb, splitAudioClip } from './audio-effects';
+import {
+  MAX_AUDIO_GAIN_DB,
+  MIN_AUDIO_GAIN_DB,
+  dbToGain,
+  gainToDb,
+  splitAudioClip,
+} from './audio-effects';
 import {
   DEFAULT_CLIP_SECONDS,
   MILLISECOND,
@@ -328,7 +334,7 @@ const audioTrack = z
     /** Solo switch; absent keeps the legacy behaviour (not soloed). */
     solo: z.boolean().optional(),
     /** Track fader in decibels; absent means 0 dB. */
-    gainDb: number.min(-60).max(6).optional(),
+    gainDb: number.min(MIN_AUDIO_GAIN_DB).max(MAX_AUDIO_GAIN_DB).optional(),
   })
   .strict();
 /** Fixed global channels: background music and ambience never fight each other. */
@@ -402,7 +408,7 @@ const audioClip = z
     legacyCue: z.enum(['music', 'voice']).optional(),
     untilPageExit: z.boolean().optional(),
     /** Static dB gain; null means silence. Absent on legacy clips (use volume). */
-    gainDb: number.min(-60).max(6).nullable().optional(),
+    gainDb: number.min(MIN_AUDIO_GAIN_DB).max(MAX_AUDIO_GAIN_DB).nullable().optional(),
     fadeIn: audioFade.optional(),
     fadeOut: audioFade.optional(),
     /** Stereo balance; -1 left, 0 center, +1 right. */
@@ -584,7 +590,7 @@ const audioCue = z
     mode: z.enum(['play', 'stop']),
     /** Required for 'play' (audio asset); must stay null for 'stop'. */
     assetId: id.nullable(),
-    volumeDb: number.min(-60).max(6).default(0),
+    volumeDb: number.min(MIN_AUDIO_GAIN_DB).max(MAX_AUDIO_GAIN_DB).default(0),
     loop: z.boolean().default(true),
     fadeIn: number.min(0).max(15).default(0.4),
     fadeOut: number.min(0).max(15).default(0.6),
@@ -853,7 +859,7 @@ const commandSchema = z.discriminatedUnion('type', [
           visible: z.boolean(),
           muted: z.boolean(),
           solo: z.boolean(),
-          gainDb: number.min(-60).max(6),
+          gainDb: number.min(MIN_AUDIO_GAIN_DB).max(MAX_AUDIO_GAIN_DB),
         })
         .partial()
         .strict(),
@@ -887,7 +893,7 @@ const commandSchema = z.discriminatedUnion('type', [
           loop: z.boolean(),
           enabled: z.boolean(),
           /** Static dB gain; null mutes. Writing it also syncs `volume`. */
-          gainDb: number.min(-60).max(6).nullable(),
+          gainDb: number.min(MIN_AUDIO_GAIN_DB).max(MAX_AUDIO_GAIN_DB).nullable(),
           fadeIn: audioFade,
           fadeOut: audioFade,
           pan: number.min(-1).max(1),
@@ -906,7 +912,7 @@ const commandSchema = z.discriminatedUnion('type', [
       mode: z.enum(['play', 'stop']).optional(),
       assetId: id.optional(),
       name: z.string().min(1).max(300).optional(),
-      volumeDb: number.min(-60).max(6).optional(),
+      volumeDb: number.min(MIN_AUDIO_GAIN_DB).max(MAX_AUDIO_GAIN_DB).optional(),
       loop: z.boolean().optional(),
       fadeIn: number.min(0).max(15).optional(),
       fadeOut: number.min(0).max(15).optional(),
@@ -932,7 +938,7 @@ const commandSchema = z.discriminatedUnion('type', [
           channel: z.enum(['bgm', 'ambience']),
           mode: z.enum(['play', 'stop']),
           assetId: id.nullable(),
-          volumeDb: number.min(-60).max(6),
+          volumeDb: number.min(MIN_AUDIO_GAIN_DB).max(MAX_AUDIO_GAIN_DB),
           loop: z.boolean(),
           fadeIn: number.min(0).max(15),
           fadeOut: number.min(0).max(15),

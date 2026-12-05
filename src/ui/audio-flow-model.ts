@@ -1,4 +1,5 @@
 import type { AudioCue } from '../core/project';
+import { MAX_AUDIO_GAIN_DB, MIN_AUDIO_GAIN_DB } from '../core/audio-effects';
 
 /** Minimal shape shared by the audio-view page and cue nodes. */
 export type AudioFlowNodeShape = {
@@ -24,7 +25,8 @@ export function clampAudioCuePatch(patch: Partial<AudioCue>): Partial<AudioCue> 
   if (next.x !== undefined) next.x = finite(next.x);
   if (next.y !== undefined) next.y = finite(next.y);
   if (next.width !== undefined) next.width = clamp(finite(next.width, 320), 180, 2400);
-  if (next.volumeDb !== undefined) next.volumeDb = clamp(finite(next.volumeDb), -60, 6);
+  if (next.volumeDb !== undefined)
+    next.volumeDb = clamp(finite(next.volumeDb), MIN_AUDIO_GAIN_DB, MAX_AUDIO_GAIN_DB);
   if (next.fadeIn !== undefined) next.fadeIn = clamp(finite(next.fadeIn, 0.4), 0, 15);
   if (next.fadeOut !== undefined) next.fadeOut = clamp(finite(next.fadeOut, 0.6), 0, 15);
   if (next.crossfade !== undefined) next.crossfade = clamp(finite(next.crossfade, 0.8), 0, 15);
