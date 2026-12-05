@@ -44,10 +44,21 @@ try {
     page.evaluate(async () => (await window.studio.invoke('state')).value.project);
   const layer = page.locator('[data-layer="' + img.id + '"]');
   async function drag(target = layer) {
-    const b = await target.boundingBox();
-    assert.ok(b?.width > 0);
-    const x = b.x + b.width / 2,
-      y = b.y + b.height / 2;
+    const hit = await target.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const fractions = [0.5, 0.25, 0.75];
+      for (const x of fractions) {
+        for (const y of fractions) {
+          const point = { x: box.x + box.width * x, y: box.y + box.height * y };
+          const hitLayer = document.elementFromPoint(point.x, point.y)?.closest('[data-layer]');
+          if (hitLayer === element) return point;
+        }
+      }
+      return null;
+    });
+    // A new image can land behind an existing layer at the centre of its bounds.
+    assert.ok(hit, 'the layer has an unobstructed canvas point');
+    const { x, y } = hit;
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + 20, y + 12, { steps: 5 });
@@ -75,7 +86,9 @@ try {
   await page.getByRole('button', { name: '添加到页面', exact: true }).first().click();
   const added = (await state()).pages[0].layers.find((l) => l.id !== img.id);
   assert.ok(added, 'asset added to page');
-  await drag(page.locator('[data-layer="' + added.id + '"]'));
+  const addedTarget = page.locator('.layer.selected[data-layer="' + added.id + '"]');
+  await addedTarget.waitFor();
+  await drag(addedTarget);
   assert.ok(
     (await state()).pages[0].layers.find((l) => l.id === added.id).x > added.x,
     'newly added image can be dragged without leaving editing',

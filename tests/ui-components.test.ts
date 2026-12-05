@@ -210,7 +210,7 @@ test('page region leaves render a migrated module and expose blank leaves as dro
       '效果',
     ),
     'blank-1',
-    'transition',
+    'page',
   );
   const group = renderToStaticMarkup(
     React.createElement(PageRegionTree, {
@@ -223,12 +223,12 @@ test('page region leaves render a migrated module and expose blank leaves as dro
       children: React.createElement('div', { className: 'group-body' }, '分组'),
     }),
   );
-  assert.match(group, /data-page-modules="effects transition"/);
+  assert.match(group, /data-page-modules="effects page"/);
   assert.match(group, /data-module-tab="effects"/);
-  assert.match(group, /data-module-tab="transition"/);
-  assert.match(group, /role="tab"[^>]*aria-selected="true"[^>]*>转场</);
-  assert.match(group, /aria-controls="[^"]*panel-transition"/);
-  assert.match(group, /模块 transition/);
+  assert.match(group, /data-module-tab="page"/);
+  assert.match(group, /role="tab"[^>]*aria-selected="true"[^>]*>页面与转场</);
+  assert.match(group, /aria-controls="[^"]*panel-page"/);
+  assert.match(group, /模块 page/);
   assert.doesNotMatch(group, /模块 effects/);
 
   const blankTree = splitPanel(
@@ -336,7 +336,7 @@ test('page workspace and inspector keep their stable classes and controls', () =
       onTime: noop,
       onSelectTrack: noop,
       workspace: {
-        layout: { ...defaults('page'), rightTab: 'layer' },
+        layout: { ...defaults('page'), rightTab: 'page' },
         patch: noop,
         placePanel: noop,
         selectPanel: noop,
@@ -359,8 +359,13 @@ test('page workspace and inspector keep their stable classes and controls', () =
   assert.match(html, /<span>文字内容<\/span>/);
   assert.match(html, /role="tab"[^>]*>效果控件/);
   assert.match(html, /role="tab"[^>]*>时间线/);
+  assert.match(html, /role="tab"[^>]*>音轨混合器/);
   assert.match(html, /role="tablist" aria-label="中下区面板"/);
+  assert.match(html, /data-page-modules="tools"/);
+  assert.match(html, /role="tab"[^>]*>工具/);
   assert.match(html, /删除图层/);
+  assert.match(html, /页面与转场/);
+  assert.match(html, /<span>页面名称<\/span>/);
 
   const effectsHtml = renderToStaticMarkup(
     React.createElement(PageWorkspace, {
@@ -376,7 +381,7 @@ test('page workspace and inspector keep their stable classes and controls', () =
       onTime: noop,
       onSelectTrack: noop,
       workspace: {
-        layout: { ...defaults('page'), rightTab: 'layer', bottomTab: 'effects' },
+        layout: { ...defaults('page'), rightTab: 'page', bottomTab: 'effects' },
         patch: noop,
         placePanel: noop,
         selectPanel: noop,
@@ -578,7 +583,12 @@ test('detaching the timeline keeps the center-bottom host while effects remains'
 
   const timelineOnly = renderToStaticMarkup(
     React.createElement(PageFrame, {
-      layout: { ...defaults('page'), bottomPanels: ['timeline'], bottomTab: 'timeline' },
+      layout: {
+        ...defaults('page'),
+        regionTrees: undefined,
+        bottomPanels: ['timeline'],
+        bottomTab: 'timeline',
+      },
       patch: noop,
       detachedTimeline: true,
       regions,
@@ -586,4 +596,47 @@ test('detaching the timeline keeps the center-bottom host while effects remains'
     }),
   );
   assert.doesNotMatch(timelineOnly, /data-testid="page-h-region-bottom"/);
+});
+
+test('the reserved tools and mixer shells render instead of the page inspector fallback', () => {
+  const { project, pageId, layerId } = sample();
+  const page = project.pages.find((item) => item.id === pageId)!;
+  const html = renderToStaticMarkup(
+    React.createElement(PageWorkspace, {
+      playingId: null,
+      onToggle: noop,
+      onJumpPage: noop,
+      project,
+      page,
+      layer: page.layers.find((item) => item.id === layerId)!,
+      selectedLayerId: layerId,
+      selectedTrackId: page.objectTracks[0].id,
+      time: 0,
+      onTime: noop,
+      onSelectTrack: noop,
+      workspace: {
+        layout: {
+          ...defaults('page'),
+          leftPanels: ['layers'],
+          rightPanels: [],
+          bottomTab: 'mixer',
+        },
+        patch: noop,
+        placePanel: noop,
+        selectPanel: noop,
+      },
+      missing: [],
+      onSelectLayer: noop,
+      onAddLayer: noop,
+      onImport: noop,
+      onImportFolder: noop,
+      onPlay: noop,
+      onStop: noop,
+      onCommand: noop,
+    }),
+  );
+  assert.match(html, /data-testid="page-tools-panel"/);
+  assert.match(html, /data-testid="page-mixer-panel"/);
+  assert.doesNotMatch(html, /class="inspector"/);
+  assert.equal(html.includes('页面名称'), false);
 });

@@ -49,25 +49,29 @@
   min-height: 0;
 }
 
+/* One CSS-pixel hairline centred in a 6px transparent hit strip; active drag doubles it. */
 .page-h-bar {
   position: absolute;
   z-index: 12;
   background: transparent;
   touch-action: none;
+  user-select: none;
 }
 
 .page-h-bar::after {
   content: '';
   position: absolute;
   background: var(--hairline, var(--border));
-  opacity: 1;
-  transition: background 140ms ease;
+  transition:
+    background 140ms ease,
+    width 140ms ease,
+    height 140ms ease;
 }
 
 .page-h-bar:hover::after,
-.page-h-bar:focus-visible::after {
+.page-h-bar:focus-visible::after,
+.page-h-bar-active::after {
   background: var(--accent);
-  opacity: 1;
 }
 
 .page-h-bar-left,
@@ -75,7 +79,7 @@
 .page-h-bar-side {
   top: 0;
   bottom: 0;
-  width: 12px;
+  width: var(--workspace-divider-hit);
   transform: translateX(-50%);
   cursor: col-resize;
 }
@@ -85,21 +89,41 @@
 .page-h-bar-side::after {
   top: 0;
   bottom: 0;
-  left: 5px;
-  width: 2px;
+  left: 50%;
+  width: var(--workspace-divider-line);
+  transform: translateX(-50%);
+}
+
+.page-h-bar-left:hover::after,
+.page-h-bar-right:hover::after,
+.page-h-bar-side:hover::after,
+.page-h-bar-left:focus-visible::after,
+.page-h-bar-right:focus-visible::after,
+.page-h-bar-side:focus-visible::after,
+.page-h-bar-left.page-h-bar-active::after,
+.page-h-bar-right.page-h-bar-active::after,
+.page-h-bar-side.page-h-bar-active::after {
+  width: var(--workspace-divider-active);
 }
 
 .page-h-bar-middle {
-  height: 12px;
+  height: var(--workspace-divider-hit);
   transform: translateY(-50%);
   cursor: row-resize;
 }
 
 .page-h-bar-middle::after {
-  top: 5px;
+  top: 50%;
   right: 0;
   left: 0;
-  height: 2px;
+  height: var(--workspace-divider-line);
+  transform: translateY(-50%);
+}
+
+.page-h-bar-middle:hover::after,
+.page-h-bar-middle:focus-visible::after,
+.page-h-bar-middle.page-h-bar-active::after {
+  height: var(--workspace-divider-active);
 }
 
 .page-h-empty {
@@ -197,66 +221,147 @@
   flex: none;
   background: transparent;
   touch-action: none;
+  user-select: none;
 }
 
 .lab-divider::after {
   content: '';
   position: absolute;
-  background: color-mix(in srgb, var(--lab-tone, var(--accent)) 35%, var(--border-strong));
-  opacity: 0.7;
+  background: var(--hairline, var(--border));
+  transition:
+    background 140ms ease,
+    width 140ms ease,
+    height 140ms ease;
 }
 
 .lab-divider:hover::after,
-.lab-divider:focus-visible::after {
+.lab-divider:focus-visible::after,
+.lab-divider-active::after {
   background: var(--accent);
-  opacity: 1;
 }
 
 .lab-divider-x {
-  width: 8px;
+  width: var(--workspace-divider-hit);
   cursor: col-resize;
 }
 
 .lab-divider-x::after {
   top: 0;
   bottom: 0;
-  left: 3px;
-  width: 2px;
+  left: 50%;
+  width: var(--workspace-divider-line);
+  transform: translateX(-50%);
 }
 
 .lab-divider-y {
-  height: 8px;
+  height: var(--workspace-divider-hit);
   cursor: row-resize;
 }
 
 .lab-divider-y::after {
-  top: 3px;
+  top: 50%;
   right: 0;
   left: 0;
-  height: 2px;
+  height: var(--workspace-divider-line);
+  transform: translateY(-50%);
 }
 
+.lab-divider-x:hover::after,
+.lab-divider-x:focus-visible::after,
+.lab-divider-x.lab-divider-active::after {
+  width: var(--workspace-divider-active);
+}
+
+.lab-divider-y:hover::after,
+.lab-divider-y:focus-visible::after,
+.lab-divider-y.lab-divider-active::after {
+  height: var(--workspace-divider-active);
+}
+
+/* Every panel tab bar is one 28px chrome strip with a 1px hairline base (FB-036). */
 .page-region-leaf .workspace-panel-heading {
   box-sizing: border-box;
-  height: 24px;
-  flex: 0 0 24px;
+  height: var(--workspace-panel-heading-height);
+  flex: 0 0 var(--workspace-panel-heading-height);
   align-items: center;
   padding: 0 4px;
   gap: 2px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--hairline);
+  user-select: none;
+}
+.page-region-leaf .workspace-panel-heading .workspace-tabs {
+  height: 100%;
+  align-items: stretch;
 }
 .page-region-leaf .workspace-panel-heading .workspace-tabs button,
-.page-region-leaf .workspace-panel-actions .workspace-menu-trigger {
+.page-region-leaf .workspace-panel-heading .workspace-panel-actions .workspace-menu-trigger {
   box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 0;
-  height: 22px;
-  padding: 0 4px;
-  line-height: 20px;
+  height: 100%;
+  padding: 0 6px;
+  line-height: 1;
+}
+.page-region-leaf .workspace-panel-heading .workspace-panel-actions .workspace-menu-trigger {
+  height: 24px;
+  padding: 0;
+  font-size: 15px;
 }
 /* A migrated leaf is a real tab group; extra tabs stay inside the narrow split. */
 .page-region-leaf .workspace-panel-heading .workspace-tabs button {
   max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/*
+ * Compact leaves only trade the 28px tab bar for a 10px grab strip while the measured width
+ * stays under 72px; the PanelTabs keep their focusable, named and pointer-draggable contract,
+ * and the text is hidden visually while its accessible name stays.
+ */
+.page-region-leaf .workspace-panel-heading.page-leaf-heading-grip {
+  height: 10px;
+  flex: 0 0 10px;
+  gap: 0;
+  padding: 0;
+}
+.page-region-leaf .workspace-panel-heading.page-leaf-heading-grip .workspace-tabs {
+  height: 100%;
+  gap: 0;
+  overflow: hidden;
+}
+.page-region-leaf .workspace-panel-heading.page-leaf-heading-grip .workspace-tabs button {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  padding: 0;
+  overflow: hidden;
+  font-size: 0;
+  line-height: 0;
+  letter-spacing: 0;
+}
+.page-region-leaf .workspace-panel-heading.page-leaf-heading-grip .workspace-tabs button::before {
+  content: '';
+  display: block;
+  width: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--border-strong);
+}
+.page-region-leaf
+  .workspace-panel-heading.page-leaf-heading-grip
+  .workspace-tabs
+  [aria-selected='true']::before {
+  background: var(--accent);
+}
+.page-region-leaf .workspace-panel-heading.page-leaf-heading-grip .page-leaf-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 /* Accepting a second module highlights the group body, not only the blank placeholder. */
 .page-region-group.module-drop-hover .page-region-module {

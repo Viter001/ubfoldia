@@ -102,10 +102,17 @@ try {
       .webContents.setZoomFactor(1),
   );
   await page.getByRole('button', { name: '编辑页面 ↗', exact: true }).first().click();
-  await page.getByText('图层属性', { exact: true }).count();
   await page.getByRole('button', { name: '添加文字', exact: true }).click();
-  await page.locator('.inspector .panel-title').filter({ hasText: '图层属性' }).waitFor();
+  const layers = page.getByRole('tabpanel', { name: '图层', exact: true });
+  const layerName = layers.getByLabel('图层名称', { exact: true });
+  await layerName.waitFor();
+  await layerName.fill('冒烟验证临时图层');
+  await layerName.press('Enter');
+  const renamed = layers.getByRole('button', { name: /冒烟验证临时图层/ }).first();
+  await renamed.waitFor();
   await page.screenshot({ path: '.agent/runs/mvp/evidence/editor.png' });
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await renamed.waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: '撤销', exact: true }).click();
   await page.getByRole('button', { name: '从头预览', exact: true }).click();
   await page.getByRole('button', { name: '展开信笺', exact: true }).click();

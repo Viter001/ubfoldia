@@ -36,8 +36,7 @@ try {
   async function detach() {
     const created = app.waitForEvent('window');
     await bottom
-      .locator('[data-page-leaf]')
-      .first()
+      .locator('[data-page-leaf="content-bottom"]')
       .getByRole('button', { name: '面板操作' })
       .click();
     await page.getByRole('button', { name: '拆出时间线', exact: true }).click();
@@ -226,7 +225,15 @@ try {
   await child.getByRole('button', { name: '回停时间线' }).click();
   await bottom.getByTestId('page-timeline').waitFor();
 
-  // Removing effects leaves timeline as the sole center-bottom module, so detaching collapses bottom.
+  // Hide the optional peers so detaching the sole remaining timeline collapses the bottom.
+  await page.getByRole('button', { name: '面板', exact: true }).click();
+  await page.getByTestId('page-panel-toggle-tools').click();
+  const panelDialog = page.getByRole('dialog', { name: '面板分区', exact: true });
+  if (!(await panelDialog.isVisible())) {
+    await page.getByRole('button', { name: '面板', exact: true }).click();
+  }
+  await page.getByTestId('page-panel-toggle-mixer').click();
+  if (await panelDialog.isVisible()) await page.keyboard.press('Escape');
   await bottom.getByRole('tab', { name: '效果控件', exact: true }).click();
   await bottom.getByRole('button', { name: '面板操作', exact: true }).click();
   await page.getByRole('button', { name: '关闭当前标签', exact: true }).click();

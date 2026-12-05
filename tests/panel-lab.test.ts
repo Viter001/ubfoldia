@@ -6,19 +6,26 @@ import {
   closePanel,
   collectLeafModules,
   collectPanels,
+  compactChromeGrip,
   createGridCross,
   createLocalCross,
+  createSplit,
   findPanel,
+  fixedPxOf,
   isLabTree,
   leafActive,
   leafModules,
   makePanel,
+  normalizeSizes,
   resizeGrid,
   resizePair,
   setLeafPanel,
+  splitChildStyle,
   splitPanel,
   withoutModule,
 } from '../src/ui/panel-lab.ts';
+import type { LabNode, LabSplit, LabSplitChild } from '../src/ui/panel-lab.ts';
+import { defaults, normalizeLayout } from '../src/ui/workspaceLayout.ts';
 
 test('splitting a panel adds a sibling in each direction and preserves the original', () => {
   const original = makePanel('p1', 'P1', 0);
@@ -210,4 +217,226 @@ test('isLabTree only accepts well-formed hosted module ids for compatibility', (
   assert.equal(isLabTree({ ...makePanel('p', 'P', 0), tabs: 'audio' }), false);
   assert.equal(isLabTree({ ...makePanel('p', 'P', 0), tabs: [''] }), false);
   assert.equal(isLabTree({ ...makePanel('p', 'P', 0), tabs: ['audio'], active: 3 }), false);
+});
+
+const leaf = (id: string, title = id) => makePanel(id, title, 0);
+
+const childrenOf = (node: LabNode): LabSplitChild[] => {
+  assert.equal(node.type, 'split');
+  return (node as LabSplit).children;
+};
+
+const fixedPair = () =>
+  createSplit('pair-root', 'x', [
+    { id: 'ch-tools', size: 50, fixedPx: 44, node: leaf('tools-leaf') },
+    { id: 'ch-body', size: 50, node: leaf('body-leaf') },
+  ]);
+
+test('fixed split and compact chrome metadata survive validation, construction and tree edits', () => {
+  const tree = fixedPair();
+  assert.equal(tree.children[0].fixedPx, 44);
+  assert.equal('fixedPx' in tree.children[1], false);
+  assert.equal('chrome' in leaf('plain'), false);
+
+  const first = leaf('leaf-a');
+  const second = leaf('leaf-b');
+  const split = (firstExtra: Record<string, unknown>, secondExtra: Record<string, unknown>) => ({
+    type: 'split',
+    id: 'split-root',
+    axis: 'x',
+    children: [
+      { id: 'child-a', size: 50, node: first, ...firstExtra },
+      { id: 'child-b', size: 50, node: second, ...secondExtra },
+    ],
+  });
+  assert.equal(isLabTree(split({ fixedPx: 44 }, {})), true);
+  assert.equal(isLabTree(split({ fixedPx: 38 }, {})), true);
+  for (const bad of ['44', 0, -8, Number.NaN, Number.POSITIVE_INFINITY, 481]) {
+    assert.equal(isLabTree(split({ fixedPx: bad }, {})), false, `fixedPx ${String(bad)}`);
+  }
+  assert.equal(isLabTree(split({}, { fixedPx: 96 })), true);
+  assert.equal(isLabTree({ ...first, chrome: 'compact' }), true);
+  assert.equal(isLabTree({ ...first, chrome: 'full' }), false);
+
+  // Tree helpers keep the new metadata instead of rebuilding leaves and children.
+  const compactTree = createSplit('compact-root', 'x', [
+    {
+      id: 'child-tools',
+      size: 20,
+      fixedPx: 44,
+      node: { ...leaf('tools', '工具'), chrome: 'compact' as const },
+    },
+    { id: 'child-side', size: 40, node: leaf('side') },
+    { id: 'child-main', size: 40, node: leaf('main') },
+  ]);
+  const withModule = addLeafModule(compactTree, 'tools', 'effects', '效果');
+  assert.equal(findPanel(withModule, 'tools')?.chrome, 'compact');
+  assert.equal(
+    findPanel(activateLeafModule(withModule, 'tools', 'effects'), 'tools')?.chrome,
+    'compact',
+  );
+  assert.equal(findPanel(withoutModule(withModule, 'effects'), 'tools')?.chrome, 'compact');
+
+  const normalized = normalizeSizes(compactTree.children);
+  assert.equal(normalized[0].fixedPx, 44);
+  assert.equal(
+    normalized.reduce((sum, child) => sum + child.size, 0),
+    100,
+  );
+
+  const closed = closePanel(compactTree, 'side');
+  assert.ok(closed && closed.type === 'split');
+  const survivor = childrenOf(closed).find((child) => child.id === 'child-tools');
+  assert.equal(survivor?.fixedPx, 44);
+  assert.equal(survivor ? (survivor.node as { chrome?: string }).chrome : undefined, 'compact');
+
+  const splitTree = splitPanel(compactTree, 'main', 'right', leaf('new-leaf'), 'split-main');
+  assert.ok(splitTree.type === 'split');
+  const toolsChild = splitTree.children.find((child) => child.id === 'child-tools');
+  assert.equal(toolsChild?.fixedPx, 44);
+});
+
+test('saved layouts keep fixed splits and compact chrome through normalization', () => {
+  const tree = {
+    type: 'split' as const,
+    id: 'bottom-root',
+    axis: 'x' as const,
+    children: [
+      {
+        id: 'bottom-tools',
+        size: 12,
+        fixedPx: 44,
+        node: {
+          ...makePanel('tools-leaf', '工具', 0),
+          panel: 'effects',
+          chrome: 'compact' as const,
+        },
+      },
+      {
+        id: 'bottom-main',
+        size: 88,
+        node: createSplit('bottom-main-split', 'y', [
+          { id: 'bottom-a', size: 50, node: leaf('bottom-a') },
+          { id: 'bottom-b', size: 50, node: leaf('bottom-b') },
+        ]),
+      },
+    ],
+  };
+  const layout = normalizeLayout({ ...defaults('page'), regionTrees: { bottom: tree } }, 'page');
+  const stored = JSON.stringify(layout.regionTrees);
+  assert.match(stored, /"fixedPx":44/);
+  assert.match(stored, /"chrome":"compact"/);
+  const roundTrip = normalizeLayout(
+    { ...defaults('page'), regionTrees: JSON.parse(stored) },
+    'page',
+  );
+  assert.deepEqual(roundTrip.regionTrees, layout.regionTrees);
+});
+
+test('a fixed split moves in pixels for pointer and keyboard and keeps the 38px floor', () => {
+  const grown = childrenOf(
+    resizePair(fixedPair(), 'pair-root', 0, 40, { unit: 'px', spanPx: 400 }),
+  );
+  assert.equal(grown[0].fixedPx, 84);
+  assert.equal(grown[1].size, 50);
+  assert.equal('fixedPx' in grown[1], false);
+
+  const floored = childrenOf(
+    resizePair(fixedPair(), 'pair-root', 0, -100, { unit: 'px', spanPx: 400 }),
+  );
+  assert.equal(floored[0].fixedPx, 38);
+
+  // Pointer pixels and keyboard percentages run through the same numeric path.
+  assert.deepEqual(
+    childrenOf(resizePair(fixedPair(), 'pair-root', 0, 10, { spanPx: 400 })),
+    childrenOf(resizePair(fixedPair(), 'pair-root', 0, 40, { unit: 'px', spanPx: 400 })),
+  );
+
+  // Growth stops before the proportional partner loses its own minimum share.
+  const squeezed = childrenOf(
+    resizePair(fixedPair(), 'pair-root', 0, 400, { unit: 'px', spanPx: 400 }),
+  );
+  assert.equal(squeezed[0].fixedPx, 362, 'the partner keeps 32px apart from the divider');
+
+  // An unmeasured split never invents pixels; the tree stays untouched.
+  const unmetred = fixedPair();
+  assert.equal(resizePair(unmetred, 'pair-root', 0, 10), unmetred);
+
+  const mirrored = createSplit('mirror-root', 'x', [
+    { id: 'ch-a', size: 50, node: leaf('a') },
+    { id: 'ch-b', size: 50, fixedPx: 44, node: leaf('b') },
+  ]);
+  assert.equal(
+    childrenOf(resizePair(mirrored, 'mirror-root', 0, -20, { unit: 'px', spanPx: 400 }))[1].fixedPx,
+    64,
+  );
+  assert.equal(
+    childrenOf(resizePair(mirrored, 'mirror-root', 0, 20, { unit: 'px', spanPx: 400 }))[1].fixedPx,
+    38,
+  );
+
+  const bothFixed = createSplit('both-root', 'x', [
+    { id: 'ch-a', size: 50, fixedPx: 44, node: leaf('a') },
+    { id: 'ch-b', size: 50, fixedPx: 120, node: leaf('b') },
+  ]);
+  const moved = childrenOf(resizePair(bothFixed, 'both-root', 0, 30, { unit: 'px', spanPx: 400 }));
+  assert.equal(moved[0].fixedPx, 74);
+  assert.equal(moved[1].fixedPx, 90);
+});
+
+test('two fixed panes share the same total after either pane hits a size limit', () => {
+  const bothFixed = createSplit('fixed-pair', 'x', [
+    { id: 'a', size: 50, fixedPx: 44, node: leaf('a') },
+    { id: 'b', size: 50, fixedPx: 120, node: leaf('b') },
+  ]);
+  const widths = (delta: number) =>
+    childrenOf(resizePair(bothFixed, 'fixed-pair', 0, delta, { unit: 'px', spanPx: 400 })).map(
+      (child) => child.fixedPx,
+    );
+  assert.deepEqual(widths(180), [126, 38]);
+  assert.deepEqual(widths(-180), [38, 126]);
+});
+
+test('fixed children keep a pixel flex basis instead of a viewport share', () => {
+  assert.deepEqual(splitChildStyle({ id: 'a', size: 50, fixedPx: 44, node: leaf('a') }), {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: '44px',
+  });
+  assert.deepEqual(splitChildStyle({ id: 'b', size: 35, node: leaf('b') }), {
+    flexGrow: 35,
+    flexShrink: 1,
+    flexBasis: 0,
+  });
+  assert.equal(
+    splitChildStyle({ id: 'c', size: 90, fixedPx: 4, node: leaf('c') }).flexBasis,
+    '38px',
+  );
+  assert.equal(
+    splitChildStyle({ id: 'd', size: 20, fixedPx: 5000, node: leaf('d') }).flexBasis,
+    '480px',
+  );
+  // The separator lives inside its left child, so the basis covers it and the leaf keeps 44px.
+  assert.deepEqual(splitChildStyle({ id: 'a', size: 50, fixedPx: 44, node: leaf('a') }, 6), {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: '50px',
+  });
+  assert.equal(
+    splitChildStyle({ id: 'e', size: 50, fixedPx: 38, node: leaf('e') }, 6).flexBasis,
+    '44px',
+  );
+  assert.equal(fixedPxOf({ fixedPx: Number.NaN }), undefined);
+  assert.equal(fixedPxOf({ fixedPx: '44px' }), undefined);
+  assert.equal(fixedPxOf({ fixedPx: 44 }), 44);
+});
+
+test('compact chrome only uses the 10px grip below 72 measured CSS pixels', () => {
+  assert.equal(compactChromeGrip(44, true), true);
+  assert.equal(compactChromeGrip(71.9, true), true);
+  assert.equal(compactChromeGrip(72, true), false);
+  assert.equal(compactChromeGrip(120, true), false);
+  assert.equal(compactChromeGrip(44, false), false);
+  assert.equal(compactChromeGrip(undefined, true), false);
+  assert.equal(compactChromeGrip(Number.NaN, true), false);
 });

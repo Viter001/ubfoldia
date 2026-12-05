@@ -1,4 +1,5 @@
 import {
+  MAX_FIXED_PX,
   activateLeafModule,
   addLeafModule,
   collectLeafModules,
@@ -6,12 +7,14 @@ import {
   isLabTree,
   leafActive,
   leafModules,
+  normalizeSizes,
   setLeafModules,
   withoutModule,
   type LabNode,
   type LabPanel,
+  type LabSplitChild,
 } from './panel-lab';
-import { H_REGION_ORDER, type HRegionKey } from './hFrame';
+import { H_REGION_ORDER, H_REGIONS, type HRegionKey } from './hFrame';
 export type WorkspaceMode = 'page' | 'flow' | 'studio';
 export type PanelSide = 'left' | 'right' | 'bottom';
 export type PanelPlacement = PanelSide | 'hidden';
@@ -51,11 +54,7 @@ export type PanelDefinition = {
 export const PANEL_REGISTRY: PanelDefinition[] = [
   { id: 'layers', title: '图层', modes: ['page'], defaultSide: 'left' },
   { id: 'assets', title: '素材', modes: ['page'], defaultSide: 'left' },
-  { id: 'page', title: '页面属性', modes: ['page', 'flow'], defaultSide: 'right' },
-  { id: 'layer', title: '图层属性', modes: ['page'], defaultSide: 'right' },
-  { id: 'transition', title: '转场', modes: ['page'], defaultSide: 'right' },
-  { id: 'effects', title: '效果控件', modes: ['page'], defaultSide: 'bottom' },
-  { id: 'agent', title: 'Agent', modes: ['flow'], defaultSide: 'right' },
+  { id: 'tools', title: '工具', modes: ['page'], defaultSide: 'bottom' },
   {
     id: 'timeline',
     title: '时间线',
@@ -63,6 +62,10 @@ export const PANEL_REGISTRY: PanelDefinition[] = [
     defaultSide: 'bottom',
     pinnedRegion: 'bottom',
   },
+  { id: 'effects', title: '效果控件', modes: ['page'], defaultSide: 'bottom' },
+  { id: 'mixer', title: '音轨混合器', modes: ['page'], defaultSide: 'bottom' },
+  { id: 'page', title: '页面与转场', modes: ['page', 'flow'], defaultSide: 'right' },
+  { id: 'agent', title: 'Agent', modes: ['flow'], defaultSide: 'right' },
 ];
 
 const MODE_PANELS: Record<WorkspaceMode, ReadonlySet<string>> = {
@@ -81,13 +84,17 @@ export function isWorkspaceMode(value: unknown): value is WorkspaceMode {
 }
 
 const PAGE_LEFT = ['layers', 'assets'];
-const PAGE_RIGHT = ['page', 'layer', 'transition'];
-const PAGE_BOTTOM = ['timeline', 'effects'];
+const PAGE_RIGHT = ['page'];
+const PAGE_BOTTOM = ['timeline', 'effects', 'mixer'];
 const FLOW_LEFT: string[] = [];
 const FLOW_RIGHT = ['page', 'agent'];
 
-/** Old page layouts saved the placeholder effect panel under this id. */
-const PANEL_ALIASES: Record<string, string> = { animation: 'effects' };
+/** Old page layouts saved the placeholder panels under these ids (and the retired tabs). */
+const PANEL_ALIASES: Record<string, string> = {
+  animation: 'effects',
+  layer: 'layers',
+  transition: 'page',
+};
 
 const aliasPanelId = (id: string): string => PANEL_ALIASES[id] ?? id;
 
@@ -97,6 +104,81 @@ export const PINNED_BOTTOM_IDS: ReadonlySet<string> = new Set(
 );
 
 const isPinnedBottom = (id: string): boolean => PINNED_BOTTOM_IDS.has(id);
+
+/** Stable ids of the reusable default center-bottom split tree. */
+export const PAGE_TOOLS_LEAF_ID = 'leaf-bottom-tools';
+const PAGE_TOOLS_SPLIT_ID = 'split-bottom-tools';
+const PAGE_TOOLS_CHILD_ID = 'child-bottom-tools';
+const PAGE_CONTENT_CHILD_ID = 'child-bottom-content';
+
+function treeIds(node: LabNode, ids = new Set<string>()): Set<string> {
+  ids.add(node.id);
+  if (node.type === 'split') {
+    for (const child of node.children) {
+      ids.add(child.id);
+      treeIds(child.node, ids);
+    }
+  }
+  return ids;
+}
+
+/** Keep the reserved ids stable unless an existing tree already uses one of them. */
+function reservedSuffix(taken: Set<string>): string {
+  const bases = [
+    PAGE_TOOLS_SPLIT_ID,
+    PAGE_TOOLS_CHILD_ID,
+    PAGE_TOOLS_LEAF_ID,
+    PAGE_CONTENT_CHILD_ID,
+  ];
+  let suffix = '';
+  for (let index = 2; bases.some((base) => taken.has(base + suffix)); index += 1) {
+    suffix = '-' + index;
+  }
+  return suffix;
+}
+
+/**
+ * The page center-bottom split: a fixed 44px compact tools strip on the left, and the content
+ * host (or an existing tree kept as one atomic child) on the right. Defaults, the built-in
+ * edit preset, the v2 migration and `resetPageFrame` all build this same stable shape.
+ */
+function toolsStripTree(content?: LabNode): LabNode {
+  const suffix = content ? reservedSuffix(treeIds(content)) : '';
+  return {
+    type: 'split',
+    id: PAGE_TOOLS_SPLIT_ID + suffix,
+    axis: 'x',
+    children: [
+      {
+        id: PAGE_TOOLS_CHILD_ID + suffix,
+        size: 44,
+        fixedPx: 44,
+        node: {
+          type: 'panel',
+          id: PAGE_TOOLS_LEAF_ID + suffix,
+          title: '工具',
+          tone: 2,
+          panel: 'tools',
+          chrome: 'compact',
+        },
+      },
+      {
+        id: PAGE_CONTENT_CHILD_ID + suffix,
+        size: 56,
+        node: content ?? {
+          type: 'panel',
+          id: 'content-bottom',
+          title: H_REGIONS.bottom.title,
+          tone: H_REGIONS.bottom.tone,
+        },
+      },
+    ],
+  };
+}
+
+export function pageBottomTree(): LabNode {
+  return toolsStripTree();
+}
 
 export const defaults = (mode: WorkspaceMode): WorkspaceLayout => {
   const flow = mode === 'flow';
@@ -115,6 +197,7 @@ export const defaults = (mode: WorkspaceMode): WorkspaceLayout => {
   if (mode === 'page') {
     layout.bottomPanels = [...PAGE_BOTTOM];
     layout.bottomTab = 'timeline';
+    layout.regionTrees = { bottom: pageBottomTree() };
   }
   return layout;
 };
@@ -150,8 +233,87 @@ export function regionHostsModule(layout: WorkspaceLayout, region: HRegionKey): 
   return !!tree && collectLeafModules(tree).length > 0;
 }
 
+/** Whether any tab group or split leaf currently hosts the module. */
+export function layoutHostsModule(layout: WorkspaceLayout, id: string): boolean {
+  return (
+    layout.leftPanels.includes(id) ||
+    layout.rightPanels.includes(id) ||
+    (layout.bottomPanels ?? []).includes(id) ||
+    treeModules(layout.regionTrees).has(id)
+  );
+}
+
+/**
+ * Empty compact leaves only come from the reserved default tools strip; an ordinary blank
+ * leaf is user-created and must stay. Dropping the emptied strip hands its pixels back to
+ * the content host instead of leaving a dead narrow column behind.
+ */
+function dropEmptyCompactLeaves(node: LabNode): LabNode | null {
+  if (node.type === 'panel') {
+    return node.chrome === 'compact' && leafModules(node).length === 0 ? null : node;
+  }
+  const children: LabSplitChild[] = [];
+  let changed = false;
+  for (const child of node.children) {
+    const next = dropEmptyCompactLeaves(child.node);
+    if (next !== child.node) changed = true;
+    if (next) children.push(next === child.node ? child : { ...child, node: next });
+  }
+  if (!changed) return node;
+  if (!children.length) return null;
+  if (children.length === 1) return children[0].node;
+  return { ...node, children: normalizeSizes(children) };
+}
+
+/** Apply the compact-strip cleanup to every region; non-split leftovers are not stored. */
+function releaseEmptyStrips(
+  trees: Partial<Record<HRegionKey, LabNode>> | undefined,
+): Partial<Record<HRegionKey, LabNode>> | undefined {
+  if (!trees) return trees;
+  let changed = false;
+  const next: Partial<Record<HRegionKey, LabNode>> = {};
+  for (const region of H_REGION_ORDER) {
+    const tree = trees[region];
+    if (!tree) continue;
+    const cleaned = dropEmptyCompactLeaves(tree);
+    if (cleaned !== tree) changed = true;
+    if (cleaned?.type === 'split') next[region] = cleaned;
+  }
+  return changed ? next : trees;
+}
+
 export function panelTitleFor(id: string): string {
   return PANEL_REGISTRY.find((panel) => panel.id === id)?.title ?? id;
+}
+
+/**
+ * A hand-edited tree can carry invalid values of the new split metadata. Dropping just the bad
+ * field degrades to the plain proportional leaf instead of rejecting the whole saved tree and
+ * losing its modules.
+ */
+function cleanLabMeta(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return value;
+  const record = value as Record<string, unknown>;
+  if (record.type === 'panel') {
+    if (record.chrome === undefined || record.chrome === 'compact') return record;
+    const { chrome: _chrome, ...rest } = record;
+    return rest;
+  }
+  if (record.type !== 'split' || !Array.isArray(record.children)) return record;
+  return {
+    ...record,
+    children: record.children.map((child) => {
+      if (!child || typeof child !== 'object') return child;
+      const entry = child as Record<string, unknown>;
+      const { fixedPx, node, ...rest } = entry;
+      const legal =
+        typeof fixedPx === 'number' &&
+        Number.isFinite(fixedPx) &&
+        fixedPx > 0 &&
+        fixedPx <= MAX_FIXED_PX;
+      return { ...rest, ...(legal ? { fixedPx } : {}), node: cleanLabMeta(node) };
+    }),
+  };
 }
 
 /**
@@ -268,16 +430,12 @@ export function normalizeLayout(raw: unknown, mode: WorkspaceMode): WorkspaceLay
   if (page && value.regionTrees && typeof value.regionTrees === 'object') {
     const trees = value.regionTrees as Record<string, unknown>;
     for (const region of H_REGION_ORDER) {
-      const tree = trees[region];
+      const tree = cleanLabMeta(trees[region]);
       if (!isLabTree(tree) || tree.type !== 'split') continue;
-      const clean = sanitizeTree(
-        aliasTree(tree),
-        allowed,
-        hosted,
-        'content-' + region,
-        PINNED_BOTTOM_IDS,
+      const clean = dropEmptyCompactLeaves(
+        sanitizeTree(aliasTree(tree), allowed, hosted, 'content-' + region, PINNED_BOTTOM_IDS),
       );
-      if (clean.type === 'split') regionTrees[region] = clean;
+      if (clean?.type === 'split') regionTrees[region] = clean;
     }
   }
   const rawLeft = Array.isArray(value.leftPanels) ? value.leftPanels : null;
@@ -294,14 +452,16 @@ export function normalizeLayout(raw: unknown, mode: WorkspaceMode): WorkspaceLay
     if (rawBottom) {
       bottomPanels = aliasPanelList(rawBottom).filter((id) => allowed.has(id) && !hosted.has(id));
     } else {
-      bottomPanels = ['timeline'];
-      const claimedByLeafOrLeft = hosted.has('effects') || leftSource.includes('effects');
       // A v1 layout (or a partial preset) never carried panel arrays and gets the new
-      // default; a saved v2 layout only migrates the tab the user actually kept.
+      // default; a saved v2 layout only migrates the tab the user actually kept. The tools
+      // strip and the mixer are docked by the one-time store migration, never by a reload.
       const defaultShape = !rawLeft && !rawRight;
-      if (!claimedByLeafOrLeft && (rightSource.includes('effects') || defaultShape)) {
+      bottomPanels = defaultShape ? [...(d.bottomPanels ?? [])] : ['timeline'];
+      const claimedByLeafOrLeft = hosted.has('effects') || leftSource.includes('effects');
+      if (claimedByLeafOrLeft) bottomPanels = bottomPanels.filter((id) => id !== 'effects');
+      else if (rightSource.includes('effects') && !bottomPanels.includes('effects'))
         bottomPanels.push('effects');
-      }
+      bottomPanels = bottomPanels.filter((id) => !hosted.has(id));
     }
     if (!bottomPanels.includes('timeline')) bottomPanels.unshift('timeline');
   }
@@ -418,10 +578,17 @@ export function placePanel(
   const inBottom = (base.bottomPanels ?? []).includes(id);
 
   if (side === 'hidden') {
-    if (!inLeft && !inRight && !inBottom) return base;
+    const inTree = treeModules(base.regionTrees).has(id);
+    if (!inLeft && !inRight && !inBottom && !inTree) return base;
+    // A module that lives in a split leaf is really removed from the tree, and the reserved
+    // tools strip gives its pixels back once it lost its last module.
+    const regionTrees = inTree
+      ? releaseEmptyStrips(clearTreeModule(base.regionTrees, id))
+      : base.regionTrees;
     return normalizeLayout(
       {
         ...base,
+        regionTrees,
         leftPanels: base.leftPanels.filter((panel) => panel !== id),
         rightPanels: base.rightPanels.filter((panel) => panel !== id),
         ...(base.bottomPanels
@@ -432,7 +599,7 @@ export function placePanel(
     );
   }
 
-  const regionTrees = clearTreeModule(base.regionTrees, id);
+  const regionTrees = releaseEmptyStrips(clearTreeModule(base.regionTrees, id));
   const leftPanels = base.leftPanels.filter((panel) => panel !== id);
   const rightPanels = base.rightPanels.filter((panel) => panel !== id);
   const bottomPanels = (base.bottomPanels ?? []).filter((panel) => panel !== id);
@@ -454,6 +621,27 @@ export function placePanel(
     },
     safeMode,
   );
+}
+
+/**
+ * Re-open one page module in its default dock from the top 「面板」 menu: the mixer returns
+ * to the center-bottom tab group and the tools module rebuilds the 44px compact strip to the
+ * left of the existing bottom tree. Every other module keeps its current placement.
+ */
+export function revealPageModule(layout: WorkspaceLayout, id: string): WorkspaceLayout {
+  const base = normalizeLayout(layout, 'page');
+  if (layoutHostsModule(base, id)) return base;
+  if (id === 'mixer') {
+    const bottomPanels = [...(base.bottomPanels ?? [])];
+    if (!bottomPanels.includes('mixer')) bottomPanels.push('mixer');
+    return normalizeLayout({ ...base, bottomPanels, bottomCollapsed: false }, 'page');
+  }
+  if (id !== 'tools') return base;
+  const regionTrees = {
+    ...base.regionTrees,
+    bottom: toolsStripTree(base.regionTrees?.bottom),
+  };
+  return normalizeLayout({ ...base, regionTrees, bottomCollapsed: false }, 'page');
 }
 
 export function activatePanel(
@@ -536,7 +724,9 @@ export function movePanelToLeaf(
   const regionTrees: Partial<Record<HRegionKey, LabNode>> = {};
   for (const key of H_REGION_ORDER) {
     const current = base.regionTrees?.[key];
-    if (current) regionTrees[key] = withoutModule(current, id);
+    if (!current) continue;
+    const cleared = dropEmptyCompactLeaves(withoutModule(current, id));
+    if (cleared?.type === 'split') regionTrees[key] = cleared;
   }
   const nextTree = regionTrees[region];
   if (!nextTree) return base;
@@ -564,7 +754,7 @@ export type Preset = {
 };
 
 export type WorkspaceStore = {
-  version: 2;
+  version: 3;
   page: WorkspaceLayout;
   flow: WorkspaceLayout;
   /** 「素材处理」独立布局；旧配置缺失时回退到 defaults('studio')。 */
@@ -578,7 +768,10 @@ export type WorkspaceStore = {
 export type Layouts = WorkspaceStore;
 
 export const MAX_USER_PRESETS = 20;
-export const STORAGE_KEY = 'ubfoldia.workspace-layout.v2';
+/** Current layout store; only this key is written. */
+export const STORAGE_KEY = 'ubfoldia.workspace-layout.v3';
+/** The v2 store is migrated once and then left untouched. */
+export const V2_STORAGE_KEY = 'ubfoldia.workspace-layout.v2';
 export const LEGACY_STORAGE_KEY = 'ubfoldia.workspace-layout.v1';
 
 const reviewLayout = (): WorkspaceLayout => ({
@@ -614,7 +807,7 @@ export function builtinPresets(): Preset[] {
 
 export function factoryLayouts(): WorkspaceStore {
   return {
-    version: 2,
+    version: 3,
     page: defaults('page'),
     flow: defaults('flow'),
     studio: defaults('studio'),
@@ -715,8 +908,42 @@ function normalizeActivePreset(
 function normalizeStore(raw: Record<string, unknown>): WorkspaceStore {
   const presets = normalizePresets(raw.presets);
   return {
-    version: 2,
+    version: 3,
     page: normalizeLayout(raw.page, 'page'),
+    flow: normalizeLayout(raw.flow, 'flow'),
+    studio: normalizeLayout(raw.studio, 'studio'),
+    presets,
+    activePreset: normalizeActivePreset(raw.activePreset, presets),
+    lastMode: isWorkspaceMode(raw.lastMode) ? raw.lastMode : 'flow',
+  };
+}
+
+/**
+ * One-time v1/v2 → v3 migration of one page layout: a layout that never carried the new page
+ * modules receives them exactly once. The mixer joins the center-bottom tab group, while the
+ * tools module takes the reserved 44px compact strip; an existing bottom tree is wrapped
+ * atomically inside that split so every planned position survives. Later reads and every
+ * normalizeLayout call never add them back.
+ */
+function injectPageModules(layout: WorkspaceLayout): WorkspaceLayout {
+  const hasTools = layoutHostsModule(layout, 'tools');
+  const hasMixer = layoutHostsModule(layout, 'mixer');
+  if (hasTools && hasMixer) return layout;
+  const bottomPanels = [...(layout.bottomPanels ?? [])];
+  if (!hasMixer && !bottomPanels.includes('mixer')) bottomPanels.push('mixer');
+  const regionTrees = hasTools
+    ? layout.regionTrees
+    : { ...layout.regionTrees, bottom: toolsStripTree(layout.regionTrees?.bottom) };
+  return normalizeLayout({ ...layout, regionTrees, bottomPanels }, 'page');
+}
+
+function migrateV2(raw: Record<string, unknown>): WorkspaceStore {
+  const presets = normalizePresets(raw.presets).map((preset) =>
+    preset.mode === 'page' ? { ...preset, layout: injectPageModules(preset.layout) } : preset,
+  );
+  return {
+    version: 3,
+    page: injectPageModules(normalizeLayout(raw.page, 'page')),
     flow: normalizeLayout(raw.flow, 'flow'),
     studio: normalizeLayout(raw.studio, 'studio'),
     presets,
@@ -728,7 +955,7 @@ function normalizeStore(raw: Record<string, unknown>): WorkspaceStore {
 function migrateV1(raw: Record<string, unknown>): WorkspaceStore {
   return {
     ...factoryLayouts(),
-    page: normalizeLayout(raw.page, 'page'),
+    page: injectPageModules(normalizeLayout(raw.page, 'page')),
     flow: normalizeLayout(raw.flow, 'flow'),
     studio: defaults('studio'),
   };
@@ -755,10 +982,18 @@ function readRaw(storage: Pick<Storage, 'getItem'>, key: string): string | null 
 }
 
 export function readLayouts(storage: Pick<Storage, 'getItem'>): WorkspaceStore {
+  // v3 first; an older build may also have left a v2 payload under the current key.
   const current = readRaw(storage, STORAGE_KEY);
   if (current !== null) {
     const parsed = parseJson(current);
-    if (isRecord(parsed) && parsed.version === 2) return normalizeStore(parsed);
+    if (isRecord(parsed) && parsed.version === 3) return normalizeStore(parsed);
+    if (isRecord(parsed) && parsed.version === 2) return migrateV2(parsed);
+    return factoryLayouts();
+  }
+  const previous = readRaw(storage, V2_STORAGE_KEY);
+  if (previous !== null) {
+    const parsed = parseJson(previous);
+    if (isRecord(parsed) && parsed.version === 2) return migrateV2(parsed);
     return factoryLayouts();
   }
   const legacy = readRaw(storage, LEGACY_STORAGE_KEY);
@@ -773,7 +1008,7 @@ export function writeLayouts(storage: Pick<Storage, 'setItem'>, layouts: Layouts
   try {
     const payload: WorkspaceStore = {
       ...layouts,
-      version: 2,
+      version: 3,
       page: normalizeLayout(layouts.page, 'page'),
       flow: normalizeLayout(layouts.flow, 'flow'),
       studio: normalizeLayout(layouts.studio, 'studio'),

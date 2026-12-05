@@ -1,6 +1,9 @@
 export type LabAxis = 'x' | 'y';
 export type LabSplitDirection = 'left' | 'right' | 'up' | 'down';
 
+/** Panel chrome variants; an absent `chrome` means the standard 28px tab bar. */
+export type LabPanelChrome = 'compact';
+
 export type LabPanel = {
   type: 'panel';
   id: string;
@@ -12,11 +15,15 @@ export type LabPanel = {
   tabs?: string[];
   /** Module the leaf shows when it is not the first tab; defaults to the first module. */
   active?: string;
+  /** Compact leaves trade the 28px tab bar for a 10px grab strip while they stay narrow. */
+  chrome?: LabPanelChrome;
 };
 
 export type LabSplitChild = {
   id: string;
   size: number;
+  /** Fixed CSS pixel width along the split axis; absent means a proportional share. */
+  fixedPx?: number;
   node: LabNode;
 };
 
@@ -35,6 +42,57 @@ export type LabGrid = {
 };
 
 const MIN_SPLIT = 8;
+/** A fixed split never shrinks below this many CSS pixels. */
+export const MIN_FIXED_PX = 38;
+/** Guard against hand-edited or runaway pixel widths. */
+export const MAX_FIXED_PX = 480;
+/** Compact chrome keeps the full 28px tab bar at or above this usable width. */
+export const COMPACT_CHROME_MAX_PX = 72;
+/** Split separators keep a 6px transparent hit strip (same value in page-frame.css). */
+export const SPLIT_DIVIDER_PX = 6;
+
+/** Legal stored fixed width: a finite positive number no wider than the guard maximum. */
+function isStoredFixedPx(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= MAX_FIXED_PX;
+}
+
+/** Resolve a child's fixed width, clamping hand-built trees into the legal range. */
+export function fixedPxOf(child: { fixedPx?: unknown }): number | undefined {
+  const value = child.fixedPx;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
+  return Math.max(MIN_FIXED_PX, Math.min(MAX_FIXED_PX, value));
+}
+
+/**
+ * Inline flex geometry for one split child. Fixed children keep a pixel basis, not a share;
+ * the trailing separator rendered inside the same child is added on top so the leaf itself
+ * stays exactly `fixedPx` wide.
+ */
+export function splitChildStyle(
+  child: LabSplitChild,
+  trailingDividerPx = 0,
+): {
+  flexGrow: number;
+  flexShrink: number;
+  flexBasis: number | string;
+} {
+  const fixed = fixedPxOf(child);
+  // Rounded only for rendering: drag deltas keep their sub-pixel accuracy in the model.
+  if (fixed !== undefined)
+    return {
+      flexGrow: 0,
+      flexShrink: 0,
+      flexBasis: `${Math.round(fixed) + Math.max(0, trailingDividerPx)}px`,
+    };
+  return { flexGrow: Math.max(0, child.size), flexShrink: 1, flexBasis: 0 };
+}
+
+/** A compact panel only shows its 10px grip below the 72px usable width. */
+export function compactChromeGrip(width: number | undefined, compact: boolean): boolean {
+  return (
+    compact && typeof width === 'number' && Number.isFinite(width) && width < COMPACT_CHROME_MAX_PX
+  );
+}
 
 let sequence = 0;
 export function nextLabId(prefix = 'node') {
@@ -179,27 +237,85 @@ export function closePanel(root: LabNode, panelId: string): LabNode | null {
   return { ...root, children: normalizeSizes(children) };
 }
 
-/** Move one local separator. Only the two children on either side change size. */
-export function resizePair(root: LabNode, splitId: string, index: number, delta: number): LabNode {
+export type LabResizeOptions = {
+  /** Measured extent of the split along its axis, in CSS pixels. */
+  spanPx?: number;
+  /** Unit of `delta`: percentages of the split (default) or CSS pixels. */
+  unit?: 'percent' | 'px';
+};
+
+/**
+ * Move one local separator. The two children on either side are the only ones edited:
+ * a proportional pair shifts its shares, while a fixed child moves in whole pixels and
+ * keeps at least {@link MIN_FIXED_PX}. Existing callers pass percentages, so a measured
+ * `spanPx` is only needed once one side carries `fixedPx`.
+ */
+export function resizePair(
+  root: LabNode,
+  splitId: string,
+  index: number,
+  delta: number,
+  options?: LabResizeOptions,
+): LabNode {
   if (root.type === 'panel') return root;
   if (root.id === splitId) {
     const children = root.children.map((child) => ({ ...child }));
     const left = children[index];
     const right = children[index + 1];
     if (!left || !right) return root;
-    const amount = Math.max(
-      -Math.max(0, left.size - MIN_SPLIT),
-      Math.min(Math.max(0, right.size - MIN_SPLIT), delta),
-    );
-    left.size += amount;
-    right.size -= amount;
+    const span =
+      typeof options?.spanPx === 'number' && Number.isFinite(options.spanPx) && options.spanPx > 0
+        ? options.spanPx
+        : undefined;
+    const pixelDelta = options?.unit === 'px';
+    const leftFixed = fixedPxOf(left);
+    const rightFixed = fixedPxOf(right);
+    if (leftFixed === undefined && rightFixed === undefined) {
+      const percent = pixelDelta ? (span === undefined ? 0 : (delta / span) * 100) : delta;
+      const amount = Math.max(
+        -Math.max(0, left.size - MIN_SPLIT),
+        Math.min(Math.max(0, right.size - MIN_SPLIT), percent),
+      );
+      left.size += amount;
+      right.size -= amount;
+      return { ...root, children };
+    }
+    const amount = pixelDelta ? delta : span === undefined ? 0 : (delta / 100) * span;
+    if (!Number.isFinite(amount) || amount === 0) return root;
+    if (leftFixed !== undefined && rightFixed !== undefined) {
+      const lower = Math.max(MIN_FIXED_PX - leftFixed, rightFixed - MAX_FIXED_PX);
+      const upper = Math.min(MAX_FIXED_PX - leftFixed, rightFixed - MIN_FIXED_PX);
+      const shift = Math.max(lower, Math.min(upper, amount));
+      left.fixedPx = leftFixed + shift;
+      right.fixedPx = rightFixed - shift;
+      return { ...root, children };
+    }
+    // Every child outside the pair keeps its room, so a fixed split can never eat the bar.
+    const flexibleFloor = (span ?? 0) * (MIN_SPLIT / 100);
+    const reserved = children.reduce((sum, child, childIndex) => {
+      if (childIndex === index || childIndex === index + 1) return sum;
+      return sum + (fixedPxOf(child) ?? flexibleFloor);
+    }, 0);
+    const dividerWidth = (children.length - 1) * SPLIT_DIVIDER_PX;
+    const ceiling =
+      span === undefined
+        ? MAX_FIXED_PX
+        : Math.max(
+            MIN_FIXED_PX,
+            Math.min(MAX_FIXED_PX, span - reserved - flexibleFloor - dividerWidth),
+          );
+    if (leftFixed !== undefined) {
+      left.fixedPx = Math.min(ceiling, Math.max(MIN_FIXED_PX, leftFixed + amount));
+    } else if (rightFixed !== undefined) {
+      right.fixedPx = Math.min(ceiling, Math.max(MIN_FIXED_PX, rightFixed - amount));
+    }
     return { ...root, children };
   }
   return {
     ...root,
     children: root.children.map((child) => ({
       ...child,
-      node: resizePair(child.node, splitId, index, delta),
+      node: resizePair(child.node, splitId, index, delta, options),
     })),
   };
 }
@@ -320,7 +436,8 @@ export function isLabTree(value: unknown): value is LabNode {
       typeof n.tone === 'number' &&
       (n.panel === undefined || validId(n.panel)) &&
       (n.tabs === undefined || (Array.isArray(n.tabs) && n.tabs.every(validId))) &&
-      (n.active === undefined || validId(n.active))
+      (n.active === undefined || validId(n.active)) &&
+      (n.chrome === undefined || n.chrome === 'compact')
     );
   }
   return (
@@ -334,6 +451,7 @@ export function isLabTree(value: unknown): value is LabNode {
         typeof child.id === 'string' &&
         Number.isFinite(child.size) &&
         child.size > 0 &&
+        (child.fixedPx === undefined || isStoredFixedPx(child.fixedPx)) &&
         isLabTree(child.node),
     )
   );

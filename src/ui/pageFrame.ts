@@ -8,6 +8,7 @@ import {
 import {
   PANEL_REGISTRY,
   defaults,
+  pageBottomTree,
   regionHostsModule,
   treeModules,
   type WorkspaceLayout,
@@ -108,17 +109,33 @@ export function restoreAllPageRegions(
   };
 }
 
+/** Modules docked by the default split tree; an explicit reset restores their own docks. */
+const RESERVED_PAGE_IDS: ReadonlySet<string> = new Set(['tools', 'mixer']);
+
 /**
- * Return modules hosted by split leaves to their default tab group before a reset. Anchored
- * modules always go back to their pinned region rather than their default side.
+ * Reset the H frame geometry/visibility and rebuild the default center-bottom split tree.
+ * Side widths and every ordinary module placement survive; leaf-hosted modules return to
+ * their default tab group (anchored modules to their pinned region), and tools/mixer go back
+ * to their default docks because this is an explicit reset.
  */
-function rehomeLeafModules(layout: WorkspaceLayout): Partial<WorkspaceLayout> {
+export function resetPageFrame(
+  layout: WorkspaceLayout,
+  mode: WorkspaceMode,
+): Partial<WorkspaceLayout> {
+  if (mode !== 'page') {
+    return {
+      ...restoreAllPageRegions(layout, mode),
+      regionTrees: undefined,
+      middleSplit: DEFAULT_BARS.middle,
+      sideSplit: DEFAULT_SIDE_SPLIT,
+    };
+  }
   const hosted = treeModules(layout.regionTrees);
-  if (!hosted.size) return {};
-  const leftPanels = [...layout.leftPanels];
-  const rightPanels = [...layout.rightPanels];
-  const bottomPanels = [...(layout.bottomPanels ?? [])];
+  const leftPanels = layout.leftPanels.filter((id) => !RESERVED_PAGE_IDS.has(id));
+  const rightPanels = layout.rightPanels.filter((id) => !RESERVED_PAGE_IDS.has(id));
+  const bottomPanels = (layout.bottomPanels ?? []).filter((id) => !RESERVED_PAGE_IDS.has(id));
   for (const id of hosted) {
+    if (RESERVED_PAGE_IDS.has(id)) continue;
     if (leftPanels.includes(id) || rightPanels.includes(id) || bottomPanels.includes(id)) continue;
     const panel = PANEL_REGISTRY.find((item) => item.id === id);
     const side = panel?.pinnedRegion ?? panel?.defaultSide ?? 'right';
@@ -126,24 +143,22 @@ function rehomeLeafModules(layout: WorkspaceLayout): Partial<WorkspaceLayout> {
     else if (side === 'bottom') bottomPanels.push(id);
     else rightPanels.push(id);
   }
-  return {
+  if (!bottomPanels.includes('mixer')) bottomPanels.push('mixer');
+  if (!bottomPanels.includes('timeline')) bottomPanels.unshift('timeline');
+  const cleared: WorkspaceLayout = {
+    ...layout,
+    regionTrees: undefined,
     leftPanels,
     rightPanels,
-    ...(layout.bottomPanels ? { bottomPanels } : {}),
+    bottomPanels,
   };
-}
-
-/** Reset only the H frame geometry/visibility; side widths and panel placement are kept. */
-export function resetPageFrame(
-  layout: WorkspaceLayout,
-  mode: WorkspaceMode,
-): Partial<WorkspaceLayout> {
-  const placement = rehomeLeafModules(layout);
-  const base = { ...layout, ...placement };
+  const restored = restoreAllPageRegions(cleared, mode);
   return {
-    ...restoreAllPageRegions(base, mode),
-    ...placement,
-    regionTrees: undefined,
+    ...restored,
+    leftPanels: restored.leftPanels ?? leftPanels,
+    rightPanels: restored.rightPanels ?? rightPanels,
+    bottomPanels: restored.bottomPanels ?? bottomPanels,
+    regionTrees: { bottom: pageBottomTree() },
     middleSplit: DEFAULT_BARS.middle,
     sideSplit: DEFAULT_SIDE_SPLIT,
   };

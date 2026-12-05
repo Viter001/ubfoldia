@@ -49,19 +49,19 @@ try {
   await shot('page');
   menu = await popup('向左侧栏添加面板');
   await shot('add-menu');
-  await menu.getByRole('button', { name: '转场 移至本栏' }).click();
-  await page.getByRole('tabpanel', { name: '转场', exact: true }).waitFor();
+  await menu.getByRole('button', { name: '页面与转场 移至本栏' }).click();
+  await page.getByRole('tabpanel', { name: '页面与转场', exact: true }).waitFor();
   menu = await popup('左侧面板操作');
   await shot('panel-menu');
   await menu.getByRole('button', { name: '关闭面板', exact: true }).click();
   menu = await popup('向左侧栏添加面板');
-  await menu.getByRole('button', { name: '转场 打开' }).click();
+  await menu.getByRole('button', { name: '页面与转场 打开' }).click();
   menu = await popup('左侧面板操作');
   await menu.getByRole('button', { name: '收起左侧栏', exact: true }).click();
   await page.getByRole('button', { name: '面板', exact: true }).click();
   await page.getByTestId('page-h-toggle-left').click();
   await page.keyboard.press('Escape');
-  await page.getByRole('tabpanel', { name: '转场', exact: true }).waitFor();
+  await page.getByRole('tabpanel', { name: '页面与转场', exact: true }).waitFor();
   const trigger = page.getByRole('button', { name: '工作区', exact: true });
   await trigger.focus();
   await trigger.press('Enter');
@@ -78,6 +78,9 @@ try {
   await restoreLeft.press('Enter');
   await page.keyboard.press('Escape');
   await page.getByRole('tabpanel', { name: '图层', exact: true }).waitFor();
+  await popup('面板');
+  await page.getByTestId('page-h-toggle-right').click();
+  await page.keyboard.press('Escape');
   // Scheme 2 single-row toolbar eliminates #command-ribbon; 文件 menu opens & closes with Escape.
   assert.equal(await page.locator('#command-ribbon').count(), 0);
   const fileTrigger = page.getByRole('button', { name: '文件', exact: true });

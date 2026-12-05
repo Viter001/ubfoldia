@@ -109,8 +109,10 @@ export function PageWorkspace({
   useEffect(() => onStop, [page.id, onStop]);
   const previousLayer = useRef(selectedLayerId);
   useEffect(() => {
+    // Selecting a layer reveals 「图层」 (which now owns the basic properties); clearing the
+    // selection returns to 「页面与转场」. A panel the user truly hid stays hidden.
     if (previousLayer.current !== selectedLayerId)
-      workspace.selectPanel(selectedLayerId ? 'layer' : 'page');
+      workspace.selectPanel(selectedLayerId ? 'layers' : 'page');
     previousLayer.current = selectedLayerId;
   }, [selectedLayerId, workspace.selectPanel]);
   // Selecting a clip whose window does not contain the playhead would otherwise
@@ -134,6 +136,7 @@ export function PageWorkspace({
           {...{
             project,
             page,
+            layer,
             selectedLayerId,
             missing,
             onSelectLayer,
@@ -206,21 +209,11 @@ export function PageWorkspace({
         />
       );
     }
-    return (
-      <PageInspector
-        time={time}
-        onTime={onTime}
-        tab={id}
-        project={project}
-        page={page}
-        layer={layer}
-        missing={missing}
-        onCommand={onCommand}
-        onPlay={onPlay}
-        onStop={onStop}
-        onSelectLayer={onSelectLayer}
-      />
-    );
+    if (id === 'page') return <PageInspector page={page} onCommand={onCommand} />;
+    if (id === 'tools') return <div className="page-module-shell" data-testid="page-tools-panel" />;
+    if (id === 'mixer') return <div className="page-module-shell" data-testid="page-mixer-panel" />;
+    // Unknown ids render nothing: the inspector must never stand in for a missing module.
+    return null;
   }
   function openEffectsPanel() {
     const hosted =
@@ -234,12 +227,20 @@ export function PageWorkspace({
   // Adding a module from a group menu also reclaims it from a split leaf.
   function placeModule(id: string, side: PanelPlacement) {
     if (side === 'hidden') workspace.placePanel(id, side);
-    else workspace.patch(movePanelToSide(workspace.layout, 'page', id, side));
+    else dropModule(id, { kind: 'group', side });
   }
   function dropModule(id: string, target: ModuleDropTarget) {
-    if (target.kind === 'leaf')
-      workspace.patch(movePanelToLeaf(workspace.layout, 'page', target.region, target.leafId, id));
-    else workspace.patch(movePanelToSide(workspace.layout, 'page', id, target.side));
+    const next =
+      target.kind === 'leaf'
+        ? movePanelToLeaf(workspace.layout, 'page', target.region, target.leafId, id)
+        : movePanelToSide(workspace.layout, 'page', id, target.side);
+    // A full normalized layout omits empty trees and open regions. The patch must also clear
+    // those fields when a move removes the tools strip or opens a collapsed bottom group.
+    workspace.patch({
+      ...next,
+      regionTrees: next.regionTrees,
+      bottomCollapsed: next.bottomCollapsed,
+    });
   }
   const group = (side: 'left' | 'right') => (
     <WorkspacePanelGroup

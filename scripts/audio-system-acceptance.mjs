@@ -169,6 +169,7 @@ try {
     async () =>
       (await window.studio.invoke('state')).value.project.pages[0].audioTracks[0].solo === true,
   );
+  await page.getByRole('button', { name: '关闭独奏音频轨 1', exact: true }).waitFor();
   assert.equal(await solo.getAttribute('aria-pressed'), 'true');
   await solo.click();
   await waitForPredicate(

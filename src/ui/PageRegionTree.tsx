@@ -1,7 +1,7 @@
 import { LeafCommands, LeafMenuItems } from './LeafCommands';
 import { WorkspacePopover } from './WorkspacePopover';
 import { TimelineWindowContext } from './TimelineWindowControls';
-import { useContext, useId, type ReactNode } from 'react';
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { LocalTree } from './LocalTree';
 import { H_REGIONS, type HRegionKey } from './hFrame';
 import { togglePageRegion } from './pageFrame';
@@ -9,12 +9,14 @@ import {
   activateLeafModule,
   closePanel,
   collectPanels,
+  compactChromeGrip,
   leafActive,
   leafModules,
   makePanel,
   resizePair,
   splitPanel,
   type LabNode,
+  type LabResizeOptions,
   type LabSplitDirection,
 } from './panel-lab';
 import {
@@ -30,6 +32,45 @@ import {
 } from './workspaceLayout';
 import type { ModuleDropTarget } from './moduleDrag';
 import { PanelTabs } from './WorkspaceFrame';
+
+/**
+ * The tab strip of one region leaf. A compact leaf measures its own usable width and only
+ * trades the 28px bar for the 10px grab strip while that width stays under the threshold;
+ * the existing PanelTabs keep the focusable, named and pointer-draggable tab contract.
+ */
+function LeafHeading({
+  compact,
+  children,
+}: {
+  compact: boolean;
+  children: (narrow: boolean) => ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState<number | undefined>(undefined);
+  useEffect(() => {
+    const element = ref.current;
+    if (!compact || !element) return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const border = entry.borderBoxSize?.[0]?.inlineSize;
+      setWidth(border ?? entry.contentRect.width);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [compact]);
+  const narrow = compactChromeGrip(width, compact);
+  return (
+    <div
+      ref={ref}
+      className={`workspace-panel-heading${compact ? ' page-leaf-heading-compact' : ''}${
+        narrow ? ' page-leaf-heading-grip' : ''
+      }`}
+    >
+      {children(narrow)}
+    </div>
+  );
+}
 
 export function PageRegionTree({
   region,
@@ -78,7 +119,10 @@ export function PageRegionTree({
 
   function place(id: string, side: PanelPlacement) {
     if (onPlace) onPlace(id, side);
-    else patch(placePanel(layout, 'page', id, side));
+    else {
+      const next = placePanel(layout, 'page', id, side);
+      patch({ ...next, regionTrees: next.regionTrees, bottomCollapsed: next.bottomCollapsed });
+    }
   }
 
   function update(next: LabNode | null) {
@@ -116,7 +160,8 @@ export function PageRegionTree({
   }
 
   function migrate(leafId: string, id: string) {
-    patch(movePanelToLeaf(layout, 'page', region, leafId, id));
+    const next = movePanelToLeaf(layout, 'page', region, leafId, id);
+    patch({ ...next, regionTrees: next.regionTrees });
   }
 
   const close = (id: string) => update(closePanel(tree, id));
@@ -127,7 +172,9 @@ export function PageRegionTree({
   return (
     <LocalTree
       node={shownTree}
-      onResize={(id, index, delta) => update(resizePair(tree, id, index, delta))}
+      onResize={(id, index, delta, options?: LabResizeOptions) =>
+        update(resizePair(tree, id, index, delta, options))
+      }
       renderLeaf={(leaf) => {
         const isContent = leaf.id === contentId;
         const modules = isContent ? [] : leafModules(leaf);
@@ -145,7 +192,9 @@ export function PageRegionTree({
             : '空白面板';
         return (
           <div
-            className={`page-region-leaf${blank ? ' page-region-blank' : ''}${modules.length || bottomHasTabs ? ' page-region-group' : ''}`}
+            className={`page-region-leaf${blank ? ' page-region-blank' : ''}${
+              modules.length || bottomHasTabs ? ' page-region-group' : ''
+            }${leaf.chrome === 'compact' ? ' page-region-compact' : ''}`}
             data-page-leaf={leaf.id}
             {...(modules.length ? { 'data-page-modules': modules.join(' ') } : {})}
             {...(!isContent
@@ -165,145 +214,153 @@ export function PageRegionTree({
               }}
             >
               {heading && (
-                <div className="workspace-panel-heading">
-                  {bottomHasTabs ? (
-                    <PanelTabs
-                      items={visibleBottomPanels.map(
-                        (id) => [id, panelTitleFor(id)] as [string, string],
-                      )}
-                      value={activeBottom}
-                      onChange={(id) => patch({ bottomTab: id })}
-                      label="中下区面板"
-                      idPrefix={prefix}
-                      onModuleDrop={onModuleDrop}
-                      nonDraggableIds={PINNED_BOTTOM_IDS}
-                    />
-                  ) : modules.length ? (
-                    <PanelTabs
-                      items={modules.map((id) => [id, panelTitleFor(id)] as [string, string])}
-                      value={active ?? ''}
-                      onChange={(id) => {
-                        const next = activateLeafModule(tree, leaf.id, id);
-                        if (next !== tree) update(next);
-                      }}
-                      label={`${H_REGIONS[region].title}分格`}
-                      idPrefix={prefix}
-                      onModuleDrop={onModuleDrop}
-                    />
-                  ) : (
-                    <span className="page-leaf-title">{title}</span>
-                  )}
-                  <div className="workspace-panel-actions">
-                    <WorkspacePopover label="添加分格" trigger="＋">
-                      {(dismiss) => (
-                        <>
-                          <LeafMenuItems kind="split" dismiss={dismiss} />
-                          {bottomContent && (
-                            <>
-                              <div className="workspace-menu-heading">添加到中下区</div>
-                              {PANEL_REGISTRY.filter(
-                                (panel) => panel.modes.includes('page') && !panel.pinnedRegion,
-                              ).map((panel) => {
-                                const exists = bottomPanels.includes(panel.id);
-                                return (
-                                  <button
-                                    key={panel.id}
-                                    type="button"
-                                    disabled={exists}
-                                    onClick={() => {
-                                      dismiss();
-                                      place(panel.id, 'bottom');
-                                    }}
-                                  >
-                                    <span>{panel.title}</span>
-                                    <small>
-                                      {exists
-                                        ? '已在中下区'
-                                        : hosted.has(panel.id)
-                                          ? '移至中下区'
-                                          : '打开'}
-                                    </small>
-                                  </button>
-                                );
-                              })}
-                            </>
+                <LeafHeading compact={leaf.chrome === 'compact'}>
+                  {(narrow) => (
+                    <>
+                      {bottomHasTabs ? (
+                        <PanelTabs
+                          items={visibleBottomPanels.map(
+                            (id) => [id, panelTitleFor(id)] as [string, string],
                           )}
-                          {blank && (
-                            <>
-                              <div className="workspace-menu-heading">迁入模块</div>
-                              {PANEL_REGISTRY.filter(
-                                (panel) => panel.modes.includes('page') && !panel.pinnedRegion,
-                              ).map((panel) => (
-                                <button
-                                  key={panel.id}
-                                  type="button"
-                                  onClick={() => {
-                                    dismiss();
-                                    migrate(leaf.id, panel.id);
-                                  }}
-                                >
-                                  <span>{panel.title}</span>
-                                  <small>{hosted.has(panel.id) ? '移至本格' : '打开'}</small>
-                                </button>
-                              ))}
-                            </>
-                          )}
-                        </>
+                          value={activeBottom}
+                          onChange={(id) => patch({ bottomTab: id })}
+                          label="中下区面板"
+                          idPrefix={prefix}
+                          onModuleDrop={onModuleDrop}
+                          nonDraggableIds={PINNED_BOTTOM_IDS}
+                        />
+                      ) : modules.length ? (
+                        <PanelTabs
+                          items={modules.map((id) => [id, panelTitleFor(id)] as [string, string])}
+                          value={active ?? ''}
+                          onChange={(id) => {
+                            const next = activateLeafModule(tree, leaf.id, id);
+                            if (next !== tree) update(next);
+                          }}
+                          label={`${H_REGIONS[region].title}分格`}
+                          idPrefix={prefix}
+                          onModuleDrop={onModuleDrop}
+                        />
+                      ) : (
+                        <span className="page-leaf-title">{title}</span>
                       )}
-                    </WorkspacePopover>
-                    <WorkspacePopover label="面板操作" trigger="⋯">
-                      {(dismiss) => (
-                        <>
-                          {bottomContent &&
-                            (activeBottom === 'timeline' ? (
-                              timelineWindow && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    dismiss();
-                                    timelineWindow.detach();
-                                  }}
-                                >
-                                  拆出时间线
-                                </button>
-                              )
-                            ) : activeBottom ? (
+                      {!narrow && (
+                        <div className="workspace-panel-actions">
+                          <WorkspacePopover label="添加分格" trigger="＋">
+                            {(dismiss) => (
                               <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    dismiss();
-                                    place(activeBottom, 'hidden');
-                                  }}
-                                >
-                                  关闭当前标签
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    dismiss();
-                                    place(activeBottom, 'right');
-                                  }}
-                                >
-                                  移至右侧栏
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    dismiss();
-                                    place(activeBottom, 'left');
-                                  }}
-                                >
-                                  移至左侧栏
-                                </button>
+                                <LeafMenuItems kind="split" dismiss={dismiss} />
+                                {bottomContent && (
+                                  <>
+                                    <div className="workspace-menu-heading">添加到中下区</div>
+                                    {PANEL_REGISTRY.filter(
+                                      (panel) =>
+                                        panel.modes.includes('page') && !panel.pinnedRegion,
+                                    ).map((panel) => {
+                                      const exists = bottomPanels.includes(panel.id);
+                                      return (
+                                        <button
+                                          key={panel.id}
+                                          type="button"
+                                          disabled={exists}
+                                          onClick={() => {
+                                            dismiss();
+                                            place(panel.id, 'bottom');
+                                          }}
+                                        >
+                                          <span>{panel.title}</span>
+                                          <small>
+                                            {exists
+                                              ? '已在中下区'
+                                              : hosted.has(panel.id)
+                                                ? '移至中下区'
+                                                : '打开'}
+                                          </small>
+                                        </button>
+                                      );
+                                    })}
+                                  </>
+                                )}
+                                {blank && (
+                                  <>
+                                    <div className="workspace-menu-heading">迁入模块</div>
+                                    {PANEL_REGISTRY.filter(
+                                      (panel) =>
+                                        panel.modes.includes('page') && !panel.pinnedRegion,
+                                    ).map((panel) => (
+                                      <button
+                                        key={panel.id}
+                                        type="button"
+                                        onClick={() => {
+                                          dismiss();
+                                          migrate(leaf.id, panel.id);
+                                        }}
+                                      >
+                                        <span>{panel.title}</span>
+                                        <small>{hosted.has(panel.id) ? '移至本格' : '打开'}</small>
+                                      </button>
+                                    ))}
+                                  </>
+                                )}
                               </>
-                            ) : null)}
-                          <LeafMenuItems kind="close" dismiss={dismiss} />
-                        </>
+                            )}
+                          </WorkspacePopover>
+                          <WorkspacePopover label="面板操作" trigger="⋯">
+                            {(dismiss) => (
+                              <>
+                                {bottomContent &&
+                                  (activeBottom === 'timeline' ? (
+                                    timelineWindow && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          dismiss();
+                                          timelineWindow.detach();
+                                        }}
+                                      >
+                                        拆出时间线
+                                      </button>
+                                    )
+                                  ) : activeBottom ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          dismiss();
+                                          place(activeBottom, 'hidden');
+                                        }}
+                                      >
+                                        关闭当前标签
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          dismiss();
+                                          place(activeBottom, 'right');
+                                        }}
+                                      >
+                                        移至右侧栏
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          dismiss();
+                                          place(activeBottom, 'left');
+                                        }}
+                                      >
+                                        移至左侧栏
+                                      </button>
+                                    </>
+                                  ) : null)}
+                                <LeafMenuItems kind="close" dismiss={dismiss} />
+                              </>
+                            )}
+                          </WorkspacePopover>
+                        </div>
                       )}
-                    </WorkspacePopover>
-                  </div>
-                </div>
+                    </>
+                  )}
+                </LeafHeading>
               )}
               {isContent ? (
                 bottomContent ? (

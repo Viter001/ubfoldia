@@ -52,6 +52,7 @@ export function PageFrame({
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1200);
+  const [activeBar, setActiveBar] = useState<FrameBarKind | null>(null);
   const drag = useRef<DragState | null>(null);
   const visible = pageRegionVisibility(layout);
   // Detaching the timeline only collapses the center-bottom once nothing else lives there.
@@ -136,6 +137,7 @@ export function PageFrame({
     event.preventDefault();
     event.currentTarget.focus();
     event.currentTarget.setPointerCapture(event.pointerId);
+    setActiveBar(spec.kind);
     const rect = frame.current?.getBoundingClientRect();
     drag.current = {
       kind: spec.kind,
@@ -164,6 +166,7 @@ export function PageFrame({
 
   function endDrag() {
     drag.current = null;
+    setActiveBar(null);
   }
 
   function keyBar(spec: BarSpec, event: React.KeyboardEvent<HTMLDivElement>) {
@@ -246,7 +249,9 @@ export function PageFrame({
         {specs.map((spec) => (
           <div
             key={spec.kind}
-            className={`page-h-bar page-h-bar-${spec.kind}`}
+            className={`page-h-bar page-h-bar-${spec.kind}${
+              activeBar === spec.kind ? ' page-h-bar-active' : ''
+            }`}
             role="separator"
             tabIndex={0}
             title={spec.label}

@@ -52,12 +52,17 @@ test('a stored v2 layout without bottomPanels migrates into the center-bottom ta
   const store = readLayouts({
     getItem: (key) => (key === STORAGE_KEY ? JSON.stringify(raw) : null),
   });
-  assert.deepEqual(store.page.bottomPanels, ['timeline', 'effects']);
+  // The legacy animation tab becomes effects below, and layer/transition merge into their
+  // canonical panels; the one-time migration also docks tools and mixer.
+  assert.deepEqual(store.page.bottomPanels, ['timeline', 'effects', 'mixer']);
   assert.equal(store.page.bottomTab, 'timeline');
-  assert.deepEqual(store.page.rightPanels, ['page', 'layer', 'transition']);
+  assert.deepEqual(store.page.rightPanels, ['page']);
   assert.equal(store.page.rightTab, 'page');
   assert.equal(store.page.rightWidth, 360);
   assert.equal(store.page.rightCollapsed, true);
   assert.equal(store.page.middleSplit, 62);
+  assert.equal(store.version, 3);
+  assert.equal(JSON.stringify(store.page.regionTrees).includes('leaf-bottom-tools'), true);
   assert.equal(store.flow.bottomPanels, undefined);
+  assert.equal(store.flow.regionTrees, undefined);
 });

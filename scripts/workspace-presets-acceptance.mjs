@@ -13,7 +13,7 @@ const env = { ...process.env, STUDIO_USER_DATA: profile, TEMP: run, TMP: run };
 delete env.ELECTRON_RUN_AS_NODE;
 let app, page;
 const errors = [];
-const key = 'ubfoldia.workspace-layout.v2';
+const key = 'ubfoldia.workspace-layout.v3';
 async function launch() {
   app = await electron.launch({
     ...(process.env.STUDIO_EXECUTABLE
@@ -56,10 +56,13 @@ async function choose(id) {
   const dialog = await workspaceMenu();
   const preset = (await stored()).presets.find((item) => item.id === id);
   await dialog.getByRole('button', { name: preset ? preset.name : id, exact: true }).click();
-  await page.waitForFunction((id) => {
-    const store = JSON.parse(localStorage.getItem('ubfoldia.workspace-layout.v2'));
-    return !!store && Object.values(store.activePreset).includes(id);
-  }, id);
+  await page.waitForFunction(
+    ({ id, key }) => {
+      const store = JSON.parse(localStorage.getItem(key));
+      return !!store && Object.values(store.activePreset).includes(id);
+    },
+    { id, key },
+  );
 }
 async function saveLayout() {
   const dialog = await workspaceMenu();
@@ -69,7 +72,7 @@ async function resetLayout() {
   const dialog = await workspaceMenu();
   await dialog.getByRole('button', { name: '重置当前布局', exact: true }).click();
 }
-const PANEL_IDS = { Agent: 'agent', 转场: 'transition', 页面与出口: 'page', 页面属性: 'page' };
+const PANEL_IDS = { Agent: 'agent', 页面与出口: 'page', 页面与转场: 'page' };
 const SIDE_NAMES = { left: '左侧', right: '右侧' };
 async function position(title, side, keyboard = false) {
   const mode = (await stored()).lastMode;
@@ -151,7 +154,7 @@ try {
   assert.equal((await stored()).page.leftWidth, 280);
   assert.equal(await page.getByRole('tab', { name: '音频', exact: true }).count(), 0);
   assert.equal(
-    await page.getByRole('tab', { name: '页面属性', exact: true }).getAttribute('aria-selected'),
+    await page.getByRole('tab', { name: '页面与转场', exact: true }).getAttribute('aria-selected'),
     'true',
   );
   await choose('review');
@@ -202,32 +205,37 @@ try {
   await position('Agent', 'right', true);
   assert.deepEqual((await stored()).flow.leftPanels, []);
   await choose('edit');
+  await page.getByRole('button', { name: '向右侧栏添加面板', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: '向右侧栏添加面板', exact: true })
+    .getByRole('button', { name: /音轨混合器/ })
+    .click();
   await page
     .getByRole('tablist', { name: '右侧面板' })
-    .getByRole('tab', { name: '转场', exact: true })
+    .getByRole('tab', { name: '页面与转场', exact: true })
     .click();
-  await position('转场', 'hidden');
-  assert.equal(await page.getByRole('tab', { name: '转场', exact: true }).count(), 0);
-  await position('转场', 'left');
+  await position('页面与转场', 'hidden');
+  assert.equal(await page.getByRole('tab', { name: '页面与转场', exact: true }).count(), 0);
+  await position('页面与转场', 'left');
   await page
     .getByRole('tablist', { name: '左侧面板' })
-    .getByRole('tab', { name: '转场', exact: true })
+    .getByRole('tab', { name: '页面与转场', exact: true })
     .waitFor();
   await page
-    .getByRole('tabpanel', { name: '转场', exact: true })
-    .getByText('页面转场', { exact: true })
-    .first()
+    .getByRole('tabpanel', { name: '页面与转场', exact: true })
+    .getByRole('combobox', { name: '效果', exact: true })
     .waitFor();
   assert.deepEqual(await state(), baseline, 'preset/panel changes leave project and history alone');
+  await position('页面与转场', 'right');
   await page
     .getByRole('tablist', { name: '右侧面板' })
-    .getByRole('tab', { name: '页面属性', exact: true })
+    .getByRole('tab', { name: '页面与转场', exact: true })
     .click();
   await page
-    .getByRole('tabpanel', { name: '页面属性', exact: true })
+    .getByRole('tabpanel', { name: '页面与转场', exact: true })
     .getByLabel('页面名称', { exact: true })
     .fill('移动面板前的输入');
-  await position('页面属性', 'left');
+  await position('页面与转场', 'left');
   await waitForPredicate(page, () =>
     window.studio
       .invoke('state')
@@ -270,7 +278,7 @@ try {
   await choose('flow');
   await choose(custom);
   assert.equal((await stored()).page.leftWidth, savedWidth);
-  assert.ok((await stored()).page.leftPanels.includes('transition'));
+  assert.ok((await stored()).page.leftPanels.includes('page'));
   await shot('custom-workspace');
   for (const zoom of [1, 1.25, 1.5]) {
     await app.evaluate(({ BrowserWindow }, zoom) => {
@@ -283,8 +291,8 @@ try {
       await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
       false,
     );
-    await position('转场', 'right', true);
-    await position('转场', 'left', true);
+    await position('页面与转场', 'right', true);
+    await position('页面与转场', 'left', true);
     const center = await page.getByTestId('page-h-region-top').boundingBox();
     assert.ok(center.width > 200 && center.height > 100);
     await shot('narrow-' + zoom);

@@ -70,8 +70,7 @@ try {
   const childPromise = app.waitForEvent('window');
   await page
     .getByTestId('page-h-region-bottom')
-    .locator('[data-page-leaf]')
-    .first()
+    .locator('[data-page-leaf="content-bottom"]')
     .getByRole('button', { name: '面板操作' })
     .click();
   await page.getByRole('button', { name: '拆出时间线', exact: true }).click();

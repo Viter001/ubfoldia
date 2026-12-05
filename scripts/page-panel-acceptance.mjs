@@ -38,6 +38,14 @@ try {
   await openPanels();
   const canvas = page.locator('.page-stage');
   const ruler = page.getByTestId('timeline-ruler');
+  const bottom = page.getByTestId('page-h-region-bottom');
+  const toolsLeaf = bottom.locator('[data-page-modules~="tools"]');
+  const assertPixels = (actual, expected, label) => {
+    assert.ok(
+      Math.abs(actual - expected) < 0.1,
+      `${label}: expected ${expected}px, got ${actual}px`,
+    );
+  };
   await canvas.waitFor();
   await ruler.waitFor();
   const buttons = await panelPopover.getByRole('button').allTextContents();
@@ -57,10 +65,20 @@ try {
   const top = page.getByTestId('page-h-region-top');
   const initial = await top.boundingBox();
   assert.ok(Math.abs(initial.width - (await frame.evaluate((el) => el.clientWidth))) < 2);
-  const divider = await page.getByTestId('page-h-middle-bar').boundingBox();
+  const middleDivider = page.getByTestId('page-h-middle-bar');
+  const divider = await middleDivider.boundingBox();
+  const lineThickness = (separator, axis) =>
+    separator.evaluate((el, axis) => parseFloat(getComputedStyle(el, '::after')[axis]), axis);
+  assertPixels(divider.height, 6, 'H separator hit area');
+  assertPixels(await lineThickness(middleDivider, 'height'), 1, 'H separator idle thickness');
   const x = divider.x + divider.width / 2;
   const y = divider.y + divider.height / 2;
   await page.mouse.move(x, y);
+  await page.waitForFunction(() => {
+    const separator = document.querySelector('[data-testid="page-h-middle-bar"]');
+    return Math.abs(parseFloat(getComputedStyle(separator, '::after').height) - 2) < 0.1;
+  });
+  assertPixels(await lineThickness(middleDivider, 'height'), 2, 'H separator hover thickness');
   await page.mouse.down();
   await page.mouse.move(x, y - 30, { steps: 6 });
   await page.mouse.up();
@@ -84,7 +102,9 @@ try {
   }
   const localBar = top.locator('.lab-divider-y');
   const localBox = await localBar.boundingBox();
-  assert.ok(localBox?.width > 8 && localBox.height >= 4);
+  assert.ok(localBox?.width > 8);
+  assertPixels(localBox.height, 6, 'local separator hit area');
+  assertPixels(await lineThickness(localBar, 'height'), 1, 'local separator idle thickness');
   const firstHeight = (await leaf.boundingBox()).height;
   const localX = localBox.x + localBox.width / 2;
   const localY = localBox.y + localBox.height / 2;
@@ -108,7 +128,7 @@ try {
   assert.equal(await side.locator('.workspace-panel-heading').count(), 1);
   for (const region of [side, top]) {
     const header = await region.locator('.workspace-panel-heading').first().boundingBox();
-    assert.ok(Math.abs(header.height - 24) < 0.1, '24 CSS pixel header');
+    assertPixels(header.height, 28, 'panel header');
   }
   await side.getByRole('button', { name: '向左侧栏添加面板' }).click();
   const sideMenu = page.getByRole('dialog', { name: '向左侧栏添加面板' });
@@ -119,10 +139,61 @@ try {
   await panelPopover.getByTestId('page-h-reset').click();
   await closePanels();
   assert.equal(await top.locator('.page-region-leaf').count(), 1);
+  assert.equal(await toolsLeaf.getByRole('tab', { name: '工具', exact: true }).count(), 1);
+  assert.equal(await bottom.getByRole('tab', { name: '音轨混合器', exact: true }).count(), 1);
+  assertPixels((await toolsLeaf.boundingBox()).width, 44, 'default tools width');
+  const compactHeader = toolsLeaf.locator('.workspace-panel-heading');
+  assertPixels((await compactHeader.boundingBox()).height, 10, 'compact tools header');
+  const fixedDivider = bottom.getByTestId('lab-divider');
+  for (let count = 0; count < 8; count++) await fixedDivider.press('ArrowLeft');
+  assertPixels((await toolsLeaf.boundingBox()).width, 38, 'minimum tools width');
+  for (let count = 0; count < 9; count++) await fixedDivider.press('Shift+ArrowRight');
+  assert.ok((await toolsLeaf.boundingBox()).width >= 72);
+  assertPixels((await compactHeader.boundingBox()).height, 28, 'full tools header');
+  await openPanels();
+  await panelPopover.getByTestId('page-h-reset').click();
+  await closePanels();
+  await page.mouse.move(1, 1);
+  for (const theme of ['tui-lime', 'porcelain-cyan']) {
+    await page.evaluate((id) => {
+      document.documentElement.dataset.theme = id;
+    }, theme);
+    await page.screenshot({ path: join(dir, `m1-1-${theme}.png`) });
+  }
+  const grip = await toolsLeaf.getByRole('tab', { name: '工具', exact: true }).boundingBox();
+  const sideGroup = await side.locator('.workspace-panel-group').boundingBox();
+  assert.ok(grip && sideGroup, 'the toolbar grab strip and destination are visible');
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(sideGroup.x + sideGroup.width / 2, sideGroup.y + sideGroup.height / 2, {
+    steps: 16,
+  });
+  await page.mouse.up();
+  await side.getByRole('tab', { name: '工具', exact: true }).waitFor();
+  assert.equal(await toolsLeaf.count(), 0, 'docking elsewhere leaves no duplicate bottom slot');
+  const toggleModule = async (id) => {
+    await openPanels();
+    await panelPopover.getByTestId('page-panel-toggle-' + id).click();
+    await closePanels();
+  };
+  await toggleModule('tools');
+  await toggleModule('mixer');
+  assert.equal(await side.getByRole('tab', { name: '工具', exact: true }).count(), 0);
+  assert.equal(await toolsLeaf.count(), 0);
+  assert.equal(await bottom.getByRole('tab', { name: '音轨混合器', exact: true }).count(), 0);
+  await page.reload();
+  await frame.waitFor();
+  await ruler.waitFor();
+  assert.equal(await toolsLeaf.count(), 0);
+  assert.equal(await bottom.getByRole('tab', { name: '音轨混合器', exact: true }).count(), 0);
+  await toggleModule('tools');
+  await toggleModule('mixer');
+  assertPixels((await toolsLeaf.boundingBox()).width, 44, 'reopened tools width');
+  await bottom.getByRole('tab', { name: '音轨混合器', exact: true }).waitFor();
   assert.equal(await revision(), before);
   await page.screenshot({ path: join(dir, 'main-page-panels.png') });
   await page.evaluate(() => {
-    const key = 'ubfoldia.workspace-layout.v2';
+    const key = 'ubfoldia.workspace-layout.v3';
     const stored = JSON.parse(localStorage.getItem(key));
     stored.page.leftPanels.push(...stored.page.rightPanels);
     stored.page.rightPanels = [];

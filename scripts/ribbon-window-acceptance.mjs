@@ -239,9 +239,9 @@ try {
     );
   }
 
-  // Transition editing now lives cleanly in the right inspector 转场 panel.
-  await page.getByRole('tab', { name: '转场', exact: true }).click();
-  const transitionPanel = page.getByRole('tabpanel', { name: '转场', exact: true });
+  // Transition editing lives alongside page properties in the right inspector.
+  await page.getByRole('tab', { name: '页面与转场', exact: true }).click();
+  const transitionPanel = page.getByRole('tabpanel', { name: '页面与转场', exact: true });
   const transitionSelect = transitionPanel.locator('select').first();
   assert.equal(await transitionSelect.inputValue(), 'fade', 'sample page starts with fade');
   await transitionSelect.selectOption('none');

@@ -22,7 +22,8 @@ const app = await electron.launch({
   args: ['.', '--project=' + project],
   env,
 });
-const STORAGE_KEY = 'ubfoldia.workspace-layout.v2';
+const STORAGE_KEY = 'ubfoldia.workspace-layout.v3';
+const V2_STORAGE_KEY = 'ubfoldia.workspace-layout.v2';
 let page;
 try {
   for (let attempt = 0; attempt < 150 && !page; attempt++) {
@@ -163,48 +164,50 @@ try {
   assert.equal(await ruler.isVisible(), true);
   await shot('05-reload-after-menu');
 
-  // 6. Clicking the 转场 tab shows its real tabpanel; no background-audio combobox exists.
-  const audioTab = right.getByRole('tab', { name: '转场', exact: true });
-  await audioTab.click();
-  assert.equal(await audioTab.getAttribute('aria-selected'), 'true');
-  const audioPanel = right.getByRole('tabpanel');
-  assert.equal(await audioPanel.getAttribute('aria-labelledby'), await audioTab.getAttribute('id'));
-  await audioPanel.getByText('页面转场', { exact: true }).waitFor();
-  assert.equal(await audioPanel.isVisible(), true);
+  // 6. Clicking the merged tab shows the real page and transition controls.
+  const pageInspectorTitle = '页面与转场';
+  const pageTab = right.getByRole('tab', { name: pageInspectorTitle, exact: true });
+  await pageTab.click();
+  assert.equal(await pageTab.getAttribute('aria-selected'), 'true');
+  const pagePanel = right.getByRole('tabpanel', { name: pageInspectorTitle, exact: true });
+  assert.equal(await pagePanel.getAttribute('aria-labelledby'), await pageTab.getAttribute('id'));
+  await pagePanel.getByRole('combobox', { name: '效果', exact: true }).waitFor();
+  await pagePanel.getByLabel('页面名称', { exact: true }).waitFor();
+  assert.equal(await pagePanel.isVisible(), true);
   await left.getByRole('tab', { name: '图层', exact: true }).click();
   await left.locator('.library').waitFor();
   assert.equal(await left.locator('[data-page-module="effects"]').count(), 1);
   await shot('06-tab-clicks');
 
   // 7. A second module dropped into the occupied leaf joins its tab group and activates.
-  await drag(right.getByRole('tab', { name: '转场', exact: true }), effectLeaf());
-  const audioLeafTab = effectLeaf().getByRole('tab', { name: '转场', exact: true });
-  await audioLeafTab.waitFor();
-  assert.equal(await audioLeafTab.getAttribute('aria-selected'), 'true');
+  await drag(
+    bottom.getByRole('tab', { name: '音轨混合器', exact: true }),
+    right.locator('.workspace-panel-group'),
+  );
+  await drag(pageTab, effectLeaf());
+  const pageLeafTab = effectLeaf().getByRole('tab', { name: pageInspectorTitle, exact: true });
+  await pageLeafTab.waitFor();
+  assert.equal(await pageLeafTab.getAttribute('aria-selected'), 'true');
   assert.equal(await effectLeaf().getByRole('tab').count(), 2);
-  assert.equal(await left.locator('[data-page-module="transition"]').count(), 1);
+  assert.equal(await left.locator('[data-page-module="page"]').count(), 1);
   assert.equal(await left.locator('[data-page-module="effects"]').count(), 0);
   stored = (await saved()).page;
-  assert.deepEqual(hostedModules(stored.regionTrees?.left), ['effects', 'transition']);
-  assert.equal(stored.rightPanels.includes('transition'), false);
-  assert.equal(stored.leftPanels.includes('transition'), false);
+  assert.deepEqual(hostedModules(stored.regionTrees?.left), ['effects', 'page']);
+  assert.equal(stored.rightPanels.includes('page'), false);
+  assert.equal(stored.leftPanels.includes('page'), false);
   await shot('07-second-tab');
 
   // 8. Clicking the first tab activates it again without moving the tab order.
   await effectLeaf().getByRole('tab', { name: '效果控件', exact: true }).click();
   await left.locator('[data-page-module="effects"]').waitFor();
   assert.equal(await effectLeaf().getByRole('tab').count(), 2);
-  assert.equal(await left.locator('[data-page-module="transition"]').count(), 0);
+  assert.equal(await left.locator('[data-page-module="page"]').count(), 0);
   await shot('08-activate-first-tab');
 
-  // 9. Drag 转场 back out; the leaf group keeps 效果控件 and the right group shows 转场.
-  await drag(
-    effectLeaf().getByRole('tab', { name: '转场', exact: true }),
-    right.locator('.workspace-panel-group'),
-  );
-  const rightAudio = right.getByRole('tab', { name: '转场', exact: true });
-  await rightAudio.waitFor();
-  assert.equal(await rightAudio.getAttribute('aria-selected'), 'true');
+  // 9. The merged inspector can return to the right while the leaf keeps 效果控件.
+  await drag(pageLeafTab, right.locator('.workspace-panel-group'));
+  await pageTab.waitFor();
+  assert.equal(await pageTab.getAttribute('aria-selected'), 'true');
   assert.equal(await effectLeaf().getByRole('tab').count(), 1);
   assert.equal(
     await effectLeaf()
@@ -214,7 +217,7 @@ try {
   );
   stored = (await saved()).page;
   assert.deepEqual(hostedModules(stored.regionTrees?.left), ['effects']);
-  assert.ok(stored.rightPanels.includes('transition'));
+  assert.ok(stored.rightPanels.includes('page'));
   assert.equal(await left.locator('[data-page-module="effects"]').count(), 1);
   await shot('09-drag-second-tab-out');
 
@@ -229,41 +232,38 @@ try {
       .getAttribute('aria-selected'),
     'true',
   );
-  assert.equal(
-    await right.getByRole('tab', { name: '转场', exact: true }).getAttribute('aria-selected'),
-    'true',
-  );
+  assert.equal(await pageTab.getAttribute('aria-selected'), 'true');
   assert.equal(await left.locator('[data-page-module="effects"]').count(), 1);
   await canvas.click({ position: { x: 60, y: 60 } });
   assert.equal(await ruler.isVisible(), true);
 
-  // 11. Real pointer drag into the existing left tab group removes the right tab.
+  // 11. Move the unified layer panel right and then drag it into the existing left group.
+  const layerTab = left.getByRole('tab', { name: '图层', exact: true });
+  await drag(layerTab, right.locator('.workspace-panel-group'));
   await drag(
-    right.getByRole('tab', { name: '图层属性', exact: true }),
+    right.getByRole('tab', { name: '图层', exact: true }),
     left.locator('.workspace-panel-group'),
   );
-  const layerTab = left.getByRole('tab', { name: '图层属性', exact: true });
   await layerTab.waitFor();
   assert.equal(await layerTab.getAttribute('aria-selected'), 'true');
-  assert.equal(await right.getByRole('tab', { name: '图层属性', exact: true }).count(), 0);
+  assert.equal(await right.getByRole('tab', { name: '图层', exact: true }).count(), 0);
+  // Use tab navigation because the drag source suppresses immediate follow-up clicks.
+  await pageTab.press('End');
   stored = (await saved()).page;
-  assert.ok(stored.leftPanels.includes('layer'));
-  assert.equal(stored.leftTab, 'layer');
-  assert.equal(stored.rightPanels.includes('layer'), false);
+  assert.ok(stored.leftPanels.includes('layers'));
+  assert.equal(stored.leftTab, 'layers');
+  assert.equal(stored.rightPanels.includes('layers'), false);
+  assert.equal(stored.rightTab, 'page');
   await shot('10-drag-into-contents-group');
 
   // 12. Reload restores both drag results and the canvas/timeline stay usable.
   await page.reload();
   await ensurePageEditor();
   await left.locator('[data-page-module="effects"]').waitFor();
-  const reloadedLayer = left.getByRole('tab', { name: '图层属性', exact: true });
-  await reloadedLayer.waitFor();
-  assert.equal(await reloadedLayer.getAttribute('aria-selected'), 'true');
-  assert.equal(await right.getByRole('tab', { name: '图层属性', exact: true }).count(), 0);
-  assert.equal(
-    await right.getByRole('tab', { name: '转场', exact: true }).getAttribute('aria-selected'),
-    'true',
-  );
+  await layerTab.waitFor();
+  assert.equal(await layerTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await right.getByRole('tab', { name: '图层', exact: true }).count(), 0);
+  assert.equal(await pageTab.getAttribute('aria-selected'), 'true');
   await canvas.click({ position: { x: 60, y: 60 } });
   assert.equal(await ruler.isVisible(), true);
   await shot('11-reload-after-drags');
@@ -281,33 +281,42 @@ try {
   assert.equal(await ruler.isVisible(), true);
 
   // 14. Old v2 layouts without bottomPanels migrate legacy `animation` into center-bottom `effects`.
-  await page.evaluate((key) => {
-    const stored = JSON.parse(localStorage.getItem(key));
-    const strip = (node) =>
-      node.type === 'panel'
-        ? Object.fromEntries(
-            Object.entries(node).filter(([field]) => !['panel', 'tabs', 'active'].includes(field)),
-          )
-        : {
-            ...node,
-            children: node.children.map((child) => ({ ...child, node: strip(child.node) })),
-          };
-    for (const region of Object.keys(stored.page.regionTrees ?? {}))
-      stored.page.regionTrees[region] = strip(stored.page.regionTrees[region]);
-    stored.page.leftPanels = ['layers', 'assets'];
-    stored.page.rightPanels = ['page', 'layer', 'transition', 'animation', 'audio'];
-    delete stored.page.bottomPanels;
-    delete stored.page.bottomTab;
-    stored.page.leftTab = 'layers';
-    stored.page.rightTab = 'page';
-    localStorage.setItem(key, JSON.stringify(stored));
-  }, STORAGE_KEY);
+  await page.evaluate(
+    ({ key, legacyKey }) => {
+      const stored = JSON.parse(localStorage.getItem(key));
+      const strip = (node) =>
+        node.type === 'panel'
+          ? Object.fromEntries(
+              Object.entries(node).filter(
+                ([field]) => !['panel', 'tabs', 'active'].includes(field),
+              ),
+            )
+          : {
+              ...node,
+              children: node.children.map((child) => ({ ...child, node: strip(child.node) })),
+            };
+      for (const region of Object.keys(stored.page.regionTrees ?? {}))
+        stored.page.regionTrees[region] = strip(stored.page.regionTrees[region]);
+      delete stored.page.regionTrees?.bottom;
+      stored.page.leftPanels = ['layers', 'assets'];
+      stored.page.rightPanels = ['page', 'layer', 'transition', 'animation', 'audio'];
+      delete stored.page.bottomPanels;
+      delete stored.page.bottomTab;
+      stored.page.leftTab = 'layers';
+      stored.page.rightTab = 'transition';
+      localStorage.setItem(legacyKey, JSON.stringify({ ...stored, version: 2 }));
+      localStorage.removeItem(key);
+    },
+    { key: STORAGE_KEY, legacyKey: V2_STORAGE_KEY },
+  );
   await page.reload();
   await ensurePageEditor();
   assert.equal(await left.locator('[data-page-module]').count(), 0);
   assert.ok((await left.locator('.page-region-leaf').count()) >= 2);
   await bottom.getByRole('tab', { name: '效果控件', exact: true }).waitFor();
-  await right.getByRole('tab', { name: '转场', exact: true }).waitFor();
+  assert.equal(await pageTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await right.getByRole('tab', { name: '转场', exact: true }).count(), 0);
+  assert.equal(await right.getByRole('tab', { name: '图层属性', exact: true }).count(), 0);
   await shot('12-old-layout');
 
   assert.deepEqual(errors, []);

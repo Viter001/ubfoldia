@@ -10,7 +10,7 @@ await mkdir(profile, { recursive: true });
 await cp('examples/林间来信', project, { recursive: true });
 const env = { ...process.env, STUDIO_USER_DATA: profile, TEMP: run, TMP: run };
 delete env.ELECTRON_RUN_AS_NODE;
-const key = 'ubfoldia.workspace-layout.v2';
+const key = 'ubfoldia.workspace-layout.v3';
 let app;
 let page;
 const errors = [];
@@ -102,11 +102,10 @@ try {
   assert.equal(await divider.count(), 0);
   await expand('right');
   await mode('页面编辑');
-  await page.getByRole('tab', { name: '转场', exact: true }).click();
+  await page.getByRole('tab', { name: '页面与转场', exact: true }).click();
   await page
-    .getByRole('tabpanel', { name: '转场', exact: true })
-    .getByText('页面转场', { exact: true })
-    .first()
+    .getByRole('tabpanel', { name: '页面与转场', exact: true })
+    .getByRole('combobox', { name: '效果', exact: true })
     .waitFor();
   const left = page.getByTestId('page-h-left-bar');
   const box = await left.boundingBox();
@@ -130,7 +129,7 @@ try {
   );
   await mode('页面编辑');
   assert.equal(
-    await page.getByRole('tab', { name: '转场', exact: true }).getAttribute('aria-selected'),
+    await page.getByRole('tab', { name: '页面与转场', exact: true }).getAttribute('aria-selected'),
     'true',
   );
   assert.equal((await saved()).page.leftTab, 'assets');
@@ -178,7 +177,7 @@ try {
   await expandPage('left');
   await expandPage('right');
   assert.equal(
-    await page.getByRole('tab', { name: '转场', exact: true }).getAttribute('aria-selected'),
+    await page.getByRole('tab', { name: '页面与转场', exact: true }).getAttribute('aria-selected'),
     'true',
   );
   assert.equal((await saved()).page.leftWidth, 300);

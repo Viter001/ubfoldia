@@ -289,16 +289,19 @@ try {
   await page.getByTestId('canvas-jump-end').click();
   await page.getByTestId('canvas-offwindow-pill').waitFor();
   await page.getByRole('button', { name: '跳到出现时刻' }).click();
-  assert.equal(await timecode.inputValue(), '00:00:00.000');
+  await waitUntil(async () => (await timecode.inputValue()) === '00:00:00.000');
 
   // 10. Keyboard nudge (ArrowRight +1px, Shift+ArrowRight +10px).
   await page.getByTestId('page-canvas-viewport').focus();
   const beforeNudge = readImage(await getState()).motion.translate[0].x;
+  const firstNode = page.getByTestId('canvas-motion-node-0');
+  const beforeNodeX = (await firstNode.boundingBox()).x;
   await page.keyboard.press('ArrowRight');
   await waitUntil(
     async () =>
       Math.abs(readImage(await getState()).motion.translate[0].x - (beforeNudge + 1)) < 0.01,
   );
+  await waitUntil(async () => (await firstNode.boundingBox()).x > beforeNodeX);
   await page.keyboard.press('Shift+ArrowRight');
   await waitUntil(
     async () =>

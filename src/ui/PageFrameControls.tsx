@@ -9,7 +9,13 @@ import {
 } from './pageFrame';
 import { RibbonGroup } from './RibbonControls';
 import type { WorkspaceController } from './useWorkspaceLayout';
-import type { WorkspaceMode } from './workspaceLayout';
+import { layoutHostsModule, revealPageModule, type WorkspaceMode } from './workspaceLayout';
+
+/** First-class page modules the 「面板」 menu can show or hide at any time. */
+const PAGE_MODULE_DOCKS = [
+  { id: 'tools', label: '工具' },
+  { id: 'mixer', label: '音轨混合器' },
+] as const;
 
 /**
  * Region controls live in the first-class 「面板」 command tab so that closing every
@@ -68,11 +74,36 @@ export function PageFrameControls({
           全部恢复
         </button>
       </RibbonGroup>
+      <RibbonGroup title="模块">
+        {PAGE_MODULE_DOCKS.map(({ id, label }) => {
+          const hosted = layoutHostsModule(layout, id);
+          return (
+            <button
+              key={id}
+              type="button"
+              data-testid={`page-panel-toggle-${id}`}
+              aria-pressed={hosted}
+              title={
+                hosted
+                  ? `关闭${label}并从布局中移除，之后可从本菜单重新打开`
+                  : `打开${label}并停靠回默认位置`
+              }
+              onClick={() => {
+                if (hosted) workspace.placePanel(id, 'hidden');
+                else workspace.patch({ ...revealPageModule(layout, id), bottomCollapsed: false });
+              }}
+            >
+              {hosted ? '关闭' : '打开'}
+              {label}
+            </button>
+          );
+        })}
+      </RibbonGroup>
       <RibbonGroup title="布局">
         <button
           type="button"
           data-testid="page-h-reset"
-          title="恢复四区与默认分隔比例；两侧宽度与面板位置保留"
+          title="恢复四区与默认分格；两侧宽度与普通面板位置保留"
           onClick={() => workspace.patch(resetPageFrame(layout, mode))}
         >
           重置分区
