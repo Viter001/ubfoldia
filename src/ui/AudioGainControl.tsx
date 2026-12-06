@@ -18,12 +18,19 @@ export const DUCK_STOPS: readonly number[] = [0, -6, -12, -24, -40];
 type GainPreview = (db: number | null, completed?: { expected: number; keepGain: boolean }) => void;
 type CommitGain = (db: number) => void | Promise<unknown>;
 
-function finishGainDrag(db: number, commit: CommitGain, preview?: GainPreview) {
+function finishGainDrag(
+  db: number,
+  commit: CommitGain,
+  preview?: GainPreview,
+  onRevert?: () => void,
+) {
   const receipt = commit(db);
-  if (!preview) return;
-  const finish = (keepGain: boolean) => preview(null, { expected: db, keepGain });
-  if (receipt)
-    void receipt.then(
+  const finish = (keepGain: boolean) => {
+    preview?.(null, { expected: db, keepGain });
+    if (!keepGain) onRevert?.();
+  };
+  if (receipt && typeof (receipt as Promise<unknown>).then === 'function')
+    void (receipt as Promise<unknown>).then(
       (result) => finish(Boolean(result)),
       () => finish(false),
     );
@@ -106,6 +113,9 @@ export function GainValueInput({
   className,
   disabled = false,
   autoFocus = false,
+  minDb = MIN_AUDIO_GAIN_DB,
+  maxDb = MAX_AUDIO_GAIN_DB,
+  title,
   onCommit,
   onClose,
 }: {
@@ -115,6 +125,9 @@ export function GainValueInput({
   className?: string;
   disabled?: boolean;
   autoFocus?: boolean;
+  minDb?: number;
+  maxDb?: number;
+  title?: string;
   onCommit: (db: number) => void;
   onClose?: () => void;
 }) {
@@ -124,7 +137,8 @@ export function GainValueInput({
   function commit(input: HTMLInputElement) {
     if (committed.current) return;
     committed.current = true;
-    const next = parseGainDbDraft(input.value, value);
+    const parsed = parseGainDbDraft(input.value, value);
+    const next = Math.round(clamp(parsed, minDb, maxDb) * 10) / 10;
     setDraft(null);
     if (Math.abs(next - value) >= 0.05) onCommit(next);
   }
@@ -135,7 +149,7 @@ export function GainValueInput({
       className={className}
       data-testid={testId}
       aria-label={label}
-      title={label + '（-60 ～ +15 dB，-∞ 为静音）'}
+      title={title ?? label + '（-60 ～ +15 dB，-∞ 为静音）'}
       value={shown}
       disabled={disabled}
       autoFocus={autoFocus}
@@ -264,7 +278,10 @@ export function CompactGainChip({
       if (pointerEvent.pointerId !== session.id) return;
       session.stop();
       if (session.moved && Math.abs(session.next - session.startDb) >= 0.05) {
-        finishGainDrag(session.next, onCommit, onPreview);
+        finishGainDrag(session.next, onCommit, onPreview, () => {
+          latest.current = value;
+          setDraft(value);
+        });
       } else {
         if (session.moved) onPreview?.(null);
         latest.current = value;
@@ -345,6 +362,8 @@ export function VerticalGainFader({
   testId,
   disabled = false,
   stops = GAIN_STOPS,
+  step = 0.5,
+  coarseStep = 2,
   onPreview,
   onCommit,
 }: {
@@ -353,6 +372,8 @@ export function VerticalGainFader({
   testId: string;
   disabled?: boolean;
   stops?: readonly number[];
+  step?: number;
+  coarseStep?: number;
   onPreview?: GainPreview;
   onCommit: CommitGain;
 }) {
@@ -411,7 +432,11 @@ export function VerticalGainFader({
       if (pointerEvent.pointerId !== event.pointerId) return;
       stop();
       const changed = moved && Math.abs(latest.current - origin.current) >= 0.05;
-      if (changed) finishGainDrag(latest.current, onCommit, onPreview);
+      if (changed)
+        finishGainDrag(latest.current, onCommit, onPreview, () => {
+          latest.current = origin.current;
+          setDraft(origin.current);
+        });
       else {
         if (moved) onPreview?.(null);
         latest.current = origin.current;
@@ -482,11 +507,15 @@ export function VerticalGainFader({
           reset();
           return;
         }
-        const step = event.shiftKey ? 2 : 0.5;
-        const delta = event.key === 'ArrowUp' ? step : event.key === 'ArrowDown' ? -step : 0;
+        const minStop = stops[stops.length - 1] ?? MIN_AUDIO_GAIN_DB;
+        const maxStop = stops[0] ?? MAX_AUDIO_GAIN_DB;
+        const deltaStep = event.shiftKey ? coarseStep : step;
+        const delta =
+          event.key === 'ArrowUp' ? deltaStep : event.key === 'ArrowDown' ? -deltaStep : 0;
         if (!delta) return;
         event.preventDefault();
-        onCommit(roundGainDb(value + delta));
+        const next = Math.round(clamp(value + delta, minStop, maxStop) * 10) / 10;
+        if (Math.abs(next - value) >= 0.05) onCommit(next);
       }}
     >
       <div className="mixer-fader-track" ref={trackRef} aria-hidden="true">

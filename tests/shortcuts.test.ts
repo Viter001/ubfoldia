@@ -520,27 +520,28 @@ test('applyBindings validates every slot atomically and replace clears only occu
   assert.deepEqual(mod.getBindings('timeline.marker'), ['Q']);
 });
 
-test('custom bindings persist as v2 differences, reload and restore new defaults', async () => {
+test('custom bindings persist as v2 differences, reload, survive conflict swap and restore defaults', async () => {
   const storage = memoryStorage();
   const mod = await loadShortcutModule(storage);
 
-  assert.equal(mod.applyBindings('canvas.hand', ['M']), true);
+  assert.equal(mod.applyBindings('canvas.hand', ['G'], true), true);
+  assert.deepEqual(mod.getBindings('canvas.hand'), ['G']);
+  assert.deepEqual(mod.getBindings('canvas.pivot'), [null]);
   assert.equal(mod.applyBindings('canvas.pivot', ['H']), true);
   assert.equal(mod.applyBindings('canvas.fit', ['Ctrl+9']), true);
-  assert.deepEqual(mod.getBindings('canvas.hand'), ['M']);
   assert.deepEqual(mod.getBindings('canvas.pivot'), ['H']);
   assert.deepEqual(mod.getBindings('canvas.fit'), ['Ctrl+9']);
 
   const payload = stored(storage);
   assert.deepEqual(Object.keys(payload).sort(), ['canvas.fit', 'canvas.hand', 'canvas.pivot']);
-  assert.deepEqual(payload['canvas.hand'], ['M']);
+  assert.deepEqual(payload['canvas.hand'], ['G']);
   assert.deepEqual(payload['canvas.pivot'], ['H']);
   assert.equal(storage.getItem(VERSION_KEY), mod.SHORTCUT_STORAGE_VERSION);
   assert.equal(mod.SHORTCUT_STORAGE_VERSION, V2);
   assert.equal('global.save' in payload, false);
 
   const reloaded = await loadShortcutModule(storage);
-  assert.deepEqual(reloaded.getBindings('canvas.hand'), ['M']);
+  assert.deepEqual(reloaded.getBindings('canvas.hand'), ['G']);
   assert.deepEqual(reloaded.getBindings('canvas.pivot'), ['H']);
   assert.deepEqual(reloaded.getBindings('canvas.fit'), ['Ctrl+9']);
 
@@ -550,6 +551,17 @@ test('custom bindings persist as v2 differences, reload and restore new defaults
   assert.deepEqual(reloaded.getBindings('canvas.fit'), ['Ctrl+0']);
   assert.deepEqual(stored(storage), {});
   assert.equal(storage.getItem(VERSION_KEY), V2);
+});
+
+test('v1 custom canvas.pivot matching the new v2 default G is not written as a redundant override', async () => {
+  const storage = memoryStorage({
+    [STORAGE_KEY]: JSON.stringify({ 'canvas.pivot': ['G'] }),
+    [VERSION_KEY]: V1,
+  });
+  const mod = await loadShortcutModule(storage);
+  assert.deepEqual(mod.getBindings('canvas.pivot'), ['G']);
+  assert.equal(storage.getItem(VERSION_KEY), V2);
+  assert.deepEqual(stored(storage), {});
 });
 
 test('corrupt, stale or conflicting v2 storage falls back safely and keeps valid entries', async () => {

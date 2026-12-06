@@ -260,10 +260,24 @@ export function PageToolsPanel({
   useEffect(() => {
     const element = rootRef.current;
     if (!element) return;
+    const measure = (entry?: ResizeObserverEntry) => {
+      // Read border-box dimensions instead of contentRect so layout-driven
+      // padding/scrollbar changes never feed back into an oscillation loop.
+      const border = entry?.borderBoxSize?.[0];
+      const rect = border ? null : element.getBoundingClientRect();
+      const width = border ? border.inlineSize : (rect?.width ?? 0);
+      const height = border ? border.blockSize : (rect?.height ?? 0);
+      if (width > 0 && height > 0) {
+        setBox((current) =>
+          Math.abs(current.width - width) < 0.5 && Math.abs(current.height - height) < 0.5
+            ? current
+            : { width, height },
+        );
+      }
+    };
+    measure();
     const observer = new ResizeObserver(([entry]) => {
-      if (!entry) return;
-      const { width, height } = entry.contentRect;
-      if (width > 0 && height > 0) setBox({ width, height });
+      if (entry) measure(entry);
     });
     observer.observe(element);
     return () => observer.disconnect();
@@ -299,12 +313,18 @@ export function PageToolsPanel({
     const win = menu.trigger.ownerDocument.defaultView;
     if (!win) return;
     const rect = menuElement.getBoundingClientRect();
+    const triggerRect = menu.trigger.getBoundingClientRect();
     const nextTop =
       rect.bottom > win.innerHeight - 6 ? Math.max(6, win.innerHeight - rect.height - 6) : menu.top;
-    const nextLeft =
-      rect.right > win.innerWidth - 6
-        ? Math.max(6, win.innerWidth - rect.width - 6)
-        : Math.max(6, Math.min(menu.left, win.innerWidth - rect.width - 6));
+    let nextLeft = menu.left;
+    if (menu.left < triggerRect.left && rect.right > triggerRect.left - 6) {
+      nextLeft = Math.max(6, triggerRect.left - rect.width - 6);
+    } else if (rect.right > win.innerWidth - 6) {
+      const flipped = triggerRect.left - rect.width - 6;
+      nextLeft = flipped >= 6 ? flipped : Math.max(6, win.innerWidth - rect.width - 6);
+    } else {
+      nextLeft = Math.max(6, Math.min(menu.left, win.innerWidth - rect.width - 6));
+    }
     if (nextTop !== menu.top || nextLeft !== menu.left) {
       setMenu((current) =>
         current && current.group === menu.group
@@ -440,7 +460,7 @@ export function PageToolsPanel({
               type="button"
               className="page-tool-btn"
               data-testid={group.testId}
-              data-tool-id={group.tool}
+              data-tool-id={group.disabled ? undefined : group.tool}
               data-has-menu={children.length ? 'true' : undefined}
               data-active-variant={variant ? variant.tool : undefined}
               aria-pressed={pressed}

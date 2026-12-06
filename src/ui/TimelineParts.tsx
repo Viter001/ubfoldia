@@ -669,11 +669,17 @@ export function TimelineTrackHeads({
                     type="button"
                     className="timeline-track-select"
                     onDoubleClick={() => setRenaming(track.id)}
-                    title={audioTrackLabel(index)}
+                    title={
+                      track.name && track.name !== '音频' && track.name !== audioTrackLabel(index)
+                        ? audioTrackLabel(index) + ' · ' + track.name
+                        : audioTrackLabel(index)
+                    }
                     {...dragHead('audio', track.id, track.locked)}
                   >
                     <span className="timeline-track-index">{audioTrackLabel(index)}</span>
-                    <strong>{track.name}</strong>
+                    {track.name &&
+                      track.name !== '音频' &&
+                      track.name !== audioTrackLabel(index) && <strong>{track.name}</strong>}
                   </button>
                 )}
                 <TrackArrows

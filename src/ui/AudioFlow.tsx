@@ -474,7 +474,7 @@ export function AudioFlowInspector(props: Props) {
           type="number"
           step={0.1}
           min={key === 'volumeDb' ? MIN_AUDIO_GAIN_DB : 0}
-          max={MAX_AUDIO_GAIN_DB}
+          max={key === 'volumeDb' ? MAX_AUDIO_GAIN_DB : 15}
           value={cue[key]}
           onChange={(v) => patch(clampAudioCuePatch({ [key]: Number(v) } as Partial<AudioCue>))}
         />

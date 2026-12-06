@@ -121,12 +121,22 @@ export function LocalTree({
         const next = node.children[index + 1];
         const fixedPx = fixedPxOf(child);
         const separatorFixedPx = fixedPx ?? (next && fixedPxOf(next));
+        const baseStyle = splitChildStyle(child, next ? SPLIT_DIVIDER_PX : 0);
+        const childStyle =
+          fixedPx !== undefined
+            ? {
+                ...baseStyle,
+                ...(node.axis === 'x'
+                  ? { maxWidth: 'calc(100% - 48px)', minWidth: 0 }
+                  : { maxHeight: 'calc(100% - 48px)', minHeight: 0 }),
+              }
+            : baseStyle;
         return (
           <div
             key={child.id}
             className="lab-split-child"
             data-fixed-px={fixedPx}
-            style={splitChildStyle(child, next ? SPLIT_DIVIDER_PX : 0)}
+            style={childStyle}
           >
             <LocalTree renderLeaf={renderLeaf} node={child.node} onResize={onResize} />
             {next && (

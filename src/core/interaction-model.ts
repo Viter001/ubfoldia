@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_AUDIO_GAIN_DB } from './audio-effects';
 // Type-only import: project.ts imports these schemas, while the global audio
 // channel contract stays defined in project.ts. The import is erased at runtime
 // so the two modules never form a runtime cycle.
@@ -258,7 +259,7 @@ const actionBlock = z.discriminatedUnion('kind', [
       kind: z.literal('play-sfx'),
       assetId: id,
       /** Absent means 0 dB; the reader passes the default to the audio engine. */
-      volumeDb: number.min(-60).max(6).optional(),
+      volumeDb: number.min(-60).max(MAX_AUDIO_GAIN_DB).optional(),
     })
     .strict(),
   z

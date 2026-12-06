@@ -413,7 +413,24 @@ export function PageTimeline({
       setSelection(null);
     if (selection?.kind === 'audio' && !page.audioClips.some((clip) => clip.id === selection.id))
       setSelection(null);
+    setSelectedRefs((current) => {
+      if (!current.length) return current;
+      const filtered = current.filter((ref) =>
+        ref.kind === 'layer'
+          ? page.layers.some((layer) => layer.id === ref.id)
+          : page.audioClips.some((clip) => clip.id === ref.id),
+      );
+      return filtered.length === current.length ? current : filtered;
+    });
   }, [page.layers, page.audioClips, selection]);
+
+  useEffect(() => {
+    setAudioScroll((current) => {
+      const visible = audioGroupRef.current ? audioGroupRef.current.clientHeight : 0;
+      const maxScroll = Math.max(0, audioRowCount * audioRowHeight - visible);
+      return clamp(current, 0, maxScroll);
+    });
+  }, [audioRowCount, audioRowHeight]);
 
   // Keep the host's audio inspector in step with the primary timeline selection.
   // An empty string is the explicit "no audio clip" value the host expects.
@@ -749,7 +766,11 @@ export function PageTimeline({
     inputWindow.addEventListener('pointercancel', cancel);
     inputWindow.addEventListener('blur', cancel);
     target.addEventListener('lostpointercapture', cancel);
-    target.setPointerCapture(pointerId);
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {
+      // Synthetic or detached pointer events still finish via window listeners.
+    }
   }
 
   function razorSplitAtPointer(event: ReactPointerEvent<HTMLElement>, clip: AudioClip) {
@@ -1050,7 +1071,9 @@ export function PageTimeline({
         setNotice('所选内容包含锁定轨道（' + trackLabelOf(locked) + '），无法整体移动');
         return;
       }
-      const shift = groupDelta(refs, delta);
+      const limit = groupShiftLimits(page, refs, duration);
+      const boundedDelta = clamp(delta, limit.min, limit.max);
+      const shift = groupDelta(refs, boundedDelta);
       if (shift === 0) return;
       const moves = refs.map((ref) => ({
         clip: ref,
@@ -1258,6 +1281,7 @@ export function PageTimeline({
       // The dragged clip's preview delta applies to every member, clamped once so
       // no member is shifted on its own (which the model rejects as GROUP_MOVE).
       const shift = groupDelta(refs, preview.start - gesture.originalStart);
+      if (shift === 0 && trackDelta === 0) return;
       const moves = [];
       for (const ref of refs) {
         const clip = findClip(page, ref);

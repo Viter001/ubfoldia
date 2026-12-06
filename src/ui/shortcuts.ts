@@ -759,7 +759,12 @@ function migrateV1Overrides(parsed: Record<string, unknown>): Map<ShortcutId, Bi
       );
   }
 
-  return sanitizeOverrides(migrated);
+  const cleaned = sanitizeOverrides(migrated);
+  for (const [id, bindings] of [...cleaned.entries()]) {
+    const action = actionById.get(id);
+    if (action && sameBindings(bindings, action.defaults)) cleaned.delete(id);
+  }
+  return cleaned;
 }
 
 function loadOverrides(): Map<ShortcutId, Binding[]> {

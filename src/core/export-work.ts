@@ -632,8 +632,9 @@ function usesOfflineAudioEffects(page: Pick<ExportPage, 'audioClips'>): boolean 
   );
 }
 
-/** One exported page's retained audio; tracks stay optional for old callers. */
-type RetainedAudioPage = Pick<ExportPage, 'audioClips'> & Partial<Pick<ExportPage, 'audioTracks'>>;
+/** One exported page's retained audio; tracks and interaction graph stay optional for old callers. */
+type RetainedAudioPage = Pick<ExportPage, 'audioClips'> &
+  Partial<Pick<ExportPage, 'audioTracks' | 'interactionGraph'>>;
 
 /** True when a clip's effective base gain (static value or keyframes) is above 0 dB. */
 function clipUsesPositiveGain(clip: ExportAudioClip): boolean {
@@ -658,6 +659,15 @@ export function usesOfflineBoostedAudio(
 ): boolean {
   if (cues.some((cue) => Boolean(cue.assetId) && cue.volumeDb > 0)) return true;
   if ((page.audioTracks ?? []).some((track) => (track.gainDb ?? 0) > 0)) return true;
+  if (
+    page.interactionGraph?.nodes.some(
+      (node) =>
+        node.kind === 'action' &&
+        node.action.kind === 'play-sfx' &&
+        (node.action.volumeDb ?? 0) > 0,
+    )
+  )
+    return true;
   return page.audioClips.some(clipUsesPositiveGain);
 }
 

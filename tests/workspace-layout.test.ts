@@ -1330,6 +1330,13 @@ test('the default tools strip gives its space back unless another module shares 
   const keptLeaf = findPanel(stillThere.regionTrees!.bottom!, PAGE_TOOLS_LEAF_ID)!;
   assert.deepEqual(leafModules(keptLeaf), ['mixer']);
   assert.equal(leafActive(keptLeaf), 'mixer');
+  assert.equal(keptLeaf.chrome, undefined);
+  assert.equal(
+    stillThere.regionTrees!.bottom!.type === 'split'
+      ? stillThere.regionTrees!.bottom!.children[0].fixedPx
+      : undefined,
+    undefined,
+  );
 
   // A user-created blank leaf never disappears just because a tab group changed.
   const withBlank = normalizeLayout(

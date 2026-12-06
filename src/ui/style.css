@@ -2707,8 +2707,8 @@ input[type='checkbox']:focus-visible {
   outline-offset: 1px;
 }
 
-/* Refined inputs & color picker swatch */
-input:not([type='checkbox']):not([type='radio']):not([type='range']),
+/* Refined inputs & color picker swatch (keep specificity at element-level so compact utility inputs override cleanly) */
+input:where(:not([type='checkbox']):not([type='radio']):not([type='range'])),
 select,
 textarea {
   background: var(--input-bg, var(--bg));
@@ -2718,7 +2718,7 @@ textarea {
   font-size: 12px;
   transition: border-color 120ms ease;
 }
-input:not([type='checkbox']):not([type='radio']):not([type='range']):hover,
+input:where(:not([type='checkbox']):not([type='radio']):not([type='range'])):hover,
 select:hover,
 textarea:hover {
   border-color: var(--border-strong);

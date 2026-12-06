@@ -275,6 +275,12 @@ export class AudioPlaybackEngine {
   private channelBuses = new Map<GlobalAudioChannel, MeterBus>();
   /** Latest fader values of the local session, read again by pending clips. */
   private trackGains = new Map<string, number>();
+  /** Audible local track ids (respecting M/S) for the active local session. */
+  private trackAudible = new Set<string>();
+  /** Local track ids whose clips have already been scheduled in the active session. */
+  private scheduledTracks = new Set<string>();
+  /** Temporary duck dB preview while dragging a global mixer fader. */
+  private globalDuckPreview: Partial<Record<GlobalAudioChannel, number>> = {};
   private channelPreview: Record<GlobalAudioChannel, boolean> = { bgm: true, ambience: true };
   private dialogueStop: (() => void) | null = null;
   private channels: Record<GlobalAudioChannel, ChannelState> = {
@@ -357,6 +363,8 @@ export class AudioPlaybackEngine {
     };
     this.local = session;
     const audible = audibleAudioTrackIds(page);
+    this.trackAudible = new Set(audible);
+    this.scheduledTracks = new Set(audible);
     // The fader table is mutable for the whole session: setLocalTrackGain edits
     // it and both running and still-scheduled clips read it when they sound.
     this.trackGains = new Map(
@@ -365,29 +373,72 @@ export class AudioPlaybackEngine {
     for (const clip of pageLocalAudioClips(project, page)) {
       if (clip.enabled === false) continue;
       if (clip.trackId && !audible.has(clip.trackId)) continue;
-      const asset = project.assets.find((item) => item.id === clip.assetId);
-      if (!asset) continue;
-      const start = Math.max(from, clip.startAt);
-      const end = clip.untilPageExit ? Infinity : clip.startAt + clip.duration;
-      if (start >= end) continue;
-      const offset = clip.offset + (start - clip.startAt);
-      if (!clip.loop && asset.duration && offset >= asset.duration) continue;
-      const fire = () => {
-        if (this.disposed || this.local !== session) return;
-        this.startClipVoice(
-          session,
-          clip,
-          start,
-          end,
-          offset,
-          this.trackGains.get(clip.trackId) ?? 0,
-        );
-      };
-      if (start <= from + 0.0001) fire();
-      else {
-        const timer = setTimeout(fire, Math.max(0, ((start - from) * 1000) / session.rate));
-        session.timers.add(timer);
+      this.scheduleLocalClip(session, project, clip, from);
+    }
+    this.scheduleTick();
+  }
+
+  private scheduleLocalClip(
+    session: LocalSession,
+    project: Project,
+    clip: AudioClip,
+    from: number,
+  ): void {
+    const asset = project.assets.find((item) => item.id === clip.assetId);
+    if (!asset) return;
+    const start = Math.max(from, clip.startAt);
+    const end = clip.untilPageExit ? Infinity : clip.startAt + clip.duration;
+    if (start >= end) return;
+    const offset = clip.offset + (start - clip.startAt);
+    if (!clip.loop && asset.duration && offset >= asset.duration) return;
+    const fire = () => {
+      if (this.disposed || this.local !== session) return;
+      this.startClipVoice(
+        session,
+        clip,
+        start,
+        end,
+        offset,
+        this.trackGains.get(clip.trackId) ?? 0,
+      );
+    };
+    if (start <= from + 0.0001) fire();
+    else {
+      const timer = setTimeout(fire, Math.max(0, ((start - from) * 1000) / session.rate));
+      session.timers.add(timer);
+    }
+  }
+
+  /**
+   * Hot-updates local track mute/solo audibility on the running session without
+   * tearing down unaffected tracks. Tracks muted during playback smoothly ramp
+   * their persistent bus to 0; tracks that started muted before play are
+   * scheduled on demand when unmuted.
+   */
+  syncLocalTrackAudibility(page: Page, pageTime: number): void {
+    if (this.disposed || !this.local || this.local.pageId !== page.id || !this.project) return;
+    const nextAudible = audibleAudioTrackIds(page);
+    const previousAudible = this.trackAudible;
+    this.trackAudible = new Set(nextAudible);
+    for (const track of page.audioTracks) {
+      if (!this.trackGains.has(track.id))
+        this.trackGains.set(track.id, clampAudioDb(track.gainDb ?? 0));
+      const audible = nextAudible.has(track.id);
+      const bus = this.trackBuses.get(track.id);
+      if (bus && this.context) {
+        const gain = audible ? dbToGain(this.trackGains.get(track.id) ?? 0) : 0;
+        bus.gain.gain.setTargetAtTime(gain, this.context.currentTime, CHANNEL_SMOOTH_SECONDS);
       }
+      if (audible && !previousAudible.has(track.id) && !this.scheduledTracks.has(track.id)) {
+        this.scheduledTracks.add(track.id);
+        for (const clip of page.audioClips) {
+          if (clip.enabled === false || clip.trackId !== track.id) continue;
+          this.scheduleLocalClip(this.local, this.project, clip, pageTime);
+        }
+      }
+    }
+    for (const voice of this.clips) {
+      if (voice.channel === null && voice.clip?.trackId) this.applyElementMute(voice);
     }
     this.scheduleTick();
   }
@@ -477,6 +528,8 @@ export class AudioPlaybackEngine {
     this.clips.clear();
     this.releaseBuses(this.trackBuses);
     this.trackGains.clear();
+    this.trackAudible.clear();
+    this.scheduledTracks.clear();
     this.stopTickIfIdle();
   }
 
@@ -489,6 +542,7 @@ export class AudioPlaybackEngine {
       this.channels[channel] = { voice: null, cueId: null, assetId: null, baseDb: 0 };
     }
     this.releaseBuses(this.channelBuses);
+    this.globalDuckPreview = {};
     // A stopped transport must not resume the global track merely because the
     // timeline toggles its authoring preview switch back on.
     this.page = null;
@@ -560,8 +614,37 @@ export class AudioPlaybackEngine {
       this.applyClipSample(voice, pageTime);
     }
     const bus = this.trackBuses.get(trackId);
-    if (bus && this.context)
-      bus.gain.gain.setTargetAtTime(dbToGain(db), this.context.currentTime, FADER_SMOOTH_SECONDS);
+    if (bus && this.context) {
+      const audible = !this.local || this.trackAudible.has(trackId);
+      bus.gain.gain.setTargetAtTime(
+        audible ? dbToGain(db) : 0,
+        this.context.currentTime,
+        FADER_SMOOTH_SECONDS,
+      );
+    }
+  }
+
+  /**
+   * Live duck-fader preview for one global channel while dragging in the mixer.
+   * Updates the running voice gain smoothly without restarting playback.
+   */
+  setGlobalChannelDuckPreview(channel: GlobalAudioChannel, duckDb: number | null): void {
+    if (this.disposed) return;
+    const state = this.channels[channel];
+    if (duckDb === null) {
+      delete this.globalDuckPreview[channel];
+      if (!state.voice) return;
+      const slot = this.page?.globalAudio?.[channel] ?? {};
+      const targetDb = state.baseDb + (slot.override === 'duck' ? (slot.duckDb ?? -8) : 0);
+      state.voice.ramp = null;
+      this.setVoiceGain(state.voice, dbToGain(targetDb));
+      return;
+    }
+    const clamped = clamp(finite(duckDb), -40, 0);
+    this.globalDuckPreview[channel] = clamped;
+    if (!state.voice) return;
+    state.voice.ramp = null;
+    this.setVoiceGain(state.voice, dbToGain(state.baseDb + clamped));
   }
 
   /**
@@ -861,7 +944,8 @@ export class AudioPlaybackEngine {
   private ensureTrackBus(trackId: string): MeterBus | null {
     const existing = this.trackBuses.get(trackId);
     if (existing) return existing;
-    const bus = this.createBus(dbToGain(this.trackGains.get(trackId) ?? 0));
+    const audible = !this.local || this.trackAudible.has(trackId);
+    const bus = this.createBus(audible ? dbToGain(this.trackGains.get(trackId) ?? 0) : 0);
     if (bus) this.trackBuses.set(trackId, bus);
     return bus;
   }
@@ -1140,11 +1224,17 @@ export class AudioPlaybackEngine {
   }
 
   private applyElementMute(voice: Voice): void {
-    // The Web Audio path mutes through the master gain / channel bus, so only a
-    // plain element fallback also needs the element-level channel mute.
+    // The Web Audio path mutes through the master gain / channel bus / track bus,
+    // so only a plain element fallback also needs element-level channel/track mute.
     const previewMuted =
       voice.nodes === null && voice.channel !== null && !this.channelPreview[voice.channel];
-    voice.element.muted = this.muted || previewMuted;
+    const trackMuted =
+      voice.nodes === null &&
+      voice.channel === null &&
+      Boolean(voice.clip?.trackId) &&
+      this.local !== null &&
+      !this.trackAudible.has(voice.clip!.trackId);
+    voice.element.muted = this.muted || previewMuted || trackMuted;
   }
 
   private applyGlobalPage(page: Page, inherited: boolean): void {
@@ -1188,7 +1278,14 @@ export class AudioPlaybackEngine {
         this.channels[channel] = { voice: null, cueId: cue.id, assetId: null, baseDb: 0 };
         return;
       }
-      const targetDb = cue.volumeDb + (slot.override === 'duck' ? (slot.duckDb ?? -8) : 0);
+      const previewDuck = this.globalDuckPreview[channel];
+      const duckOffset =
+        previewDuck !== undefined
+          ? previewDuck
+          : slot.override === 'duck'
+            ? (slot.duckDb ?? -8)
+            : 0;
+      const targetDb = cue.volumeDb + duckOffset;
       const targetGain = dbToGain(targetDb);
       const state = this.channels[channel];
       if (state.voice && state.assetId === cue.assetId) {
@@ -1217,8 +1314,10 @@ export class AudioPlaybackEngine {
     }
     const state = this.channels[channel];
     if (!state.voice) return;
+    const previewDuck = this.globalDuckPreview[channel];
     const duck = slot.override === 'duck';
-    const targetDb = state.baseDb + (duck ? (slot.duckDb ?? -8) : 0);
+    const targetDb =
+      state.baseDb + (previewDuck !== undefined ? previewDuck : duck ? (slot.duckDb ?? -8) : 0);
     this.rampVoice(state.voice, dbToGain(targetDb), 0.25);
   }
 

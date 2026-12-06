@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { MAX_AUDIO_GAIN_DB } from '../core/audio-effects';
 import type {
   ActionBlockOp,
   EventBlockTrigger,
@@ -681,7 +682,7 @@ export function NodeInspector({
                   type="number"
                   required
                   min={-60}
-                  max={6}
+                  max={MAX_AUDIO_GAIN_DB}
                   step={0.5}
                   value={node.action.volumeDb ?? 0}
                   onCommit={(value) => {

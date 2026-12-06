@@ -112,6 +112,7 @@ export function App() {
   const [selectedTrackId, setSelectedTrackId] = useState('');
   // Session-only page-flow route; it is never written to the project or undo stack.
   const [pageArrival, setPageArrival] = useState<PageFlowArrival | null>(null);
+  const [pageNavToken, setPageNavToken] = useState(0);
   useEffect(() => {
     setPlayhead(0);
     setSelectedTrackId('');
@@ -305,6 +306,7 @@ export function App() {
       stopAudition();
       setPlayhead(0);
       setPageArrival(arrival);
+      setPageNavToken((current) => current + 1);
       dispatch({ type: 'edit-page', pageId: id });
     },
     [stopAudition],
@@ -770,6 +772,7 @@ export function App() {
                   onPlay={audition.play}
                   onStop={audition.stop}
                   onCommand={command}
+                  navigationToken={pageNavToken}
                 />
               )
             ) : null)}

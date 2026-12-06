@@ -135,7 +135,7 @@ export function AudioMixerPanel({
       cancelAnimationFrame(frame);
       reset();
     };
-  }, [playback.playing, sources]);
+  }, [playback.playing]);
 
   function meterRef(key: string) {
     return (node: HTMLDivElement | null) => {
@@ -231,26 +231,47 @@ export function AudioMixerPanel({
                     ))}
                   </select>
                 </label>
-                <VerticalGainFader
-                  value={duckDb}
-                  label={label + ' 压低分贝'}
-                  testId="mixer-global-duck"
-                  disabled={override !== 'duck'}
-                  stops={DUCK_STOPS}
-                  onCommit={(db) =>
-                    onCommand({
-                      type: 'globalAudio.override',
-                      pageId: page.id,
-                      channel,
-                      override: 'duck',
-                      duckDb: Math.round(db),
-                    })
-                  }
-                />
+                <div className="mixer-strip-stage">
+                  <VerticalGainFader
+                    value={duckDb}
+                    label={label + ' 压低分贝'}
+                    testId="mixer-global-duck"
+                    disabled={override !== 'duck'}
+                    stops={DUCK_STOPS}
+                    step={1}
+                    coarseStep={4}
+                    onPreview={(db, completed) =>
+                      playback.setGlobalDuckPreview?.(
+                        channel,
+                        db === null ? null : Math.round(clampNumber(db, -40, 0)),
+                        completed
+                          ? {
+                              expected: Math.round(clampNumber(completed.expected, -40, 0)),
+                              keepGain: completed.keepGain,
+                            }
+                          : undefined,
+                      )
+                    }
+                    onCommit={(db) =>
+                      onCommand({
+                        type: 'globalAudio.override',
+                        pageId: page.id,
+                        channel,
+                        override: 'duck',
+                        duckDb: Math.round(clampNumber(db, -40, 0)),
+                      })
+                    }
+                  />
+                  <MixerMeter label={label} register={meterRef('global:' + channel)} />
+                </div>
                 <GainValueInput
                   value={duckDb}
                   label={label + ' 压低分贝输入'}
                   testId="mixer-global-duck-input"
+                  className="mixer-gain-input"
+                  minDb={-40}
+                  maxDb={0}
+                  title={label + ' 压低分贝（-40 ～ 0 dB）'}
                   disabled={override !== 'duck'}
                   onCommit={(db) =>
                     onCommand({
@@ -262,13 +283,14 @@ export function AudioMixerPanel({
                     })
                   }
                 />
-                <MixerMeter label={label} register={meterRef('global:' + channel)} />
               </div>
             );
           })}
         {page.audioTracks.map((track, index) => {
           const gainDb = track.gainDb ?? 0;
           const name = audioTrackLabel(index);
+          const customName =
+            track.name && track.name !== '音频' && track.name !== name ? track.name : null;
           return (
             <div
               className={'mixer-strip' + (track.locked ? ' locked' : '')}
@@ -278,8 +300,14 @@ export function AudioMixerPanel({
               key={track.id}
             >
               <div className="mixer-strip-title">
-                <span className="mixer-strip-index">{name}</span>
-                <strong title={track.name}>{track.name}</strong>
+                {customName ? (
+                  <>
+                    <span className="mixer-strip-index">{name}</span>
+                    <strong title={customName}>{customName}</strong>
+                  </>
+                ) : (
+                  <strong title={name}>{name}</strong>
+                )}
               </div>
               <div className="mixer-strip-toggles">
                 <button
@@ -337,15 +365,19 @@ export function AudioMixerPanel({
                   {track.locked ? '🔒' : '🔓'}
                 </button>
               </div>
-              <VerticalGainFader
-                value={gainDb}
-                label={name + ' 增益推子'}
-                testId="mixer-track-fader"
-                disabled={track.locked}
-                onPreview={(db, completed) => playback.setTrackGainPreview(track.id, db, completed)}
-                onCommit={(db) => patchTrack(track.id, db)}
-              />
-              <MixerMeter label={name} register={meterRef('track:' + track.id)} />
+              <div className="mixer-strip-stage">
+                <VerticalGainFader
+                  value={gainDb}
+                  label={name + ' 增益推子'}
+                  testId="mixer-track-fader"
+                  disabled={track.locked}
+                  onPreview={(db, completed) =>
+                    playback.setTrackGainPreview(track.id, db, completed)
+                  }
+                  onCommit={(db) => patchTrack(track.id, db)}
+                />
+                <MixerMeter label={name} register={meterRef('track:' + track.id)} />
+              </div>
               <GainValueInput
                 value={gainDb}
                 label={name + ' 增益'}
@@ -361,7 +393,9 @@ export function AudioMixerPanel({
           <div className="mixer-strip-title">
             <strong>主监听</strong>
           </div>
-          <MixerMeter label="主监听" register={meterRef('master')} />
+          <div className="mixer-strip-stage master-stage">
+            <MixerMeter label="主监听" register={meterRef('master')} />
+          </div>
           <span className="mixer-master-note">只读 · 限幅后</span>
         </div>
       </div>

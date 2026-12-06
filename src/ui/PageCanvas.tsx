@@ -189,11 +189,11 @@ export function PageCanvas({
     if (!playback.playing) return;
     // Playback keeps the old behaviour: crop/pivot modes leave instead of
     // editing a moving stage. Hand and the other tools can stay.
-    if (tool === 'crop' || tool === 'pivot') onToolChange?.('select');
+    if (tool === 'crop' || tool === 'pivot') setTool('select');
     setDraft(null);
     setGuides([]);
     setReadout(null);
-  }, [playback.playing, tool, onToolChange]);
+  }, [playback.playing, tool, setTool]);
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -1627,7 +1627,7 @@ export function PageCanvas({
                 className={'page-canvas-selection-poly' + (cropMode ? ' crop-mode' : '')}
               />
             )}
-            {screenHandles && screenRotate && !cropMode && !handMode && (
+            {screenHandles && screenRotate && !cropMode && selectionOverlay && (
               <line
                 x1={screenHandles.n.x}
                 y1={screenHandles.n.y}

@@ -16,7 +16,7 @@
   transform: rotate(180deg);
 }
 
-.workspace-context .page-flow-nav__current {
+.page-flow-nav__current {
   min-width: 0;
   max-width: 160px;
   overflow: hidden;
@@ -103,19 +103,50 @@
   line-height: 1.4;
 }
 
-/* Keep the page navigator reachable when the generic breadcrumb hides. */
+/* Keep the page navigator and left creation/import actions reachable together across 1000..1240px. */
 @media (max-width: 1240px) {
   .workspace-context:has(.page-flow-nav) {
     display: flex;
     flex: none;
   }
-  .workspace-context .page-flow-nav__current {
+  .page-flow-nav__current {
     max-width: 110px;
+  }
+  .workspace-toolbar:has(.page-flow-nav) .command-tools .toolbar-btn span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .workspace-toolbar:has(.page-flow-nav) .command-tools .toolbar-btn {
+    position: relative;
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 1080px) {
+  .page-flow-return {
+    position: relative;
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+  }
+  .page-flow-return span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }
 
 @media (max-width: 980px) {
-  .workspace-context .page-flow-nav__current {
+  .page-flow-nav__current {
     max-width: 88px;
   }
   .page-flow-nav__step {
@@ -142,7 +173,7 @@
 }
 
 @media (max-width: 600px) {
-  .workspace-context .page-flow-nav__current {
+  .page-flow-nav__current {
     max-width: 52px;
   }
 

@@ -131,16 +131,22 @@ export function PageRegionTree({
     else {
       delete regionTrees[region];
       // A split that collapses onto module tabs hands every one of them back to its default
-      // tab group instead of losing the assignment with the tree.
+      // tab group instead of losing the assignment with the tree, while preserving splits in
+      // every other H region.
       const lost = next?.type === 'panel' ? leafModules(next) : [];
       if (lost.length) {
-        let moved: WorkspaceLayout = { ...layout, regionTrees: undefined };
+        const remaining = Object.keys(regionTrees).length ? regionTrees : undefined;
+        let moved: WorkspaceLayout = { ...layout, regionTrees: remaining };
         for (const moduleId of lost) {
           const side =
             PANEL_REGISTRY.find((panel) => panel.id === moduleId)?.defaultSide ?? 'right';
           moved = movePanelToSide(moved, 'page', moduleId, side);
         }
-        patch(moved);
+        patch({
+          ...moved,
+          regionTrees: moved.regionTrees,
+          bottomCollapsed: moved.bottomCollapsed,
+        });
         return;
       }
     }
@@ -169,11 +175,33 @@ export function PageRegionTree({
   const hideContent = bottomTabs && !visibleBottomPanels.length;
   const shownTree = hideContent ? closePanel(tree, contentId) : tree;
   if (!shownTree) return null;
+
+  function findSplit(node: LabNode, id: string): Extract<LabNode, { type: 'split' }> | null {
+    if (node.type !== 'split') return null;
+    if (node.id === id) return node;
+    for (const child of node.children) {
+      const found = findSplit(child.node, id);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function mapShownSplitIndex(splitId: string, shownIndex: number): number {
+    if (!hideContent || !shownTree) return shownIndex;
+    const visibleSplit = findSplit(shownTree, splitId);
+    const fullSplit = findSplit(tree, splitId);
+    if (!visibleSplit || !fullSplit) return shownIndex;
+    const childId = visibleSplit.children[shownIndex]?.id;
+    if (!childId) return shownIndex;
+    const mapped = fullSplit.children.findIndex((child) => child.id === childId);
+    return mapped >= 0 ? mapped : shownIndex;
+  }
+
   return (
     <LocalTree
       node={shownTree}
       onResize={(id, index, delta, options?: LabResizeOptions) =>
-        update(resizePair(tree, id, index, delta, options))
+        update(resizePair(tree, id, mapShownSplitIndex(id, index), delta, options))
       }
       renderLeaf={(leaf) => {
         const isContent = leaf.id === contentId;
@@ -214,7 +242,11 @@ export function PageRegionTree({
               }}
             >
               {heading && (
-                <LeafHeading compact={leaf.chrome === 'compact'}>
+                <LeafHeading
+                  compact={
+                    leaf.chrome === 'compact' && (modules.length === 0 || modules.includes('tools'))
+                  }
+                >
                   {(narrow) => (
                     <>
                       {bottomHasTabs ? (

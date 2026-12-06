@@ -2047,6 +2047,39 @@ test('usesOfflineBoostedAudio grades tracks, clip bases, keyframes and global ca
     true,
     'the existing single-argument call still detects pan',
   );
+  assert.equal(
+    usesOfflineBoostedAudio({
+      audioClips: [],
+      interactionGraph: {
+        nodes: [
+          {
+            id: 'n1',
+            kind: 'action',
+            action: { kind: 'play-sfx', assetId: 'aud', volumeDb: 12 },
+          },
+        ],
+        edges: [],
+      },
+    }),
+    true,
+    'positive play-sfx interaction gain triggers the offline boost warning',
+  );
+  assert.equal(
+    usesOfflineBoostedAudio({
+      audioClips: [],
+      interactionGraph: {
+        nodes: [
+          {
+            id: 'n1',
+            kind: 'action',
+            action: { kind: 'play-sfx', assetId: 'aud', volumeDb: 0 },
+          },
+        ],
+        edges: [],
+      },
+    }),
+    false,
+  );
 });
 
 test('setGlobalChannelPreviewEnabled leaves the project and the other channel alone', () => {
@@ -2062,5 +2095,79 @@ test('setGlobalChannelPreviewEnabled leaves the project and the other channel al
   engine.setGlobalChannelPreviewEnabled('ambience', true);
   assert.equal(JSON.stringify(project), before, 'preview toggles never touch the project');
   assert.equal(engine.channel('bgm').cueId, 'cue-bgm');
+  engine.dispose();
+});
+
+test('syncLocalTrackAudibility toggles mute/solo on persistent buses without restarting voices', () => {
+  FakeAudio.created = [];
+  const context = new FakeContext();
+  const clock = { value: 0 };
+  const project = meterProject();
+  project.pages[0].audioTracks.push({
+    id: 'at-second',
+    name: '副轨',
+    muted: false,
+    locked: false,
+    gainDb: 0,
+  });
+  project.pages[0].audioClips.push({
+    id: 'clip-second',
+    trackId: 'at-second',
+    assetId: project.pages[0].audioClips[0].assetId,
+    startAt: 0,
+    duration: 5,
+    offset: 0,
+    volume: 1,
+    loop: false,
+    enabled: true,
+    groupId: null,
+  });
+  const engine = webaudioEngine(context, clock);
+  engine.setProject(project);
+  engine.startLocal(project.pages[0], 0, 1);
+  assert.equal(FakeAudio.created.length, 2);
+  const [firstVoice, secondVoice] = FakeAudio.created;
+  const buses = busGains(context);
+  assert.equal(buses.length, 2);
+
+  // Mute first track: its bus ramps to 0 while second track keeps playing untouched.
+  const mutedPage = {
+    ...project.pages[0],
+    audioTracks: project.pages[0].audioTracks.map((t) =>
+      t.id === 'at-main' ? { ...t, muted: true } : t,
+    ),
+  };
+  engine.syncLocalTrackAudibility(mutedPage, 1);
+  assert.equal(FakeAudio.created.length, 2, 'no voice recreated on mute toggle');
+  assert.equal(firstVoice.pauseCalls, 0);
+  assert.equal(secondVoice.pauseCalls, 0);
+  approx(buses[0].gain.latest()!.value, 0, 'muted track bus ramps to 0', 1e-6);
+
+  // Unmute first track: bus restores stored gain without recreating any voice.
+  engine.syncLocalTrackAudibility(project.pages[0], 1.5);
+  assert.equal(FakeAudio.created.length, 2, 'no voice recreated on unmute');
+  approx(
+    buses[0].gain.latest()!.value,
+    dbToGain(project.pages[0].audioTracks[0].gainDb ?? 0),
+    'unmuted track bus restores stored gain',
+    1e-6,
+  );
+  engine.dispose();
+});
+
+test('setGlobalChannelDuckPreview smoothly updates running global voice without restart', () => {
+  FakeAudio.created = [];
+  const context = new FakeContext();
+  const clock = { value: 0 };
+  const project = meterProject();
+  const engine = webaudioEngine(context, clock);
+  engine.setProject(project);
+  engine.startPage(project, project.pages[0], { includeGlobal: true });
+  const beforeCount = FakeAudio.created.length;
+  engine.setGlobalChannelDuckPreview('bgm', -12);
+  assert.equal(FakeAudio.created.length, beforeCount, 'preview never restarts global voice');
+  approx(engine.channel('bgm').gain, dbToGain(-12), 'bgm voice reflects live duck preview', 1e-6);
+  engine.setGlobalChannelDuckPreview('bgm', null);
+  approx(engine.channel('bgm').gain, dbToGain(0), 'clearing preview restores page gain', 1e-6);
   engine.dispose();
 });

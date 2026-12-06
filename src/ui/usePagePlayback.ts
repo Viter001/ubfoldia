@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Page, Project } from '../core/project';
+import type { GlobalAudioChannel, Page, Project } from '../core/project';
 import { PAGE_TIME_LIMIT } from '../core/project';
 import { roundMilliseconds } from '../core/timeline-model';
 import { AudioPlaybackEngine, type AudioMeterSource } from '../player/audio-engine';
@@ -35,6 +35,24 @@ export function pageAudioTopologySignature(page: Page): string {
     music: page.music,
     voice: page.voice,
   });
+}
+
+/** Clip/legacy signature of a page's local audio (excludes pure track M/S, order & gains). */
+function pageLocalClipSignature(page: Page): string {
+  return JSON.stringify({
+    clips: page.audioClips,
+    music: page.music,
+    voice: page.voice,
+  });
+}
+
+/** Order-independent mute/solo signature so toggling M/S hot-updates track buses. */
+function pageTrackAudibilitySignature(page: Page): string {
+  return JSON.stringify(
+    [...page.audioTracks]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((track) => [track.id, track.muted === true, track.solo === true]),
+  );
 }
 
 /** Current fader values, for the gain-only diff between two snapshots. */
@@ -99,6 +117,15 @@ export type PagePlayback = {
     gainDb: number | null,
     completed?: { expected: number; keepGain: boolean },
   ) => void;
+  /**
+   * Live duck-fader preview for one global channel (no project write) while a
+   * mixer drag is in flight; `null` restores the stored value.
+   */
+  setGlobalDuckPreview?: (
+    channel: GlobalAudioChannel,
+    duckDb: number | null,
+    completed?: { expected: number; keepGain: boolean },
+  ) => void;
 };
 
 /**
@@ -113,6 +140,7 @@ export function usePagePlayback({
   onTime,
   extraDocument = null,
   enabled = true,
+  navigationToken = 0,
 }: {
   project: Project;
   page: Page;
@@ -122,9 +150,11 @@ export function usePagePlayback({
   extraDocument?: Document | null;
   /** Disable listeners when this hook is only a fallback inside a hosted timeline. */
   enabled?: boolean;
+  /** Incremented by PageFlowNav jumps so self-loop navigation (A -> A) still pauses cleanly. */
+  navigationToken?: number;
 }): PagePlayback {
   const duration = useMemo(() => timelineExtent(project, page), [project, page]);
-  const playbackPage = project.id + ':' + page.id;
+  const playbackPage = project.id + ':' + page.id + ':' + navigationToken;
   const [playingPage, setPlayingPage] = useState<string | null>(null);
   // Page switches must render paused before the playback effects see the new
   // page, or an old play state can start the destination audio once.
@@ -144,13 +174,15 @@ export function usePagePlayback({
   const engineRef = useRef<AudioPlaybackEngine | null>(null);
   const mixRef = useRef<{
     pageId: string;
-    topology: string;
+    clipSig: string;
+    audibilitySig: string;
     gains: TrackGainMap;
   } | null>(null);
   /** Last global-card signature, so a fader move never re-schedules a global voice. */
   const globalSignatureRef = useRef<string | null>(null);
   /** Previews are dropped on commit, cancel, page switch and unmount. */
   const gainPreviewRef = useRef<Map<string, number>>(new Map());
+  const globalDuckPreviewRef = useRef<Partial<Record<GlobalAudioChannel, number>>>({});
   const getAudioEngine = useCallback(() => {
     if (!engineRef.current) {
       const engine = new AudioPlaybackEngine({
@@ -169,10 +201,11 @@ export function usePagePlayback({
     setPlayingPage(null);
     setAudioNotice(null);
     gainPreviewRef.current.clear();
+    globalDuckPreviewRef.current = {};
     mixRef.current = null;
     globalSignatureRef.current = null;
     engineRef.current?.stopAll();
-  }, [project.id, page.id]);
+  }, [project.id, page.id, navigationToken]);
 
   useEffect(() => {
     return () => {
@@ -209,9 +242,14 @@ export function usePagePlayback({
       inheritedGlobal: true,
     });
     for (const [trackId, db] of gainPreviewRef.current) audio.setLocalTrackGain(trackId, db);
+    for (const channel of GLOBAL_AUDIO_PREVIEW_CHANNELS) {
+      const duckDb = globalDuckPreviewRef.current[channel];
+      if (duckDb !== undefined) audio.setGlobalChannelDuckPreview(channel, duckDb);
+    }
     mixRef.current = {
       pageId: page.id,
-      topology: pageAudioTopologySignature(page),
+      clipSig: pageLocalClipSignature(page),
+      audibilitySig: pageTrackAudibilitySignature(page),
       gains: pageTrackGains(page),
     };
     // startPage already applied these cards; remember them so the first mix pass
@@ -240,42 +278,62 @@ export function usePagePlayback({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, playing, rate, project.id, page.id]);
 
-  // While the clock runs, keep the engine pointed at the latest snapshots. A clip
-  // or M/S topology change restarts the local voices at the current page time;
-  // pure fader moves hot-update the shared bus without a restart or a seek.
+  // While the clock runs, keep the engine pointed at the latest snapshots. Only
+  // clip/legacy edits restart local voices; M/S toggles and fader moves hot-update
+  // the persistent track buses without a restart or a seek.
   useEffect(() => {
     if (!enabled || !playing) return;
     const audio = engineRef.current;
     if (!audio) return;
     const global = projectGlobalAudioSignature(project);
-    const topology = pageAudioTopologySignature(page);
+    const clipSig = pageLocalClipSignature(page);
+    const audibilitySig = pageTrackAudibilitySignature(page);
     const gains = pageTrackGains(page);
     const previous = mixRef.current;
     if (!previous || previous.pageId !== page.id) {
       // A page/project switch is handled by the play-start effect; do not
       // resurrect the previous page's audio from this update pass.
-      mixRef.current = { pageId: page.id, topology, gains };
+      mixRef.current = { pageId: page.id, clipSig, audibilitySig, gains };
       return;
     }
     audio.setProject(project);
-    if (previous.topology !== topology) {
+    if (previous.clipSig !== clipSig) {
       audio.startLocal(page, timeRef.current, rate);
       for (const [trackId, db] of gainPreviewRef.current) audio.setLocalTrackGain(trackId, db);
     } else {
+      if (previous.audibilitySig !== audibilitySig) {
+        audio.syncLocalTrackAudibility(page, timeRef.current);
+      }
       for (const change of changedTrackGains(previous.gains, gains))
         if (!gainPreviewRef.current.has(change.trackId))
           audio.setLocalTrackGain(change.trackId, change.gainDb);
     }
-    // Global cards and the page override slot ride their own signature so a
-    // fader move never re-schedules a global voice.
-    if (previous.topology !== topology || globalSignatureRef.current !== global) {
+    // Global cards and the page override slot ride their own signature so local
+    // fader/mute/solo/clip edits never re-schedule a global voice.
+    if (globalSignatureRef.current !== global) {
       audio.reapplyGlobal(project, page);
     }
     globalSignatureRef.current = global;
-    mixRef.current = { pageId: page.id, topology, gains };
+    mixRef.current = { pageId: page.id, clipSig, audibilitySig, gains };
     // The clock and engine refs are intentionally read live; only real snapshot
     // or mix changes should re-settle the audio graph.
   }, [enabled, playing, project, page, rate]);
+
+  const setGlobalDuckPreview = useCallback<NonNullable<PagePlayback['setGlobalDuckPreview']>>(
+    (channel, duckDb, completed) => {
+      if (duckDb === null) {
+        const active = globalDuckPreviewRef.current[channel];
+        if (active === undefined || (completed && active !== completed.expected)) return;
+        delete globalDuckPreviewRef.current[channel];
+        if (completed?.keepGain) return;
+        engineRef.current?.setGlobalChannelDuckPreview(channel, null);
+        return;
+      }
+      globalDuckPreviewRef.current[channel] = duckDb;
+      engineRef.current?.setGlobalChannelDuckPreview(channel, duckDb);
+    },
+    [],
+  );
 
   const setTrackGainPreview = useCallback<PagePlayback['setTrackGainPreview']>(
     (trackId, gainDb, completed) => {
@@ -384,5 +442,6 @@ export function usePagePlayback({
     setRate,
     readMeter,
     setTrackGainPreview,
+    setGlobalDuckPreview,
   };
 }

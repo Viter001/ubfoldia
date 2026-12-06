@@ -55,6 +55,7 @@ export function PageWorkspace({
   importHint,
   importPercent,
   onGlobalKey,
+  navigationToken = 0,
 }: {
   project: Project;
   page: Page;
@@ -89,6 +90,7 @@ export function PageWorkspace({
   importHint?: string;
   importPercent?: number | null;
   onGlobalKey?: (event: KeyboardEvent) => void;
+  navigationToken?: number;
 }) {
   const [audioId, setAudioId] = useState('');
   // Session-only tool state: never written to the project, layout, undo stack or dirty flag.
@@ -108,6 +110,7 @@ export function PageWorkspace({
     time,
     onTime,
     extraDocument: tw.popupDocument,
+    navigationToken,
   });
   useEffect(() => {
     if (playback.playing) onStop();
@@ -117,6 +120,22 @@ export function PageWorkspace({
   useEffect(() => {
     setActiveTool('select');
   }, [page.id]);
+  const pivotEligibleRef = useRef(false);
+  const activeLayerTrack = layer
+    ? page.objectTracks.find((track) => track.id === layer.trackId)
+    : undefined;
+  const activeLayerEnd =
+    layer?.duration === null || layer?.duration === undefined
+      ? Number.POSITIVE_INFINITY
+      : layer.appearAt + layer.duration;
+  pivotEligibleRef.current = Boolean(
+    layer &&
+    layer.enabled !== false &&
+    (activeLayerTrack ? activeLayerTrack.visible !== false : true) &&
+    activeLayerTrack?.locked !== true &&
+    time >= layer.appearAt &&
+    time < activeLayerEnd,
+  );
   // Page-domain tool keys are routed once per focused window. Panel-local React
   // handlers still run first (canvas hand/pivot, timeline marker), so a shared
   // key stays focus-specific exactly as D-102 requires.
@@ -189,6 +208,7 @@ export function PageWorkspace({
         {
           id: 'canvas.pivot',
           run: () => {
+            if (!pivotEligibleRef.current) return false;
             if (!event.repeat)
               setActiveTool((current) => (current === 'pivot' ? 'select' : 'pivot'));
             return true;

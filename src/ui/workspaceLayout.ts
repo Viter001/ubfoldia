@@ -248,16 +248,39 @@ export function layoutHostsModule(layout: WorkspaceLayout, id: string): boolean 
  * leaf is user-created and must stay. Dropping the emptied strip hands its pixels back to
  * the content host instead of leaving a dead narrow column behind.
  */
-function dropEmptyCompactLeaves(node: LabNode): LabNode | null {
+function dropEmptyCompactLeaves(node: LabNode, promoteForeignToolsLeaf = false): LabNode | null {
   if (node.type === 'panel') {
-    return node.chrome === 'compact' && leafModules(node).length === 0 ? null : node;
+    const modules = leafModules(node);
+    if (node.chrome === 'compact' && modules.length === 0) return null;
+    // The reserved default tools strip only stays compact/fixed while tools is
+    // still inside it; once tools moves away and leaves another panel behind,
+    // promote that leaf back to a normal pane so its tab title and menus show.
+    if (
+      promoteForeignToolsLeaf &&
+      node.chrome === 'compact' &&
+      (node.id === PAGE_TOOLS_LEAF_ID || node.id.startsWith(PAGE_TOOLS_LEAF_ID + '-')) &&
+      !modules.includes('tools')
+    ) {
+      const { chrome: _chrome, ...plain } = node;
+      return plain;
+    }
+    return node;
   }
   const children: LabSplitChild[] = [];
   let changed = false;
   for (const child of node.children) {
-    const next = dropEmptyCompactLeaves(child.node);
+    const wasCompact = child.node.type === 'panel' && child.node.chrome === 'compact';
+    const next = dropEmptyCompactLeaves(child.node, promoteForeignToolsLeaf);
     if (next !== child.node) changed = true;
-    if (next) children.push(next === child.node ? child : { ...child, node: next });
+    if (!next) continue;
+    const promoted = wasCompact && next.type === 'panel' && next.chrome !== 'compact';
+    if (promoted && child.fixedPx !== undefined) {
+      const { fixedPx: _fixedPx, ...rest } = child;
+      children.push({ ...rest, node: next });
+      changed = true;
+    } else {
+      children.push(next === child.node ? child : { ...child, node: next });
+    }
   }
   if (!changed) return node;
   if (!children.length) return null;
@@ -275,7 +298,7 @@ function releaseEmptyStrips(
   for (const region of H_REGION_ORDER) {
     const tree = trees[region];
     if (!tree) continue;
-    const cleaned = dropEmptyCompactLeaves(tree);
+    const cleaned = dropEmptyCompactLeaves(tree, true);
     if (cleaned !== tree) changed = true;
     if (cleaned?.type === 'split') next[region] = cleaned;
   }
@@ -725,7 +748,7 @@ export function movePanelToLeaf(
   for (const key of H_REGION_ORDER) {
     const current = base.regionTrees?.[key];
     if (!current) continue;
-    const cleared = dropEmptyCompactLeaves(withoutModule(current, id));
+    const cleared = dropEmptyCompactLeaves(withoutModule(current, id), true);
     if (cleared?.type === 'split') regionTrees[key] = cleared;
   }
   const nextTree = regionTrees[region];

@@ -36,11 +36,11 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  width: 80px;
-  min-width: 76px;
+  gap: 5px;
+  width: 84px;
+  min-width: 78px;
   max-width: 88px;
-  padding: 6px 4px;
+  padding: 6px 5px;
   box-sizing: border-box;
   border: 1px solid var(--border);
   border-radius: 3px;
@@ -55,6 +55,21 @@
   width: 72px;
   min-width: 68px;
   background: var(--bg);
+}
+
+/* PR-style side-by-side fader + ticks + live peak meter inside one compact height. */
+.mixer-strip-stage {
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 3px 4px;
+  box-sizing: border-box;
+}
+
+.mixer-strip-stage.master-stage {
+  justify-content: center;
 }
 
 .mixer-strip.locked {
@@ -196,9 +211,9 @@
 .mixer-fader {
   position: relative;
   flex: none;
-  width: 30px;
-  height: 150px;
-  margin: 2px 0;
+  width: 24px;
+  height: 138px;
+  margin: 0;
   touch-action: none;
   user-select: none;
   cursor: ns-resize;
@@ -247,11 +262,11 @@
 .mixer-fader-tick > span {
   position: absolute;
   top: 0;
-  left: calc(100% + 7px);
+  left: calc(100% + 6px);
   transform: translateY(-50%);
-  color: var(--muted);
+  color: var(--text-dim, var(--muted));
   font:
-    8px/1 Consolas,
+    500 8px/1 Consolas,
     monospace;
   white-space: nowrap;
 }
@@ -259,7 +274,7 @@
 .mixer-fader-cap {
   position: absolute;
   left: 50%;
-  width: 24px;
+  width: 22px;
   height: 10px;
   margin-top: -5px;
   transform: translateX(-50%);
@@ -271,9 +286,10 @@
 
 .mixer-strip-meter {
   position: relative;
+  flex: none;
   width: 10px;
-  height: 96px;
-  margin: 2px 0;
+  height: 138px;
+  margin: 0;
   overflow: hidden;
   border-radius: 2px;
   background: var(--bg);

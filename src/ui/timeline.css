@@ -1929,6 +1929,10 @@
 .page-timeline {
   border-top: 1px solid var(--hairline, var(--border));
 }
+/* Hosted inside an H-frame leaf that already renders a 1px hairline under its 28px tab bar. */
+.page-region-module .page-timeline {
+  border-top: 0;
+}
 .timeline-head-row {
   position: relative;
   padding-left: 10px;

@@ -246,7 +246,7 @@ test('the forward-group preview shift lands as one legal clips.move undo step', 
     ],
   });
   addLayer(service, pageId, 8, 1, objectTracks[0]);
-  addLayer(service, pageId, 0, 1, audioTracks[0]);
+  addAudio(service, pageId, 0, 1, audioTracks[0]);
   let page = service.project.pages[0];
   const refs = [
     { kind: 'layer' as const, id: first },
