@@ -10,6 +10,8 @@ import {
 import type { Asset, Project } from '../core/project';
 import type { StudioDocument, StudioDraft, StudioLayer, StudioTool } from '../core/studio-model';
 import { StudioCanvas, type StudioCanvasHandle, type StudioToolOptions } from './StudioCanvas';
+import { PsLayersList, type PsLayerBadge, type PsLayerItem } from './PsLayersList';
+import { assetURL } from './api';
 import {
   StudioLayerInspector,
   StudioField,
@@ -299,6 +301,28 @@ export const StudioWorkspace = forwardRef<StudioWorkspaceHandle, StudioWorkspace
         doc: { ...d.doc, layers: d.doc.layers.map((l) => (l.id === next.id ? next : l)) },
       });
     }
+    /**
+     * One history.edit for every row touched by a list gesture. Visibility, lock
+     * and name never touch mask pixels, so a drag-paint across rows still lands
+     * as one undo step and Ctrl+Z restores the whole gesture.
+     */
+    function patchLayers(
+      ids: readonly string[],
+      patch: (item: StudioLayer) => Partial<StudioLayer>,
+    ) {
+      const d = history.draft;
+      if (!d || !ids.length) return;
+      const wanted = new Set(ids);
+      history.edit({
+        ...d,
+        doc: {
+          ...d.doc,
+          layers: d.doc.layers.map((item) =>
+            wanted.has(item.id) ? ({ ...item, ...patch(item) } as StudioLayer) : item,
+          ),
+        },
+      });
+    }
     function remove() {
       const d = history.draft;
       if (!d || !layer || layer.locked) return;
@@ -407,6 +431,42 @@ export const StudioWorkspace = forwardRef<StudioWorkspaceHandle, StudioWorkspace
     const opt = <K extends keyof StudioToolOptions>(key: K, value: StudioToolOptions[K]) =>
       setOptions((o) => ({ ...o, [key]: value }));
     const linked = !!doc?.linkedAssetId && project.assets.some((a) => a.id === doc.linkedAssetId);
+    const studioLayers: PsLayerItem[] = [...(doc?.layers ?? [])].reverse().map((item) => {
+      const imageAsset =
+        item.type === 'image'
+          ? project.assets.find((asset) => asset.id === item.assetId && asset.kind === 'image')
+          : undefined;
+      const lost = item.type === 'image' && (!imageAsset || missing.includes(item.assetId));
+      const badges: PsLayerBadge[] = [];
+      if (item.type === 'image' && item.hasMask)
+        badges.push({
+          label: '蒙版',
+          tone: 'accent',
+          title: '带蒙版：蒙版擦除/还原工具可继续编辑',
+        });
+      if (item.type === 'paint') badges.push({ label: '补色', title: '补色像素图层' });
+      if (item.type === 'shape') badges.push({ label: '形状', title: '简易图形图层' });
+      if (lost) badges.push({ label: '缺失', tone: 'danger', title: '源图片缺失' });
+      return {
+        id: item.id,
+        name: item.name,
+        kind: item.type,
+        thumbnailUrl: imageAsset && !lost ? assetURL(project, imageAsset.id) : null,
+        thumbnailCrop:
+          item.type === 'image' && item.crop
+            ? {
+                x: item.crop.left,
+                y: item.crop.top,
+                width: Math.max(0.001, item.crop.right - item.crop.left),
+                height: Math.max(0.001, item.crop.bottom - item.crop.top),
+              }
+            : null,
+        visible: item.visible,
+        locked: item.locked,
+        badges,
+        textPreview: item.type === 'text' ? item.style.text : '',
+      };
+    });
 
     return (
       <section
@@ -465,38 +525,32 @@ export const StudioWorkspace = forwardRef<StudioWorkspaceHandle, StudioWorkspace
             </div>
           ) : (
             <div className="studio-list">
-              {[...(doc?.layers ?? [])].reverse().map((l) => (
-                <div className="studio-row" key={l.id}>
-                  <button aria-pressed={l.id === selected} onClick={() => setSelected(l.id)}>
-                    {l.name}
-                  </button>
-                  <button
-                    title="显示图层"
-                    aria-label={'显示 ' + l.name}
-                    aria-pressed={l.visible}
-                    onClick={() => replace({ ...l, visible: !l.visible })}
-                  >
-                    {l.visible ? '●' : '○'}
-                  </button>
-                  <button
-                    title="锁定图层"
-                    aria-label={'锁定 ' + l.name}
-                    aria-pressed={l.locked}
-                    onClick={() => replace({ ...l, locked: !l.locked })}
-                  >
-                    {l.locked ? '锁' : '开'}
-                  </button>
-                </div>
-              ))}
-              {layer && (
-                <div className="studio-actions">
-                  <button onClick={() => move(1)}>上移</button>
-                  <button onClick={() => move(-1)}>下移</button>
-                  <button disabled={layer.locked} onClick={remove}>
-                    删除图层
-                  </button>
-                </div>
-              )}
+              <PsLayersList
+                key={doc?.id}
+                items={studioLayers}
+                selectedIds={selected ? [selected] : []}
+                multiSelect={false}
+                lockBlocksVisibility={false}
+                onSelectionChange={(ids) => setSelected(ids[ids.length - 1] ?? null)}
+                onToggleVisibility={(ids, visible) => patchLayers(ids, () => ({ visible }))}
+                onToggleLock={(ids, locked) => patchLayers(ids, () => ({ locked }))}
+                onRename={(id, name) => patchLayers([id], () => ({ name }))}
+                onNotice={(message) => setNotice(message)}
+                rowClassName="studio-row"
+                ariaLabel="处理稿图层"
+                emptyText="从素材库放入图片，或使用文字/图形工具添加图层。"
+                footer={
+                  layer ? (
+                    <div className="studio-actions">
+                      <button onClick={() => move(1)}>上移</button>
+                      <button onClick={() => move(-1)}>下移</button>
+                      <button disabled={layer.locked} onClick={remove}>
+                        删除图层
+                      </button>
+                    </div>
+                  ) : null
+                }
+              />
             </div>
           )}
         </aside>

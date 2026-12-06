@@ -83,11 +83,15 @@ export type PageCanvasProps = {
   project: Project;
   page: Page;
   selectedLayerId: string;
+  /** Shared page multi-selection; the active layer is its last valid entry. */
+  selectedLayerIds?: readonly string[];
   missing: string[];
   playback: PagePlayback;
   detachedTimeline: boolean;
   onDockTimeline: () => void;
   onSelectLayer: (layerId: string) => void;
+  /** Shared selection callback; preferred over onSelectLayer when provided. */
+  onSelectLayers?: (layerIds: string[], activeId: string) => void;
   onCommand: (command: Command) => void;
   /** Session tool from PageWorkspace; optional so direct canvas mounts keep V. */
   activeTool?: PageTool;
@@ -98,11 +102,13 @@ export function PageCanvas({
   project,
   page,
   selectedLayerId,
+  selectedLayerIds,
   missing,
   playback,
   detachedTimeline,
   onDockTimeline,
   onSelectLayer,
+  onSelectLayers,
   onCommand,
   activeTool,
   onToolChange,
@@ -134,10 +140,22 @@ export function PageCanvas({
   const [panning, setPanning] = useState(false);
   const [altHeld, setAltHeld] = useState(false);
   const [zoomMarquee, setZoomMarquee] = useState<{ start: Point2D; current: Point2D } | null>(null);
+  const [marquee, setMarquee] = useState<{
+    start: Point2D;
+    current: Point2D;
+    additive: boolean;
+  } | null>(null);
   const gestureCleanupRef = useRef<(() => void) | null>(null);
   const lastTextAtRef = useRef(0);
 
-  const [draft, setDraft] = useState<{ id: string; patch: Partial<Layer> } | null>(null);
+  // One array covers both single-layer gestures and a page group drag; Scene
+  // applies every entry for a live preview without touching the project.
+  const [drafts, setDrafts] = useState<Array<{ id: string; patch: Partial<Layer> }> | null>(null);
+  const draftById = useMemo(() => {
+    const map = new Map<string, Partial<Layer>>();
+    for (const item of drafts ?? []) map.set(item.id, item.patch);
+    return map;
+  }, [drafts]);
   const [guides, setGuides] = useState<SnapGuide[]>([]);
   const [readout, setReadout] = useState<{ text: string; x: number; y: number } | null>(null);
   const [notice, setNotice] = useState<{ text: string; x: number; y: number } | null>(null);
@@ -164,7 +182,7 @@ export function PageCanvas({
   }, [project.id]);
 
   useEffect(() => {
-    setDraft(null);
+    setDrafts(null);
     setGuides([]);
     setReadout(null);
     setZoomMarquee(null);
@@ -189,8 +207,9 @@ export function PageCanvas({
     if (!playback.playing) return;
     // Playback keeps the old behaviour: crop/pivot modes leave instead of
     // editing a moving stage. Hand and the other tools can stay.
+    cancelActiveGesture();
     if (tool === 'crop' || tool === 'pivot') setTool('select');
-    setDraft(null);
+    setDrafts(null);
     setGuides([]);
     setReadout(null);
   }, [playback.playing, tool, setTool]);
@@ -269,9 +288,51 @@ export function PageCanvas({
 
   const selectedLayer = useMemo(() => {
     if (!selectedOriginal) return undefined;
-    if (draft?.id === selectedOriginal.id) return { ...selectedOriginal, ...draft.patch };
+    const patch = draftById.get(selectedOriginal.id);
+    if (patch) return { ...selectedOriginal, ...patch };
     return selectedOriginal;
-  }, [selectedOriginal, draft]);
+  }, [selectedOriginal, draftById]);
+
+  // The active layer is always the tail of the shared selection, and both the
+  // layer list and this canvas write through the same callback.
+  const selectionIds = useMemo(() => {
+    const source =
+      selectedLayerIds && selectedLayerIds.length
+        ? selectedLayerIds
+        : selectedLayerId
+          ? [selectedLayerId]
+          : [];
+    const existing = new Set(page.layers.map((item) => item.id));
+    const ids = [...new Set(source.filter((id) => existing.has(id)))];
+    if (selectedLayerId && ids.includes(selectedLayerId) && ids[ids.length - 1] !== selectedLayerId)
+      return [...ids.filter((id) => id !== selectedLayerId), selectedLayerId];
+    return ids;
+  }, [selectedLayerIds, selectedLayerId, page.layers]);
+  const selectionSet = useMemo(() => new Set(selectionIds), [selectionIds]);
+
+  // One screen-space box per selected layer that is actually on screen at the
+  // playhead, using the existing rotated/cropped/playhead-pose frame.
+  const selectionFrames = useMemo(
+    () =>
+      selectionIds
+        .map((id) => {
+          const original = page.layers.find((item) => item.id === id);
+          if (!original) return null;
+          const patch = draftById.get(id);
+          const layer = patch ? { ...original, ...patch } : original;
+          if (!layerVisibleOnTrack(page, layer, playback.time)) return null;
+          return { id, frame: computeLayerFrame(layer, playback.time) };
+        })
+        .filter((item) => item !== null),
+    [selectionIds, page, draftById, playback.time],
+  );
+
+  function selectLayers(ids: readonly string[], activeId?: string) {
+    const next = [...new Set(ids.filter(Boolean))];
+    const active = activeId && next.includes(activeId) ? activeId : (next[next.length - 1] ?? '');
+    if (onSelectLayers) onSelectLayers(next, active);
+    else onSelectLayer(active);
+  }
 
   const selectedTrack = useMemo(
     () =>
@@ -281,7 +342,11 @@ export function PageCanvas({
     [page.objectTracks, selectedOriginal],
   );
 
-  const isSelectedLocked = Boolean(selectedTrack?.locked);
+  // A layer-level lock blocks every edit as well; the old track-lock message is
+  // kept verbatim because the timeline still reports track locks that way.
+  const selectedSelfLocked = Boolean(selectedOriginal?.locked);
+  const isSelectedLocked = Boolean(selectedTrack?.locked || selectedSelfLocked);
+  const selectedLockMessage = selectedTrack?.locked ? '所在轨道已锁定' : '图层已锁定';
 
   const selectedVisible = useMemo(
     () => (selectedLayer ? layerVisibleOnTrack(page, selectedLayer, playback.time) : false),
@@ -344,6 +409,55 @@ export function PageCanvas({
 
   function pointerToPage(clientX: number, clientY: number): Point2D {
     return screenToPage(view, pointerToViewport(clientX, clientY));
+  }
+
+  function pointInQuad(point: Point2D, quad: readonly Point2D[]): boolean {
+    let inside = false;
+    for (let i = 0, j = quad.length - 1; i < quad.length; j = i++) {
+      const a = quad[i];
+      const b = quad[j];
+      if (
+        a.y > point.y !== b.y > point.y &&
+        point.x < ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y) + a.x
+      )
+        inside = !inside;
+    }
+    return inside;
+  }
+
+  function layerIsRendered(layer: Layer): boolean {
+    return layerVisibleOnTrack(page, layer, playback.time);
+  }
+
+  /** Top-most rendered layer under the pointer, skipping self-locked layers. */
+  function editableLayerAt(clientX: number, clientY: number): Layer | undefined {
+    const point = pointerToPage(clientX, clientY);
+    for (let index = page.layers.length - 1; index >= 0; index -= 1) {
+      const layer = page.layers[index];
+      if (layer.locked || !layerIsRendered(layer)) continue;
+      const { corners } = computeLayerFrame(layer, playback.time);
+      if (pointInQuad(point, [corners.nw, corners.ne, corners.se, corners.sw])) return layer;
+    }
+    return undefined;
+  }
+
+  function trackLocked(layer: Layer): boolean {
+    return Boolean(page.objectTracks.find((item) => item.id === layer.trackId)?.locked);
+  }
+
+  /** Editable = visible at the playhead and neither layer- nor track-locked. */
+  function layerIsEditable(layer: Layer): boolean {
+    return layerIsRendered(layer) && !layer.locked && !trackLocked(layer);
+  }
+
+  function unionAabb(
+    frames: ReadonlyArray<{ aabb: { x: number; y: number; width: number; height: number } }>,
+  ) {
+    const minX = Math.min(...frames.map((frame) => frame.aabb.x));
+    const minY = Math.min(...frames.map((frame) => frame.aabb.y));
+    const maxX = Math.max(...frames.map((frame) => frame.aabb.x + frame.aabb.width));
+    const maxY = Math.max(...frames.map((frame) => frame.aabb.y + frame.aabb.height));
+    return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
   }
 
   /** Preview the new layer at the size the command service will create it. */
@@ -575,6 +689,90 @@ export function PageCanvas({
     window.addEventListener('pointercancel', onCancel);
   }
 
+  function startMarqueeGesture(event: React.PointerEvent, additive: boolean) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const start = pointerToViewport(event.clientX, event.clientY);
+    let current = start;
+    let moved = false;
+    setMarquee({ start, current: start, additive });
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      setMarquee(null);
+      if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
+    };
+    const onMove = (moveEvent: PointerEvent) => {
+      current = pointerToViewport(moveEvent.clientX, moveEvent.clientY);
+      if (Math.hypot(current.x - start.x, current.y - start.y) > 3) moved = true;
+      setMarquee({ start, current, additive });
+    };
+    const onUp = () => {
+      const end = current;
+      cleanup();
+      if (!moved) {
+        // A plain empty click drops the selection; a Shift click keeps it.
+        if (!additive) selectLayers([], '');
+        return;
+      }
+      const left = Math.min(start.x, end.x);
+      const top = Math.min(start.y, end.y);
+      const right = Math.max(start.x, end.x);
+      const bottom = Math.max(start.y, end.y);
+      const hits = page.layers
+        .filter((layer) => {
+          if (!layerIsEditable(layer)) return false;
+          const { aabb } = computeLayerFrame(layer, playback.time);
+          const topLeft = pageToScreen(view, { x: aabb.x, y: aabb.y });
+          const bottomRight = pageToScreen(view, {
+            x: aabb.x + aabb.width,
+            y: aabb.y + aabb.height,
+          });
+          return (
+            topLeft.x <= right &&
+            bottomRight.x >= left &&
+            topLeft.y <= bottom &&
+            bottomRight.y >= top
+          );
+        })
+        .map((layer) => layer.id);
+      const base = additive ? selectionIds : [];
+      const next = [...base, ...hits.filter((id) => !base.includes(id))];
+      selectLayers(next, hits.length ? hits[hits.length - 1] : (next[next.length - 1] ?? ''));
+    };
+    const onCancel = () => cleanup();
+
+    gestureCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+
+  /** Empty canvas/pasteboard pointerdown: clear on click, marquee on drag. */
+  function handleBackgroundPointerDown(event: React.PointerEvent) {
+    if (event.button === 1 || handMode) {
+      startPan(event);
+      return;
+    }
+    if (event.button !== 0) return;
+    if (tool === 'crop' || tool === 'pivot') {
+      // Leaving crop/pivot by clicking empty space also drops the selection,
+      // matching the old canvas buttons.
+      setTool('select');
+      selectLayers([], '');
+      return;
+    }
+    if (tool === 'zoom' || tool === 'text') {
+      // Z/T own their own gestures; only the capture handler consumes in-page
+      // taps, so an off-page tap keeps the old "clear" behaviour.
+      selectLayers([], '');
+      return;
+    }
+    startMarqueeGesture(event, event.shiftKey && tool === 'select');
+  }
+
   function addTextAtPointer(clientX: number, clientY: number): boolean {
     const point = pointerToPage(clientX, clientY);
     if (point.x < 0 || point.y < 0 || point.x > project.width || point.y > project.height)
@@ -625,12 +823,10 @@ export function PageCanvas({
       startPan(event);
       return;
     }
-    // Clicking pasteboard background outside the scene clears selection and any
-    // crop/pivot tool mode, matching the old canvas buttons.
-    if (event.button === 0 && event.target === event.currentTarget) {
-      if (tool === 'crop' || tool === 'pivot') setTool('select');
-      onSelectLayer('');
-    }
+    // Clicking the empty pasteboard clears the selection; dragging from it
+    // starts a layer marquee, exactly like the empty page area.
+    if (event.button === 0 && event.target === event.currentTarget)
+      handleBackgroundPointerDown(event);
   }
 
   function commitLayerPatch(layerId: string, patch: Partial<Layer>) {
@@ -645,12 +841,38 @@ export function PageCanvas({
       return;
     }
     if (event.button !== 0) return;
+
+    // A self-locked layer lets the pointer fall through to the first editable
+    // layer underneath, or to the empty page when there is none. Track locks
+    // keep the old behaviour (select and explain) because the timeline owns it.
+    if (targetLayer.locked) {
+      event.stopPropagation();
+      viewportRef.current?.focus({ preventScroll: true });
+      const behind = editableLayerAt(event.clientX, event.clientY);
+      if (behind) startLayerBodyDrag(event, behind);
+      else handleBackgroundPointerDown(event);
+      return;
+    }
+
     event.stopPropagation();
     viewportRef.current?.focus({ preventScroll: true });
-    onSelectLayer(targetLayer.id);
 
-    const track = page.objectTracks.find((item) => item.id === targetLayer.trackId);
-    if (track?.locked) {
+    // Shift click toggles one unlocked layer and never starts a drag.
+    if (event.shiftKey && tool === 'select') {
+      const member = selectionSet.has(targetLayer.id);
+      const next = member
+        ? selectionIds.filter((id) => id !== targetLayer.id)
+        : [...selectionIds, targetLayer.id];
+      selectLayers(next, member ? (next[next.length - 1] ?? '') : targetLayer.id);
+      return;
+    }
+
+    const wasMember = selectionSet.has(targetLayer.id);
+    const groupIds = wasMember ? selectionIds : [targetLayer.id];
+    if (!wasMember) selectLayers([targetLayer.id], targetLayer.id);
+    else if (selectedLayerId !== targetLayer.id) selectLayers(selectionIds, targetLayer.id);
+
+    if (trackLocked(targetLayer)) {
       showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
       return;
     }
@@ -663,20 +885,34 @@ export function PageCanvas({
       return;
     }
 
+    // Dragging any member moves the whole writable selection by one page-space
+    // delta; locked members stay put and are never sent to the command service.
+    const writableMembers = page.layers.filter(
+      (layer) => groupIds.includes(layer.id) && !layer.locked && !trackLocked(layer),
+    );
+    const members = writableMembers.length ? writableMembers : [targetLayer];
+    const memberIds = new Set(members.map((layer) => layer.id));
+
     const startClientX = event.clientX;
     const startClientY = event.clientY;
     const startPagePt = pointerToPage(startClientX, startClientY);
-    const startFrame = computeLayerFrame(targetLayer, playback.time);
+    const startFrames = members.map((layer) => ({
+      layer,
+      frame: computeLayerFrame(layer, playback.time),
+    }));
+    const groupAabb = unionAabb(startFrames.map((item) => item.frame));
+    // Snap to everything except the moving group itself. Passing a lightweight
+    // page view with the members removed reuses the shared snap solver as-is.
     const snapTargets = collectSnapTargets(
-      page,
+      { ...page, layers: page.layers.filter((layer) => !memberIds.has(layer.id)) },
       project.width,
       project.height,
-      targetLayer.id,
+      '',
       playback.time,
     );
     const thresholdPage = 6 / Math.max(0.05, view.effectiveScale);
     let moved = false;
-    let latestPatch: Partial<Layer> | null = null;
+    let latest: Array<{ id: string; patch: Partial<Layer> }> | null = null;
 
     const onMove = (moveEvent: PointerEvent) => {
       const dist = Math.hypot(moveEvent.clientX - startClientX, moveEvent.clientY - startClientY);
@@ -693,12 +929,7 @@ export function PageCanvas({
       }
 
       if (snapEnabled && !moveEvent.altKey) {
-        const snapped = solvePositionSnap(
-          startFrame.aabb,
-          { x: dx, y: dy },
-          snapTargets,
-          thresholdPage,
-        );
+        const snapped = solvePositionSnap(groupAabb, { x: dx, y: dy }, snapTargets, thresholdPage);
         dx = snapped.dx;
         dy = snapped.dy;
         setGuides(snapped.guides);
@@ -706,16 +937,15 @@ export function PageCanvas({
         setGuides([]);
       }
 
-      const nextAbsX = Math.round((targetLayer.x + startFrame.sampled.x + dx) * 100) / 100;
-      const nextAbsY = Math.round((targetLayer.y + startFrame.sampled.y + dy) * 100) / 100;
-      const patch = setPropertyValueAt(
-        targetLayer,
-        'position',
-        { x: nextAbsX, y: nextAbsY },
-        playback.time,
-      );
-      latestPatch = patch;
-      setDraft({ id: targetLayer.id, patch });
+      latest = startFrames.map(({ layer, frame }) => {
+        const nextAbsX = Math.round((layer.x + frame.sampled.x + dx) * 100) / 100;
+        const nextAbsY = Math.round((layer.y + frame.sampled.y + dy) * 100) / 100;
+        return {
+          id: layer.id,
+          patch: setPropertyValueAt(layer, 'position', { x: nextAbsX, y: nextAbsY }, playback.time),
+        };
+      });
+      setDrafts(latest);
     };
 
     const cleanup = () => {
@@ -723,13 +953,25 @@ export function PageCanvas({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
-      setDraft(null);
+      setDrafts(null);
       setGuides([]);
     };
     const onUp = () => {
-      const patchToCommit = latestPatch;
+      const updates = latest?.filter((item) => Object.keys(item.patch).length) ?? [];
       cleanup();
-      if (moved && patchToCommit) commitLayerPatch(targetLayer.id, patchToCommit);
+      if (moved && updates.length) {
+        if (updates.length > 1)
+          onCommand({
+            type: 'layers.batchPatch',
+            pageId: page.id,
+            updates: updates.map((item) => ({ layerId: item.id, patch: item.patch })),
+          });
+        else commitLayerPatch(updates[0].id, updates[0].patch);
+      } else if (!moved && wasMember && selectionIds.length > 1) {
+        // A plain click inside the group collapses to that layer; a real drag
+        // keeps the group so one gesture means one intent.
+        selectLayers([targetLayer.id], targetLayer.id);
+      }
     };
     const onCancel = () => cleanup();
 
@@ -744,7 +986,7 @@ export function PageCanvas({
     event.preventDefault();
     event.stopPropagation();
     if (isSelectedLocked) {
-      showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
+      showFloatingNotice(selectedLockMessage, event.clientX, event.clientY);
       return;
     }
     if (playback.playing) playback.pause();
@@ -774,7 +1016,7 @@ export function PageCanvas({
           currPagePt,
         );
         latestPatch = patch;
-        setDraft({ id: startLayer.id, patch });
+        setDrafts([{ id: startLayer.id, patch }]);
         setGuides([]);
       } else {
         const keepAspect =
@@ -785,7 +1027,7 @@ export function PageCanvas({
           snapThresholdPage: snapEnabled && !moveEvent.altKey ? thresholdPage : 0,
         });
         latestPatch = result.patch;
-        setDraft({ id: startLayer.id, patch: result.patch });
+        setDrafts([{ id: startLayer.id, patch: result.patch }]);
         setGuides(result.guides);
       }
     };
@@ -795,7 +1037,7 @@ export function PageCanvas({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
-      setDraft(null);
+      setDrafts(null);
       setGuides([]);
     };
     const onUp = () => {
@@ -817,7 +1059,7 @@ export function PageCanvas({
     event.preventDefault();
     event.stopPropagation();
     if (isSelectedLocked) {
-      showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
+      showFloatingNotice(selectedLockMessage, event.clientX, event.clientY);
       return;
     }
     if (selectedOriginal.motion?.enabled === false) {
@@ -842,7 +1084,7 @@ export function PageCanvas({
         moveEvent.shiftKey,
       );
       latestPatch = patch;
-      setDraft({ id: startLayer.id, patch });
+      setDrafts([{ id: startLayer.id, patch }]);
       const vpPt = pointerToViewport(moveEvent.clientX, moveEvent.clientY);
       setReadout({ text: `${Math.round(angle * 10) / 10}°`, x: vpPt.x + 14, y: vpPt.y - 10 });
     };
@@ -852,7 +1094,7 @@ export function PageCanvas({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
-      setDraft(null);
+      setDrafts(null);
       setReadout(null);
     };
     const onUp = () => {
@@ -873,7 +1115,7 @@ export function PageCanvas({
     event.preventDefault();
     event.stopPropagation();
     if (isSelectedLocked) {
-      showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
+      showFloatingNotice(selectedLockMessage, event.clientX, event.clientY);
       return;
     }
     if (playback.playing) playback.pause();
@@ -889,7 +1131,7 @@ export function PageCanvas({
         snapThresholdPage: allowSnap ? thresholdPage : 0,
       });
       latestPatch = patch;
-      setDraft({ id: startLayer.id, patch });
+      setDrafts([{ id: startLayer.id, patch }]);
       const vpPt = pointerToViewport(moveEvent.clientX, moveEvent.clientY);
       setReadout({
         text: `锚点 ${Math.round(pivot.x * 100)}%, ${Math.round(pivot.y * 100)}%`,
@@ -903,7 +1145,7 @@ export function PageCanvas({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
-      setDraft(null);
+      setDrafts(null);
       setReadout(null);
     };
     const onUp = () => {
@@ -929,8 +1171,12 @@ export function PageCanvas({
     event.stopPropagation();
     viewportRef.current?.focus({ preventScroll: true });
     const track = page.objectTracks.find((item) => item.id === targetLayer.trackId);
-    if (track?.locked) {
-      showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
+    if (targetLayer.locked || track?.locked) {
+      showFloatingNotice(
+        targetLayer.locked ? '图层已锁定' : '所在轨道已锁定',
+        event.clientX,
+        event.clientY,
+      );
       return;
     }
     if (playback.playing) playback.pause();
@@ -942,7 +1188,7 @@ export function PageCanvas({
       const currPagePt = pointerToPage(moveEvent.clientX, moveEvent.clientY);
       const { patch } = solveCropDrag(targetLayer, playback.time, handle, startPagePt, currPagePt);
       latestPatch = patch;
-      setDraft({ id: targetLayer.id, patch });
+      setDrafts([{ id: targetLayer.id, patch }]);
     };
 
     const cleanup = () => {
@@ -950,7 +1196,7 @@ export function PageCanvas({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
-      setDraft(null);
+      setDrafts(null);
     };
     const onUp = () => {
       const patchToCommit = latestPatch;
@@ -970,7 +1216,7 @@ export function PageCanvas({
     event.preventDefault();
     event.stopPropagation();
     if (isSelectedLocked) {
-      showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
+      showFloatingNotice(selectedLockMessage, event.clientX, event.clientY);
       return;
     }
     if (playback.playing) playback.pause();
@@ -997,7 +1243,7 @@ export function PageCanvas({
       const nextY = Math.round((baseAbsY + (currPagePt.y - startPagePt.y)) * 100) / 100;
       const patch = setPropertyValueAt(startLayer, 'position', { x: nextX, y: nextY }, keyPageAt);
       latestPatch = patch;
-      setDraft({ id: startLayer.id, patch });
+      setDrafts([{ id: startLayer.id, patch }]);
     };
 
     const cleanup = () => {
@@ -1005,7 +1251,7 @@ export function PageCanvas({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
-      setDraft(null);
+      setDrafts(null);
     };
     const onUp = () => {
       const patchToCommit = latestPatch;
@@ -1032,6 +1278,12 @@ export function PageCanvas({
       {
         id: 'canvas.cancel',
         run: () => {
+          // Escape aborts an in-flight marquee/group drag without committing,
+          // keeping the existing selection until a second Escape clears it.
+          if (marquee || gestureCleanupRef.current) {
+            cancelActiveGesture();
+            return true;
+          }
           if (
             tool === 'crop' ||
             tool === 'pivot' ||
@@ -1042,8 +1294,8 @@ export function PageCanvas({
             setTool('select');
             return true;
           }
-          if (selectedLayerId) {
-            onSelectLayer('');
+          if (selectionIds.length) {
+            selectLayers([], '');
             return true;
           }
           return false;
@@ -1117,22 +1369,37 @@ export function PageCanvas({
       {
         id: 'canvas.move',
         run: () => {
-          if (!selectedOriginal || !selectedVisible) return false;
-          if (isSelectedLocked) {
-            showFloatingNotice('所在轨道已锁定');
+          const visibleSelected = selectionIds
+            .map((id) => page.layers.find((item) => item.id === id))
+            .filter((item): item is Layer => Boolean(item && layerIsRendered(item)));
+          if (!visibleSelected.length) return false;
+          const writable = visibleSelected.filter((item) => !item.locked && !trackLocked(item));
+          if (!writable.length) {
+            showFloatingNotice(selectedLockMessage);
             return true;
           }
           const stepPx = event.shiftKey ? 10 : 1;
           const dx = event.key === 'ArrowLeft' ? -stepPx : event.key === 'ArrowRight' ? stepPx : 0;
           const dy = event.key === 'ArrowUp' ? -stepPx : event.key === 'ArrowDown' ? stepPx : 0;
-          const sampled = sampleLayerEffects(selectedOriginal, playback.time);
-          const patch = setPropertyValueAt(
-            selectedOriginal,
-            'position',
-            { x: selectedOriginal.x + sampled.x + dx, y: selectedOriginal.y + sampled.y + dy },
-            playback.time,
-          );
-          commitLayerPatch(selectedOriginal.id, patch);
+          const updates = writable
+            .map((item) => {
+              const sampled = sampleLayerEffects(item, playback.time);
+              return {
+                layerId: item.id,
+                patch: setPropertyValueAt(
+                  item,
+                  'position',
+                  { x: item.x + sampled.x + dx, y: item.y + sampled.y + dy },
+                  playback.time,
+                ),
+              };
+            })
+            .filter((item) => Object.keys(item.patch).length > 0);
+          if (updates.length > 1) {
+            onCommand({ type: 'layers.batchPatch', pageId: page.id, updates });
+          } else if (updates.length === 1) {
+            commitLayerPatch(updates[0].layerId, updates[0].patch);
+          }
           return true;
         },
       },
@@ -1214,16 +1481,8 @@ export function PageCanvas({
   const pageScreenH = project.height * view.effectiveScale;
   const pasteboardPath = `M 0 0 H ${vpSize.width} V ${vpSize.height} H 0 Z M ${view.originX} ${view.originY} H ${view.originX + pageScreenW} V ${view.originY + pageScreenH} H ${view.originX} Z`;
 
-  // Compute screen-space overlay geometry for selected layer.
-  const screenCorners = selectedFrame
-    ? {
-        nw: pageToScreen(view, selectedFrame.corners.nw),
-        ne: pageToScreen(view, selectedFrame.corners.ne),
-        se: pageToScreen(view, selectedFrame.corners.se),
-        sw: pageToScreen(view, selectedFrame.corners.sw),
-      }
-    : null;
-
+  // Compute screen-space overlay geometry for the active layer; every selected
+  // layer also gets its own marker polygon below.
   const screenHandles = selectedFrame
     ? (Object.fromEntries(
         HANDLE_IDS.map((id) => [id, pageToScreen(view, selectedFrame.handles[id])]),
@@ -1467,31 +1726,28 @@ export function PageCanvas({
                 />
               ) : undefined
             }
-            draft={draft}
+            drafts={drafts}
             onSelect={onSelectLayer}
             onLayerPointerDown={startLayerBodyDrag}
             onLayerDoubleClick={(event, targetLayer) => {
               if (handMode || zoomTool || textTool) return;
-              if (targetLayer.type !== 'image') return;
-              const track = page.objectTracks.find((item) => item.id === targetLayer.trackId);
-              if (track?.locked) {
+              // Self-locked layers fall through just like pointerdown so a
+              // locked overlay never blocks double-click cropping underneath.
+              const resolved = targetLayer.locked
+                ? editableLayerAt(event.clientX, event.clientY)
+                : targetLayer;
+              if (!resolved || resolved.type !== 'image') return;
+              if (trackLocked(resolved)) {
                 showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
                 return;
               }
               event.stopPropagation();
-              onSelectLayer(targetLayer.id);
+              selectLayers([resolved.id], resolved.id);
               setTool('crop');
             }}
             onBackgroundPointerDown={(event) => {
-              if (event.button === 1 || handMode) {
-                event.stopPropagation();
-                startPan(event);
-                return;
-              }
-              if (event.button === 0) {
-                if (tool === 'crop' || tool === 'pivot') setTool('select');
-                onSelectLayer('');
-              }
+              event.stopPropagation();
+              handleBackgroundPointerDown(event);
             }}
           />
         </div>
@@ -1620,13 +1876,29 @@ export function PageCanvas({
                 );
               })}
 
-            {/* Selection / Crop Frame Polygon & Rotation Stem */}
-            {screenCorners && (
-              <polygon
-                points={`${screenCorners.nw.x},${screenCorners.nw.y} ${screenCorners.ne.x},${screenCorners.ne.y} ${screenCorners.se.x},${screenCorners.se.y} ${screenCorners.sw.x},${screenCorners.sw.y}`}
-                className={'page-canvas-selection-poly' + (cropMode ? ' crop-mode' : '')}
-              />
-            )}
+            {/* One marker per selected layer; the active one stays crisp and
+                carries the resize/rotation handles. */}
+            {selectionFrames.map(({ id, frame }) => {
+              const nw = pageToScreen(view, frame.corners.nw);
+              const ne = pageToScreen(view, frame.corners.ne);
+              const se = pageToScreen(view, frame.corners.se);
+              const sw = pageToScreen(view, frame.corners.sw);
+              const primary = id === selectedLayerId;
+              return (
+                <polygon
+                  key={id}
+                  data-testid="canvas-layer-selection"
+                  data-selection-id={id}
+                  data-primary={primary ? 'true' : 'false'}
+                  points={`${nw.x},${nw.y} ${ne.x},${ne.y} ${se.x},${se.y} ${sw.x},${sw.y}`}
+                  className={
+                    'page-canvas-selection-poly' +
+                    (primary ? '' : ' secondary') +
+                    (primary && cropMode ? ' crop-mode' : '')
+                  }
+                />
+              );
+            })}
             {screenHandles && screenRotate && !cropMode && selectionOverlay && (
               <line
                 x1={screenHandles.n.x}
@@ -1720,6 +1992,20 @@ export function PageCanvas({
             </div>
           )}
         </div>
+
+        {/* Selection marquee from empty canvas/pasteboard space. */}
+        {marquee && (
+          <div
+            className="page-canvas-layer-marquee"
+            data-testid="canvas-layer-marquee"
+            style={{
+              left: Math.min(marquee.start.x, marquee.current.x),
+              top: Math.min(marquee.start.y, marquee.current.y),
+              width: Math.abs(marquee.current.x - marquee.start.x),
+              height: Math.abs(marquee.current.y - marquee.start.y),
+            }}
+          />
+        )}
 
         {/* Zoom marquee for the Z tool; the real zoom is applied on pointer up. */}
         {zoomMarquee && (

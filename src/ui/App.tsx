@@ -57,8 +57,16 @@ export function App() {
   const [interaction, dispatch] = useReducer(interactionReducer, initialInteraction);
   const [interactionTool, setInteractionTool] = useState<InteractionTool>();
   const [theme, setTheme] = useState<ThemeId>(() => loadTheme());
-  const { mode, pageId, selectedPageIds, layerId, edgeId, commandGroup, viewportEpoch } =
-    interaction;
+  const {
+    mode,
+    pageId,
+    selectedPageIds,
+    layerId,
+    selectedLayerIds,
+    edgeId,
+    commandGroup,
+    viewportEpoch,
+  } = interaction;
   const workspace = useWorkspaceLayout(mode === 'interaction' ? 'page' : mode);
   const restoredWorkspace = useRef(false);
   const pendingAssets = useRef(false);
@@ -750,6 +758,7 @@ export function App() {
                   page={page}
                   layer={layer}
                   selectedLayerId={layerId}
+                  selectedLayerIds={selectedLayerIds}
                   selectedTrackId={selectedTrackId}
                   time={playhead}
                   onTime={setPlayhead}
@@ -757,6 +766,10 @@ export function App() {
                   workspace={workspace}
                   missing={state.missing}
                   onSelectLayer={(id) => dispatch({ type: 'select-layer', layerId: id })}
+                  onSelectLayers={(ids, activeId) =>
+                    dispatch({ type: 'select-layers', ids, activeId })
+                  }
+                  onAddText={addText}
                   onAddLayer={addLayer}
                   onImport={(bin) => importAssets(bin, false)}
                   onImportFolder={(bin) => importAssetFolder(bin, false)}

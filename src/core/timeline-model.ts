@@ -359,6 +359,10 @@ export function clipTrack(page: Page, ref: ClipRef): ObjectTrack | AudioTrack | 
 }
 
 export function clipLocked(page: Page, ref: ClipRef): boolean {
+  if (ref.kind === 'layer') {
+    const layer = page.layers.find((item) => item.id === ref.id);
+    if (layer?.locked) return true;
+  }
   return clipTrack(page, ref)?.locked ?? false;
 }
 

@@ -13,6 +13,7 @@ import {
 } from './workspaceLayout';
 import type { ModuleDropTarget } from './moduleDrag';
 import type { Command, Layer, Page, Project } from '../core/project';
+import type { AnimatableProperty } from '../core/effects';
 import { AssetsPanel } from './AssetsPanel';
 import { LayersPanel } from './LayersPanel';
 import { AudioEffectsPanel } from './AudioEffectsPanel';
@@ -32,6 +33,7 @@ export function PageWorkspace({
   page,
   layer,
   selectedLayerId,
+  selectedLayerIds,
   selectedTrackId,
   time,
   onTime,
@@ -39,6 +41,8 @@ export function PageWorkspace({
   workspace,
   missing,
   onSelectLayer,
+  onSelectLayers,
+  onAddText,
   onAddLayer,
   onImport,
   onImportFolder,
@@ -61,6 +65,11 @@ export function PageWorkspace({
   page: Page;
   layer: Layer | undefined;
   selectedLayerId: string;
+  /**
+   * Shared page multi-selection; the active layer is its last valid entry.
+   * Omitted by direct single-selection mounts (tests, embedded editors).
+   */
+  selectedLayerIds?: string[];
   selectedTrackId: string;
   /** Shared playhead in page-local seconds. */
   time: number;
@@ -72,6 +81,8 @@ export function PageWorkspace({
   >;
   missing: string[];
   onSelectLayer: (layerId: string) => void;
+  onSelectLayers?: (layerIds: string[], activeId: string) => void;
+  onAddText?: () => void;
   onAddLayer: (kind: 'text' | 'image', assetId?: string) => void;
   onImport: (targetBinId?: string | null) => void;
   onImportFolder: (targetBinId?: string | null) => void;
@@ -93,6 +104,12 @@ export function PageWorkspace({
   navigationToken?: number;
 }) {
   const [audioId, setAudioId] = useState('');
+  // Cross-panel jump: the layer-list ⚡ badge asks 「效果控件」 to reveal and
+  // focus the row for that property instead of making the author hunt for it.
+  const [effectFocus, setEffectFocus] = useState<{
+    property: AnimatableProperty;
+    epoch: number;
+  }>();
   // Session-only tool state: never written to the project, layout, undo stack or dirty flag.
   const [activeTool, setActiveTool] = useState<PageTool>('select');
   const audioClip = page.audioClips.find((c) => c.id === audioId);
@@ -255,9 +272,14 @@ export function PageWorkspace({
             page,
             layer,
             selectedLayerId,
+            ...(selectedLayerIds ? { selectedLayerIds } : {}),
             missing,
             onSelectLayer,
+            onSelectLayers,
             onCommand,
+            time,
+            onAddText,
+            onOpenEffect: openEffectsPanel,
             importBusy,
             importHint,
             importPercent,
@@ -323,6 +345,9 @@ export function PageWorkspace({
           time={time}
           onTime={onTime}
           onCommand={onCommand}
+          selectedCount={selectedLayerIds?.length ?? (selectedLayerId ? 1 : 0)}
+          focusProperty={effectFocus?.property}
+          focusEpoch={effectFocus?.epoch ?? 0}
         />
       );
     }
@@ -336,7 +361,8 @@ export function PageWorkspace({
     // Unknown ids render nothing: the inspector must never stand in for a missing module.
     return null;
   }
-  function openEffectsPanel() {
+  function openEffectsPanel(property?: AnimatableProperty) {
+    if (property) setEffectFocus((current) => ({ property, epoch: (current?.epoch ?? 0) + 1 }));
     const hosted =
       workspace.layout.leftPanels.includes('effects') ||
       workspace.layout.rightPanels.includes('effects') ||
@@ -384,11 +410,13 @@ export function PageWorkspace({
       project={project}
       page={page}
       selectedLayerId={selectedLayerId}
+      selectedLayerIds={selectedLayerIds}
       missing={missing}
       playback={playback}
       detachedTimeline={tw.detached}
       onDockTimeline={tw.dock}
       onSelectLayer={onSelectLayer}
+      onSelectLayers={onSelectLayers}
       onCommand={onCommand}
       activeTool={activeTool}
       onToolChange={setActiveTool}

@@ -1,0 +1,420 @@
+/* Shared PS-style layer list (docs/design/workspaces/page/layers-and-guides.md §2.2).
+   Used by the page 「图层」 panel and the asset studio's 图层 tab. */
+
+.ps-layers-hint {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-layers-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  color: var(--text);
+  font-size: 11px;
+  container-type: inline-size;
+}
+
+.ps-layers-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 1px 6px;
+  min-width: 0;
+}
+
+.ps-layers-search {
+  flex: 1 1 100%;
+  min-width: 0;
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 7px;
+  min-height: 24px;
+}
+
+.ps-layer-opacity-field {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.ps-layer-opacity-field input {
+  width: 40px;
+  font: inherit;
+  padding: 2px 3px;
+  text-align: right;
+}
+
+.ps-layer-animated-badge,
+.ps-layer-toolbar-lock {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 2px;
+}
+
+.ps-layer-toolbar-lock {
+  margin-left: auto;
+}
+
+.ps-layer-toolbar-lock[aria-pressed='true'] {
+  color: var(--danger);
+}
+
+.ps-layer-animated-badge {
+  color: var(--accent);
+}
+
+.ps-layers-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 1px 0 3px;
+}
+
+/* Rows keep the legacy `layer-row` / `studio-row` class untouched; PS styling is
+   layered through the shared shell selector so old scripts keep matching. */
+.ps-layers-list .layer-row,
+.ps-layers-list .studio-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin: 1px 0;
+  padding: 2px 3px;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  position: relative;
+  cursor: default;
+}
+
+.ps-layers-list .layer-row.active,
+.ps-layers-list .studio-row.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.ps-layers-list .layer-row.muted,
+.ps-layers-list .studio-row.muted {
+  opacity: 0.72;
+}
+
+.ps-layer-thumb {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--input-bg);
+}
+
+.ps-layers-list [data-kind='image'] .ps-layer-thumb {
+  background-color: #fff;
+  background-image: repeating-conic-gradient(
+    rgba(0, 0, 0, 0.12) 0% 25%,
+    rgba(255, 255, 255, 0.55) 0% 50%
+  );
+  background-size: 8px 8px;
+}
+
+.ps-layer-thumb img {
+  position: absolute;
+  max-width: none;
+}
+
+.ps-layer-glyph {
+  font-size: 12px;
+  color: var(--signal);
+}
+
+.ps-layer-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.25;
+}
+
+.ps-layer-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ps-layer-controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.ps-layers-list .layer-name {
+  display: block;
+  flex: none;
+  max-width: 100%;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.ps-layers-list .layer-name[aria-pressed='true'] {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text);
+}
+
+.ps-layer-preview {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 10px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-layer-badge {
+  flex: none;
+  font-size: 9px;
+  line-height: 14px;
+  padding: 0 3px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.ps-layer-badge.danger {
+  color: var(--danger);
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+
+.ps-layer-badge.accent {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.ps-layer-trailing {
+  display: contents;
+}
+
+.ps-layers-list .ps-layer-eye,
+.ps-layers-list .ps-layer-lock,
+.ps-layers-list .ps-layer-drag {
+  flex: none;
+  width: 18px;
+  height: 20px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  line-height: 1;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  color: var(--muted);
+}
+
+.ps-layers-list .ps-layer-drag {
+  width: 14px;
+}
+
+.ps-layers-list .ps-layer-eye[aria-pressed='true'] {
+  color: var(--text);
+}
+
+.ps-layers-list .ps-layer-lock[aria-pressed='true'] {
+  color: var(--danger);
+}
+
+.ps-layers-list .ps-layer-eye:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.ps-layers-list .ps-layer-drag {
+  cursor: grab;
+  opacity: 0.55;
+}
+
+.ps-layers-list .ps-layer-drag:disabled {
+  opacity: 0.2;
+  cursor: not-allowed;
+}
+
+.ps-layers-list [data-visible='false'] .ps-layer-main {
+  opacity: 0.55;
+}
+
+.ps-layers-list [data-read-only='true'] {
+  background: var(--input-bg);
+}
+
+.ps-layers-list [data-painting='true'] {
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+}
+
+.ps-layers-list [data-dragging='true'] {
+  opacity: 0.45;
+}
+
+.ps-layers-list [data-drop-before='true'] {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.ps-layers-list [data-drop-after='true'] {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.ps-layers-list .ps-layer-relink {
+  flex: none;
+  font-size: 9.5px;
+  line-height: 14px;
+  padding: 0 4px;
+  color: var(--danger);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  border-radius: 2px;
+  white-space: nowrap;
+}
+
+.ps-layer-relink-menu {
+  position: absolute;
+  right: 4px;
+  top: calc(100% - 2px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 140px;
+  max-height: 180px;
+  overflow: auto;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 6px 18px #0005;
+}
+
+.ps-layer-relink-menu button {
+  font-size: 11px;
+  padding: 3px 6px;
+  text-align: left;
+}
+
+.ps-layer-relink-empty {
+  font-size: 10px;
+  color: var(--muted);
+  padding: 3px 6px;
+}
+
+.ps-layers-footer {
+  flex: none;
+  border-top: 1px solid var(--border);
+  padding: 4px 1px 1px;
+}
+
+.ps-layer-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.ps-layer-actions button {
+  font: inherit;
+  font-size: 10.5px;
+  padding: 2px 4px;
+  min-height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ps-layer-actions .ps-layer-page {
+  margin-left: auto;
+  padding: 2px 3px;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.ps-layers-notice {
+  padding: 3px 4px;
+  font-size: 10px;
+  color: var(--muted);
+  border-top: 1px dashed var(--border);
+}
+
+.ps-layers-empty {
+  padding: 13px 4px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.ps-layer-multi,
+.ps-layer-static {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.ps-layer-animation-note {
+  display: block;
+  width: 100%;
+  margin: 2px 0;
+  padding: 2px 5px;
+  text-align: left;
+  font-size: 10px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: 2px;
+}
+
+@container (max-width: 208px) {
+  .ps-layer-opacity-field > span:first-child {
+    display: none;
+  }
+  .ps-layer-badge {
+    display: none;
+  }
+  .ps-layers-list .ps-layer-thumb {
+    width: 22px;
+    height: 22px;
+  }
+}

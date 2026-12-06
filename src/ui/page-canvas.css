@@ -339,9 +339,25 @@
   stroke-width: 1.5;
 }
 
+.page-canvas-selection-poly.secondary {
+  stroke: var(--accent);
+  stroke-opacity: 0.7;
+  stroke-width: 1.25;
+  stroke-dasharray: 5 3;
+}
+
 .page-canvas-selection-poly.crop-mode {
   stroke: #ff9f43;
   stroke-width: 1.75;
+}
+
+/* Layer marquee dragged from empty canvas or pasteboard space. */
+.page-canvas-layer-marquee {
+  position: absolute;
+  z-index: 31;
+  pointer-events: none;
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
 .page-canvas-rotate-stem {

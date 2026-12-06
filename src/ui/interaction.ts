@@ -17,7 +17,10 @@ export type InteractionState = {
   pageId: string;
   /** All selected pages; always contains pageId when pageId is non-empty. */
   selectedPageIds: string[];
+  /** Active (primary) layer: the last valid entry of selectedLayerIds. */
   layerId: string;
+  /** In-page multi-selection shared by the layer list, canvas and effect panel. */
+  selectedLayerIds: string[];
   edgeId: string;
   commandGroup: CommandGroup;
   libraryTab: LibraryTab;
@@ -31,6 +34,7 @@ export const initialInteraction: InteractionState = {
   pageId: '',
   selectedPageIds: [],
   layerId: '',
+  selectedLayerIds: [],
   edgeId: '',
   commandGroup: '开始',
   libraryTab: 'layers',
@@ -46,6 +50,7 @@ export type InteractionAction =
   | { type: 'edit-page'; pageId: string }
   | { type: 'design-page'; pageId: string }
   | { type: 'select-layer'; layerId: string }
+  | { type: 'select-layers'; ids: string[]; activeId?: string }
   | { type: 'select-edge'; pageId: string; edgeId: string }
   | { type: 'mode'; mode: WorkspaceMode }
   | { type: 'command-group'; group: CommandGroup }
@@ -68,12 +73,13 @@ function withPrimary(
       : selectedPageIds.includes(state.pageId)
         ? state.pageId
         : (selectedPageIds[selectedPageIds.length - 1] ?? '');
+  const pageChanged = pageId !== state.pageId;
   return {
     ...state,
     pageId,
     selectedPageIds,
     edgeId: '',
-    ...(pageId === state.pageId ? {} : { layerId: '' }),
+    ...(pageChanged ? { layerId: '', selectedLayerIds: [] } : {}),
   };
 }
 
@@ -90,6 +96,7 @@ function sameProject(state: InteractionState, project: Project): InteractionStat
     if (
       !state.pageId &&
       !state.layerId &&
+      !state.selectedLayerIds.length &&
       !state.edgeId &&
       !state.selectedPageIds.length &&
       state.mode === mode
@@ -100,21 +107,42 @@ function sameProject(state: InteractionState, project: Project): InteractionStat
       pageId: '',
       selectedPageIds: [],
       layerId: '',
+      selectedLayerIds: [],
       edgeId: '',
       mode,
     };
   }
 
   const page = pages.get(pageId)!;
-  const layerStale = !!state.layerId && !page.layers.some((item) => item.id === state.layerId);
+  const existing = new Set(page.layers.map((item) => item.id));
+  // A deleted layer never keeps a phantom selection; the primary falls back to
+  // the last surviving member. Restoring the layer through undo/redo never
+  // re-selects it, so the two directions cannot leak into each other.
+  let selectedLayerIds = state.selectedLayerIds.filter((id) => existing.has(id));
+  if (state.layerId && existing.has(state.layerId) && !selectedLayerIds.includes(state.layerId))
+    selectedLayerIds = [...selectedLayerIds, state.layerId];
+  const layerId = selectedLayerIds.includes(state.layerId)
+    ? state.layerId
+    : (selectedLayerIds.at(-1) ?? '');
+  const layersChanged =
+    layerId !== state.layerId ||
+    selectedLayerIds.length !== state.selectedLayerIds.length ||
+    selectedLayerIds.some((id, index) => id !== state.selectedLayerIds[index]);
+  const pageChanged = pageId !== state.pageId;
   const edgeStale = !!state.edgeId && !page.exits.some((item) => item.id === state.edgeId);
-  if (!layerStale && !edgeStale && selectedPageIds.length === state.selectedPageIds.length)
+  if (
+    !layersChanged &&
+    !pageChanged &&
+    !edgeStale &&
+    selectedPageIds.length === state.selectedPageIds.length
+  )
     return state;
   return {
     ...state,
     pageId,
     selectedPageIds,
-    ...(layerStale ? { layerId: '' } : {}),
+    selectedLayerIds,
+    layerId,
     ...(edgeStale ? { edgeId: '' } : {}),
   };
 }
@@ -158,6 +186,7 @@ export function interactionReducer(
         pageId: '',
         selectedPageIds: [],
         layerId: '',
+        selectedLayerIds: [],
         edgeId: '',
         mode: 'flow',
       };
@@ -169,18 +198,50 @@ export function interactionReducer(
         pageId: action.pageId,
         selectedPageIds: [action.pageId],
         layerId: '',
+        selectedLayerIds: [],
         edgeId: '',
         commandGroup: '开始',
       };
     case 'select-layer':
-      return { ...state, layerId: action.layerId };
-    case 'select-edge':
+      // Legacy single-layer entries (timeline, add layer, external jump) keep
+      // their exact semantics: the one layer is also the whole selection.
+      return {
+        ...state,
+        layerId: action.layerId,
+        selectedLayerIds: action.layerId ? [action.layerId] : [],
+      };
+    case 'select-layers': {
+      // The active layer is the last valid member; callers that omit it get the
+      // tail so the single-layer panels always read a member of the selection.
+      const unique = [...new Set(action.ids.filter(Boolean))];
+      const layerId =
+        action.activeId && unique.includes(action.activeId)
+          ? action.activeId
+          : (unique.at(-1) ?? '');
+      // The active layer is always the tail: promoting a member moves it to the
+      // end instead of leaving the array and the primary out of sync.
+      const ids =
+        layerId && unique.at(-1) !== layerId
+          ? [...unique.filter((id) => id !== layerId), layerId]
+          : unique;
+      if (
+        layerId === state.layerId &&
+        ids.length === state.selectedLayerIds.length &&
+        ids.every((id, index) => id === state.selectedLayerIds[index])
+      )
+        return state;
+      return { ...state, layerId, selectedLayerIds: ids };
+    }
+    case 'select-edge': {
+      const pageChanged = action.pageId !== state.pageId;
       return {
         ...state,
         pageId: action.pageId,
         selectedPageIds: [action.pageId],
         edgeId: action.edgeId,
+        ...(pageChanged ? { layerId: '', selectedLayerIds: [] } : {}),
       };
+    }
     case 'mode':
       if (action.mode === 'page' && !state.pageId) return state;
       return { ...state, mode: action.mode };

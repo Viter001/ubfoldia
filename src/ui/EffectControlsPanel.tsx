@@ -383,6 +383,12 @@ export type EffectControlsPanelProps = {
   time: number;
   onTime: (time: number) => void;
   onCommand: (command: Command) => void;
+  /** Number of selected page layers; the panel stays focused on the primary. */
+  selectedCount?: number;
+  /** Cross-panel jump target from a layer-list ⚡ badge. */
+  focusProperty?: AnimatableProperty;
+  /** Bumped for every jump so re-clicking the same badge still refocuses. */
+  focusEpoch?: number;
 };
 
 /**
@@ -397,6 +403,9 @@ export function EffectControlsPanel({
   time,
   onTime,
   onCommand,
+  selectedCount = 0,
+  focusProperty,
+  focusEpoch = 0,
 }: EffectControlsPanelProps) {
   const rootRef = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -544,7 +553,9 @@ export function EffectControlsPanel({
 
   const patchLayer = useCallback(
     (patch: Partial<Layer>) => {
-      if (!layer || Object.keys(patch).length === 0) return;
+      // A layer-level lock is strict in the command service (LOCKED_LAYER), so
+      // the panel never asks for a write it knows will be rejected.
+      if (!layer || layer.locked || Object.keys(patch).length === 0) return;
       onCommand({ type: 'layer.patch', pageId: page.id, layerId: layer.id, patch });
     },
     [layer, onCommand, page.id],
@@ -585,6 +596,24 @@ export function EffectControlsPanel({
     if (kept.length !== selectedKeys.length) setSelectedKeys(kept);
   }, [layer, allLaneKeys, selectedKeys]);
 
+  // Layer-list ⚡ badges jump here: expand the owning group first, then reveal
+  // and focus the matching property row so the author lands on the controls.
+  useEffect(() => {
+    if (!focusProperty) return;
+    const group: EffectGroupId = focusProperty === 'opacity' ? 'opacity' : 'motion';
+    setCollapsed((current) => (current[group] ? { ...current, [group]: false } : current));
+  }, [focusProperty, focusEpoch]);
+
+  useEffect(() => {
+    if (!focusProperty) return;
+    const row = rootRef.current?.querySelector<HTMLElement>(
+      `[data-effect-prop="${focusProperty}"]`,
+    );
+    if (!row) return;
+    row.scrollIntoView?.({ block: 'nearest' });
+    row.focus({ preventScroll: true });
+  }, [focusProperty, focusEpoch, collapsed.motion, collapsed.opacity]);
+
   // Empty state when no layer is selected.
   if (!layer) {
     return (
@@ -610,6 +639,8 @@ export function EffectControlsPanel({
   const pivot = layer.pivot ?? DEFAULT_PIVOT;
   const track = page.objectTracks.find((item) => item.id === layer.trackId);
   const trackLocked = Boolean(track?.locked);
+  const layerLocked = layer.locked === true;
+  const locked = trackLocked || layerLocked;
   const mediaLost = layer.type === 'image' && imageMissing(project, layer, missing);
   const hasAnyAnimation =
     sampled.hasPositionAnimation ||
@@ -708,7 +739,7 @@ export function EffectControlsPanel({
   }
 
   function handleStopwatch(property: AnimatableProperty) {
-    if (!layer) return;
+    if (!layer || layer.locked) return;
     const keys = allLaneKeys[property];
     const isAnimated =
       property === 'position'
@@ -904,6 +935,7 @@ export function EffectControlsPanel({
 
     nextItems = alreadySelected ? selectedKeys : [clickedItem];
     if (!alreadySelected) setSelectedKeys(nextItems);
+    if (layer.locked) return;
 
     const win = event.currentTarget.ownerDocument.defaultView ?? window;
     const startX = event.clientX;
@@ -1318,7 +1350,17 @@ export function EffectControlsPanel({
           {track && (
             <span className="effects-track-tag">
               {track.name}
-              {trackLocked ? ' · 已锁定' : ''}
+              {locked ? ' · 已锁定' : ''}
+            </span>
+          )}
+          {selectedCount > 1 && (
+            <span
+              className="effects-mode-badge effects-multi-badge"
+              style={{ color: 'var(--accent)', borderColor: 'var(--accent-border)' }}
+              data-testid="effects-multi-count"
+              title="多选时本面板以主活动图层为准，其余为同页多选成员"
+            >
+              已选 {selectedCount} 个 · 主项
             </span>
           )}
           <span
@@ -1546,6 +1588,7 @@ export function EffectControlsPanel({
             {/* Position */}
             <div
               className={'effects-row effects-prop-row' + (!motionChecked ? ' bypassed' : '')}
+              tabIndex={-1}
               data-effect-prop="position"
             >
               <div className="effects-cell-left">
@@ -1599,6 +1642,7 @@ export function EffectControlsPanel({
             {/* Scale */}
             <div
               className={'effects-row effects-prop-row' + (!motionChecked ? ' bypassed' : '')}
+              tabIndex={-1}
               data-effect-prop="scale"
             >
               <div className="effects-cell-left">
@@ -1713,6 +1757,7 @@ export function EffectControlsPanel({
             {/* Rotation */}
             <div
               className={'effects-row effects-prop-row' + (!motionChecked ? ' bypassed' : '')}
+              tabIndex={-1}
               data-effect-prop="rotation"
             >
               <div className="effects-cell-left">
@@ -1934,6 +1979,7 @@ export function EffectControlsPanel({
           <>
             <div
               className={'effects-row effects-prop-row' + (!opacityChecked ? ' bypassed' : '')}
+              tabIndex={-1}
               data-effect-prop="opacity"
             >
               <div className="effects-cell-left">

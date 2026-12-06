@@ -32,6 +32,7 @@ export function Scene({
   elapsed,
   clipToPage = true,
   draft = null,
+  drafts = null,
   scaleOverride,
   onLayerPointerDown,
   onLayerDoubleClick,
@@ -55,6 +56,11 @@ export function Scene({
   clipToPage?: boolean;
   /** Optional live 60fps drag draft applied to one layer without mutating the project. */
   draft?: { id: string; patch: Partial<Layer> } | null;
+  /**
+   * Optional multi-layer draft for a page-canvas group drag. Readers and the
+   * interaction design surface keep passing a single draft or none at all.
+   */
+  drafts?: ReadonlyArray<{ id: string; patch: Partial<Layer> }> | null;
   /** Optional explicit scale provided by a zoomed PageCanvas viewport. */
   scaleOverride?: number;
   overlay?: React.ReactNode;
@@ -159,9 +165,10 @@ export function Scene({
               ? layerVisibleOnTrack(page, original, elapsed)
               : original.visible && trackVisible;
         if (!visible) return null;
+        const multiDraft = drafts?.find((item) => item.id === original.id)?.patch;
         const l =
-          draft?.id === original.id
-            ? { ...original, ...draft.patch }
+          multiDraft || draft?.id === original.id
+            ? { ...original, ...(multiDraft ?? draft!.patch) }
             : drag?.id === original.id
               ? { ...original, ...drag }
               : original;

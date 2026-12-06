@@ -282,6 +282,11 @@ const layer = z
     width: number.positive().max(20000),
     height: number.positive().max(20000),
     visible: z.boolean(),
+    /** Optional mirror switches; absent keeps legacy orientation and JSON shape. */
+    flipX: z.boolean().optional(),
+    flipY: z.boolean().optional(),
+    /** Author lock: refuses every edit except a strict single-field unlock. */
+    locked: z.boolean().optional(),
     /** Playback switch: a disabled clip keeps its timeline slot but never plays. */
     enabled: z.boolean().default(true),
     /** Timeline group shared with other clips on the same page; null = ungrouped. */
@@ -665,6 +670,9 @@ const layerPatchSchema = z
     width: number.positive().max(20000),
     height: number.positive().max(20000),
     visible: z.boolean(),
+    flipX: z.boolean(),
+    flipY: z.boolean(),
+    locked: z.boolean(),
     appearAt: number.min(0).max(PAGE_TIME_LIMIT),
     duration: number.min(0.1).max(PAGE_TIME_LIMIT).nullable(),
     trackId: z.string().min(1).max(128),
@@ -734,6 +742,27 @@ const commandSchema = z.discriminatedUnion('type', [
     .strict(),
   z.object({ type: z.literal('layer.delete'), pageId: id, layerId: id }).strict(),
   z.object({ type: z.literal('layer.move'), pageId: id, layerId: id, delta: number }).strict(),
+  z.object({ type: z.literal('layer.duplicate'), pageId: id, layerId: id }).strict(),
+  z
+    .object({
+      type: z.literal('layer.reorder'),
+      pageId: id,
+      layerId: id,
+      /** Final zero-based index in page.layers (0 = back-most, tail = front). */
+      targetIndex: z.number().int().min(0).max(1000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('layers.batchPatch'),
+      pageId: id,
+      /** One patch per layer; duplicate ids are rejected as a whole batch. */
+      updates: z
+        .array(z.object({ layerId: id, patch: layerPatchSchema }).strict())
+        .min(1)
+        .max(1000),
+    })
+    .strict(),
   z
     .object({
       type: z.literal('pages.move'),
@@ -1124,6 +1153,9 @@ const commandTypes = new Set([
   'layer.patch',
   'layer.delete',
   'layer.move',
+  'layer.duplicate',
+  'layer.reorder',
+  'layers.batchPatch',
   'pages.move',
   'pages.patch',
   'bin.add',
@@ -1185,6 +1217,8 @@ function parseCommand(input: unknown): Command {
 export type Project = z.infer<typeof projectSchema>;
 export type Page = Project['pages'][number];
 export type Layer = Page['layers'][number];
+/** Fields a layer.patch (and each layers.batchPatch update) may change. */
+export type LayerPatch = Partial<Omit<Layer, 'id' | 'type' | 'groupId'>>;
 export type Asset = Project['assets'][number];
 /** Author-only asset bin (folder) nested through `parentId`. */
 export type AssetBin = Project['assetBins'][number];
@@ -1258,10 +1292,17 @@ export type Command =
       type: 'layer.patch';
       pageId: string;
       layerId: string;
-      patch: Partial<Omit<Layer, 'id' | 'type' | 'groupId'>>;
+      patch: LayerPatch;
     }
   | { type: 'layer.delete'; pageId: string; layerId: string }
   | { type: 'layer.move'; pageId: string; layerId: string; delta: number }
+  | { type: 'layer.duplicate'; pageId: string; layerId: string }
+  | { type: 'layer.reorder'; pageId: string; layerId: string; targetIndex: number }
+  | {
+      type: 'layers.batchPatch';
+      pageId: string;
+      updates: Array<{ layerId: string; patch: LayerPatch }>;
+    }
   | {
       type: 'pages.move';
       updates: Array<{ pageId: string; position: { x: number; y: number } }>;
@@ -1900,6 +1941,12 @@ function newLayer(
   };
 }
 
+/** A static copy keeps its content; only the name gains a readable suffix. */
+function duplicateLayerName(name: string): string {
+  const base = name.trim() || '图层';
+  return (base + ' 副本').slice(0, 300);
+}
+
 /** Trim + non-empty gate shared by bin commands; the schema already caps length. */
 function binName(input: string): string {
   const name = input.trim();
@@ -1993,6 +2040,110 @@ function lockedTrackError(track: { name: string }): Error {
   return Error('LOCKED_TRACK：' + track.name);
 }
 
+function lockedLayerError(layer: { name: string }): Error {
+  return Error('LOCKED_LAYER：' + layer.name);
+}
+
+/** The only patch a locked layer accepts: exactly one field, locked: false. */
+function isStrictLayerUnlock(patch: LayerPatch): boolean {
+  const keys = Object.keys(patch);
+  return keys.length === 1 && keys[0] === 'locked' && patch.locked === false;
+}
+
+/** Rejects edits to locked layers; audio refs and unlocked layers pass through. */
+function requireUnlockedLayerRefs(page: Page, refs: readonly ClipRef[]): void {
+  for (const ref of refs) {
+    if (ref.kind !== 'layer') continue;
+    const layer = page.layers.find((item) => item.id === ref.id);
+    if (layer?.locked) throw lockedLayerError(layer);
+  }
+}
+
+/**
+ * True when a validated patch would actually change any field. Optional
+ * booleans treat "absent" as false so a redundant unlock/mirror write is a
+ * no-op rather than a needless undo step.
+ */
+function layerPatchChanges(layer: Layer, patch: LayerPatch): boolean {
+  const current = layer as unknown as Record<string, unknown>;
+  for (const [key, next] of Object.entries(patch)) {
+    if (next === undefined) continue;
+    const value = current[key];
+    if (key === 'locked' || key === 'flipX' || key === 'flipY') {
+      if (Boolean(value) !== Boolean(next)) return true;
+    } else if (JSON.stringify(value) !== JSON.stringify(next)) return true;
+  }
+  return false;
+}
+
+type LayerPatchApplyOptions = {
+  /** Batch callers skip a member whose source/target track is locked. */
+  skipLockedTracks?: boolean;
+  /** Batch callers avoid writing (and undoing) an identical patch. */
+  skipNoOp?: boolean;
+  /** A batch validates the complete placement after all its patches are applied. */
+  deferOverlapCheck?: boolean;
+};
+
+function layerPatchMovesClip(patch: LayerPatch): boolean {
+  return (
+    patch.trackId !== undefined || patch.appearAt !== undefined || patch.duration !== undefined
+  );
+}
+
+function assertLayerFitsTrack(page: Page, layer: Layer): void {
+  const range = { start: layer.appearAt, end: layer.appearAt + (layer.duration ?? Infinity) };
+  if (
+    layersOnTrack(page, layer.trackId).some(
+      (other) =>
+        other.id !== layer.id &&
+        overlaps(range, {
+          start: other.appearAt,
+          end: other.appearAt + (other.duration ?? Infinity),
+        }),
+    )
+  )
+    throw Error('CLIP_OVERLAP');
+}
+
+/**
+ * Shared layer.patch engine: rounds time fields, enforces track locks and
+ * same-track overlap, then writes the patch. Batch callers can skip track-lock
+ * members instead of refusing the whole command; direct layer.patch always
+ * throws. Returns null when skipped by a track lock, false for a skipped no-op.
+ */
+function applyLayerPatch(
+  page: Page,
+  layer: Layer,
+  input: LayerPatch,
+  options: LayerPatchApplyOptions = {},
+): boolean | null {
+  const patch = { ...input };
+  if (patch.appearAt !== undefined) patch.appearAt = roundMilliseconds(patch.appearAt);
+  if (patch.duration !== undefined && patch.duration !== null)
+    patch.duration = roundMilliseconds(patch.duration);
+  const currentTrack = page.objectTracks.find((track) => track.id === layer.trackId);
+  const targetTrack =
+    patch.trackId !== undefined
+      ? page.objectTracks.find((track) => track.id === patch.trackId)
+      : undefined;
+  if (patch.trackId !== undefined && !targetTrack) throw Error('INVALID_TRACK');
+  const movesClip = layerPatchMovesClip(patch);
+  if (currentTrack?.locked && (movesClip || options.skipLockedTracks)) {
+    if (options.skipLockedTracks) return null;
+    throw Error('LOCKED_TRACK');
+  }
+  if (targetTrack && targetTrack.id !== layer.trackId && targetTrack.locked) {
+    if (options.skipLockedTracks) return null;
+    throw Error('LOCKED_TRACK');
+  }
+  if (movesClip && !options.deferOverlapCheck) assertLayerFitsTrack(page, { ...layer, ...patch });
+  if (options.skipNoOp && !layerPatchChanges(layer, patch)) return false;
+  Object.assign(layer, patch);
+  if (patch.trackId !== undefined) sortLayersByTrack(page);
+  return true;
+}
+
 /**
  * Shifts one page-time keyframe track by a clip move. Keys pushed outside the
  * page are dropped and duplicates at a clamped millisecond are collapsed, so the
@@ -2037,6 +2188,9 @@ function clearGlobalAudioBinding(page: Page, channel: GlobalAudioChannel, cueId:
 }
 
 function requireUnlockedClips(page: Page, refs: readonly ClipRef[]): void {
+  // Layer locks are stronger than track locks (they apply on every track), so
+  // check them first; unlocked legacy layers keep the pre-existing track flow.
+  requireUnlockedLayerRefs(page, refs);
   for (const ref of refs) {
     const track = clipTrack(page, ref);
     if (track?.locked) throw lockedTrackError(track);
@@ -2082,6 +2236,7 @@ function applyClipMoves(page: Page, moves: readonly ClipMoveInput[]): void {
     if (finals.has(key)) throw Error('DUPLICATE_CLIP');
     const clip = findClip(page, move.clip);
     if (!clip) throw Error('CLIP_NOT_FOUND');
+    if (move.clip.kind === 'layer' && (clip as Layer).locked) throw lockedLayerError(clip as Layer);
     const targetTrackId = move.trackId ?? clip.trackId;
     const targetTrack =
       move.clip.kind === 'layer'
@@ -2163,6 +2318,58 @@ function applyClipMoves(page: Page, moves: readonly ClipMoveInput[]): void {
     }
   }
   if (touchedLayers) sortLayersByTrack(page);
+}
+
+/**
+ * Moves one layer to a final index in page.layers while preserving the
+ * object-track stacking invariant. Same-track moves and an unlocked,
+ * non-overlapping target track are exact; otherwise a fresh track is inserted
+ * directly in front of or behind the target track and sortLayersByTrack picks
+ * the nearest legal slot.
+ */
+function applyLayerReorder(page: Page, layerId: string, targetIndex: number): boolean {
+  const from = page.layers.findIndex((layer) => layer.id === layerId);
+  if (from < 0) throw Error('LAYER_NOT_FOUND：图层不存在');
+  if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= page.layers.length)
+    throw Error('INVALID_LAYER_INDEX');
+  if (targetIndex === from) return false;
+  const layer = page.layers[from];
+  if (layer.locked) throw lockedLayerError(layer);
+  const sourceTrack = page.objectTracks.find((track) => track.id === layer.trackId);
+  if (!sourceTrack) throw Error('INVALID_TRACK');
+  if (sourceTrack.locked) throw lockedTrackError(sourceTrack);
+  const targetLayer = page.layers[targetIndex];
+  const targetTrack = page.objectTracks.find((track) => track.id === targetLayer.trackId);
+  if (!targetTrack) throw Error('INVALID_TRACK');
+  const movingFront = targetIndex > from;
+  const range = {
+    start: layer.appearAt,
+    end: layer.appearAt + (layer.duration ?? Number.POSITIVE_INFINITY),
+  };
+  const canReuse =
+    !targetTrack.locked &&
+    !layersOnTrack(page, targetTrack.id).some(
+      (other) =>
+        other.id !== layer.id &&
+        overlaps(range, {
+          start: other.appearAt,
+          end: other.appearAt + (other.duration ?? Number.POSITIVE_INFINITY),
+        }),
+    );
+  if (canReuse) layer.trackId = targetTrack.id;
+  else {
+    const track = newObjectTrack();
+    const trackIndex = page.objectTracks.findIndex((item) => item.id === targetTrack.id);
+    // Front of the target track when moving towards the front, behind it when
+    // moving back; never split the target track or its clips.
+    page.objectTracks.splice(trackIndex + (movingFront ? 0 : 1), 0, track);
+    layer.trackId = track.id;
+  }
+  const rest = page.layers.filter((item) => item.id !== layer.id);
+  rest.splice(targetIndex, 0, layer);
+  page.layers = rest;
+  sortLayersByTrack(page);
+  return true;
 }
 
 /** Removes graph nodes plus every edge touching them (one atomic cascade step). */
@@ -2511,49 +2718,56 @@ export class CommandService {
         const pg = getPage(command.pageId);
         const l = pg.layers.find((x) => x.id === command.layerId);
         if (!l) throw Error('图层不存在');
-        const patch = { ...command.patch };
-        if (patch.appearAt !== undefined) patch.appearAt = roundMilliseconds(patch.appearAt);
-        if (patch.duration !== undefined && patch.duration !== null)
-          patch.duration = roundMilliseconds(patch.duration);
-        const currentTrack = pg.objectTracks.find((track) => track.id === l.trackId);
-        const targetTrack =
-          patch.trackId !== undefined
-            ? pg.objectTracks.find((track) => track.id === patch.trackId)
-            : undefined;
-        if (patch.trackId !== undefined && !targetTrack) throw Error('INVALID_TRACK');
-        const movesClip =
-          patch.trackId !== undefined ||
-          patch.appearAt !== undefined ||
-          patch.duration !== undefined;
-        if (movesClip && currentTrack?.locked) throw Error('LOCKED_TRACK');
-        if (targetTrack && targetTrack.id !== l.trackId && targetTrack.locked)
-          throw Error('LOCKED_TRACK');
-        if (movesClip) {
-          const moved = { ...l, ...patch };
-          const range = {
-            start: moved.appearAt,
-            end: moved.appearAt + (moved.duration ?? Infinity),
-          };
-          if (
-            layersOnTrack(pg, moved.trackId).some(
-              (other) =>
-                other.id !== l.id &&
-                overlaps(range, {
-                  start: other.appearAt,
-                  end: other.appearAt + (other.duration ?? Infinity),
-                }),
-            )
-          )
-            throw Error('CLIP_OVERLAP');
+        if (l.locked && !isStrictLayerUnlock(command.patch)) throw lockedLayerError(l);
+        applyLayerPatch(pg, l, command.patch);
+        break;
+      }
+      case 'layer.reorder': {
+        if (!applyLayerReorder(getPage(command.pageId), command.layerId, command.targetIndex))
+          noChange = true;
+        break;
+      }
+      case 'layers.batchPatch': {
+        const pg = getPage(command.pageId);
+        const seen = new Set<string>();
+        for (const update of command.updates) {
+          if (seen.has(update.layerId)) throw Error('DUPLICATE_LAYER');
+          seen.add(update.layerId);
         }
-        Object.assign(l, patch);
-        if (patch.trackId !== undefined) sortLayersByTrack(pg);
+        // Lock decisions use the state at the start of the batch, so one
+        // command is one undo boundary even when it contains an unlock.
+        const layerLocks = new Map(pg.layers.map((layer) => [layer.id, Boolean(layer.locked)]));
+        const changedClips: Layer[] = [];
+        let applied = false;
+        for (const update of command.updates) {
+          const layer = pg.layers.find((item) => item.id === update.layerId);
+          if (!layer) throw Error('LAYER_NOT_FOUND：图层不存在');
+          if (layerLocks.get(layer.id)) {
+            if (!isStrictLayerUnlock(update.patch)) continue;
+            if (layer.locked !== false) {
+              layer.locked = false;
+              applied = true;
+            }
+            continue;
+          }
+          const changed = applyLayerPatch(pg, layer, update.patch, {
+            skipLockedTracks: true,
+            skipNoOp: true,
+            deferOverlapCheck: true,
+          });
+          if (changed !== true) continue;
+          applied = true;
+          if (layerPatchMovesClip(update.patch)) changedClips.push(layer);
+        }
+        for (const layer of changedClips) assertLayerFitsTrack(pg, layer);
+        if (!applied) noChange = true;
         break;
       }
       case 'layer.delete': {
         const pg = getPage(command.pageId);
         const l = pg.layers.find((item) => item.id === command.layerId);
         if (!l) throw Error('图层不存在');
+        if (l.locked) throw lockedLayerError(l);
         if (pg.objectTracks.find((track) => track.id === l.trackId)?.locked)
           throw Error('LOCKED_TRACK');
         pg.layers = pg.layers.filter((item) => item.id !== command.layerId);
@@ -2564,6 +2778,7 @@ export class CommandService {
         const pg = getPage(command.pageId);
         const l = pg.layers.find((item) => item.id === command.layerId);
         if (!l) throw Error('图层不存在');
+        if (l.locked) throw lockedLayerError(l);
         const index = pg.objectTracks.findIndex((track) => track.id === l.trackId);
         if (index < 0) throw Error('INVALID_TRACK');
         const target = index - Math.sign(command.delta);
@@ -2586,6 +2801,34 @@ export class CommandService {
         sortLayersByTrack(pg);
         break;
       }
+      case 'layer.duplicate': {
+        const pg = getPage(command.pageId);
+        const source = pg.layers.find((item) => item.id === command.layerId);
+        if (!source) throw Error('图层不存在');
+        if (source.locked) throw lockedLayerError(source);
+        const sourceTrack = pg.objectTracks.find((track) => track.id === source.trackId);
+        if (!sourceTrack) throw Error('INVALID_TRACK');
+        if (sourceTrack.locked) throw lockedTrackError(sourceTrack);
+        // A static in-place copy: fresh id, its own object track inserted directly
+        // in front of the source track, cleared group and lock. Times, poses and
+        // content stay untouched, so no other clip on the page is pushed.
+        const track = newObjectTrack();
+        track.visible = sourceTrack.visible;
+        const trackIndex = pg.objectTracks.findIndex((item) => item.id === sourceTrack.id);
+        pg.objectTracks.splice(trackIndex, 0, track);
+        const copy: Layer = {
+          ...structuredClone(source),
+          id: uid(),
+          name: duplicateLayerName(source.name),
+          trackId: track.id,
+          groupId: null,
+          locked: false,
+        };
+        pg.layers.push(copy);
+        sortLayersByTrack(pg);
+        resultId = copy.id;
+        break;
+      }
       case 'track.add': {
         const pg = getPage(command.pageId);
         if (command.group === 'object') {
@@ -2601,6 +2844,17 @@ export class CommandService {
       }
       case 'track.delete': {
         const pg = getPage(command.pageId);
+        if (command.group === 'object') {
+          const track = pg.objectTracks.find((item) => item.id === command.trackId);
+          // A track delete cascades its clips; deleting a locked layer is a
+          // bypass even when the track itself is unlocked.
+          if (track && !track.locked) {
+            const lockedLayer = pg.layers.find(
+              (layer) => layer.trackId === track.id && layer.locked,
+            );
+            if (lockedLayer) throw lockedLayerError(lockedLayer);
+          }
+        }
         const result = deleteTimelineTrack(pg, command.group, command.trackId);
         if (!result.ok) throw Error(result.reason);
         if (command.group === 'object') {
@@ -2969,11 +3223,9 @@ export class CommandService {
       case 'clips.setEnabled': {
         const pg = getPage(command.pageId);
         const refs = uniqueClipRefs(command.clips);
-        for (const ref of refs) {
-          const clip = findClip(pg, ref);
-          if (!clip) throw Error('CLIP_NOT_FOUND');
-          clip.enabled = command.enabled;
-        }
+        for (const ref of refs) if (!findClip(pg, ref)) throw Error('CLIP_NOT_FOUND');
+        requireUnlockedLayerRefs(pg, refs);
+        for (const ref of refs) findClip(pg, ref)!.enabled = command.enabled;
         break;
       }
       case 'clips.group': {
@@ -2983,6 +3235,7 @@ export class CommandService {
           if (!findClip(pg, ref)) throw Error('CLIP_NOT_FOUND');
           if (clipGroupId(pg, ref)) throw Error('ALREADY_GROUPED');
         }
+        requireUnlockedLayerRefs(pg, refs);
         const groupId = uid();
         for (const ref of refs) findClip(pg, ref)!.groupId = groupId;
         resultId = groupId;
@@ -2998,6 +3251,12 @@ export class CommandService {
           if (groupId) groupIds.add(groupId);
         }
         if (!groupIds.size) throw Error('NOT_GROUPED');
+        requireUnlockedLayerRefs(pg, refs);
+        // Ungrouping touches every member of the selected groups, so an
+        // unlocked selection must not silently clear a locked member's group.
+        for (const layer of pg.layers)
+          if (layer.groupId && groupIds.has(layer.groupId) && layer.locked)
+            throw lockedLayerError(layer);
         for (const clip of [...pg.layers, ...pg.audioClips])
           if (clip.groupId && groupIds.has(clip.groupId)) clip.groupId = null;
         break;
@@ -3011,6 +3270,13 @@ export class CommandService {
         if (command.clipboard.projectId !== p.id) throw Error('PROJECT_MISMATCH');
         const plan = planClipboardPaste(pg, command.clipboard, command.at);
         if (!plan.ok) throw Error(pasteRefusalMessage(plan));
+        // Paste pushes unrelated clips forward; a locked layer must not be
+        // shifted as a side effect of pasting elsewhere on its track.
+        for (const move of plan.moves) {
+          if (move.kind !== 'layer') continue;
+          const layer = pg.layers.find((item) => item.id === move.id);
+          if (layer?.locked) throw lockedLayerError(layer);
+        }
         for (const move of plan.moves) {
           if (move.kind === 'layer') {
             const layer = pg.layers.find((item) => item.id === move.id);
@@ -3457,6 +3723,19 @@ export class CommandService {
       if (p.variables === previous.variables) validated.variables = previous.variables;
       if (p.dialogueStyles === previous.dialogueStyles)
         validated.dialogueStyles = previous.dialogueStyles;
+    }
+    if (!metadataOnly) {
+      // Normalizing a group after deleting an unlocked clip can otherwise
+      // clear the group of a locked survivor without checking its lock.
+      for (const page of validated.pages) {
+        if (Object.isFrozen(page)) continue;
+        const original = previous.pages.find((item) => item.id === page.id);
+        for (const member of original?.layers ?? []) {
+          if (!member.locked || !member.groupId) continue;
+          const survivor = page.layers.find((item) => item.id === member.id);
+          if (survivor && survivor.groupId !== member.groupId) throw lockedLayerError(member);
+        }
+      }
     }
     this.past.push(previous);
     if (this.past.length > 100) this.past.shift();
