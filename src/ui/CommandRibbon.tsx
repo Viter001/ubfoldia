@@ -7,6 +7,7 @@ import { useShortcutHints } from './useShortcutHints';
 import { ThemeMenu } from './ThemeMenu';
 import type { ThemeId } from './themes';
 import { PageFrameControls } from './PageFrameControls';
+import { PageFlowNav, type PageFlowArrival } from './PageFlowNav';
 import { StudioLayoutControls } from './StudioLayoutControls';
 import type { WorkspaceController } from './useWorkspaceLayout';
 
@@ -39,6 +40,10 @@ export type CommandRibbonProps = {
   onShowPage: () => void;
   onShowInteraction?: () => void;
   onInteractionTool?: (tool: 'rect' | 'polygon' | 'beat') => void;
+  /** In-memory route of the last real page-edit jump (page workspace only). */
+  pageArrival?: PageFlowArrival | null;
+  /** Switch pages inside the page workspace without touching project commands. */
+  onNavigatePage?: (pageId: string, arrival: PageFlowArrival | null) => void;
   /** 「素材处理」顶栏动作：新建处理稿 / 外部程序编辑 / 发布到素材库。 */
   onNewDoc?: () => void;
   onExternalEdit?: () => void;
@@ -85,6 +90,8 @@ export function CommandRibbon({
   onShowPage,
   onShowInteraction,
   onInteractionTool,
+  pageArrival,
+  onNavigatePage,
   onNewDoc,
   onExternalEdit,
   onPublish,
@@ -408,12 +415,27 @@ export function CommandRibbon({
       <div className="workspace-context">
         {mode === 'page' && page ? (
           <>
-            <button type="button" className="toolbar-btn" onClick={onShowFlow}>
+            <button
+              type="button"
+              className="toolbar-btn page-flow-return"
+              aria-label="返回流程"
+              title="返回流程"
+              onClick={onShowFlow}
+            >
               <Icon name="arrow-left" size={13} />
               <span>返回流程</span>
             </button>
             <span className="toolbar-sep" aria-hidden="true" />
-            <strong title={page.name}>{page.name}</strong>
+            {onNavigatePage ? (
+              <PageFlowNav
+                project={project}
+                page={page}
+                arrival={pageArrival}
+                onNavigate={onNavigatePage}
+              />
+            ) : (
+              <strong title={page.name}>{page.name}</strong>
+            )}
           </>
         ) : mode === 'interaction' ? (
           <strong title={page?.name}>{page?.name}</strong>
@@ -442,6 +464,8 @@ export function CommandRibbon({
           <button
             type="button"
             className={mode === 'flow' ? 'active' : ''}
+            aria-label="流程编排"
+            title="流程编排"
             aria-pressed={mode === 'flow'}
             onClick={onShowFlow}
           >
@@ -451,6 +475,8 @@ export function CommandRibbon({
           <button
             type="button"
             className={mode === 'studio' ? 'active' : ''}
+            aria-label="素材处理"
+            title="素材处理"
             aria-pressed={mode === 'studio'}
             onClick={onShowStudio}
           >
@@ -460,6 +486,8 @@ export function CommandRibbon({
           <button
             type="button"
             className={mode === 'page' ? 'active' : ''}
+            aria-label="页面编辑"
+            title="页面编辑"
             aria-pressed={mode === 'page'}
             disabled={!page}
             onClick={onShowPage}
@@ -471,11 +499,13 @@ export function CommandRibbon({
             <button
               type="button"
               className={mode === 'interaction' ? 'active' : ''}
+              aria-label="交互设计"
+              title="交互设计"
               aria-pressed={mode === 'interaction'}
               disabled={!project.pages.length}
               onClick={onShowInteraction}
             >
-              <Icon name="git-branch" size={13} />
+              <Icon name="sparkles" size={13} />
               <span>交互设计</span>
             </button>
           )}

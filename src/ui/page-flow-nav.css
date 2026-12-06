@@ -1,0 +1,167 @@
+/* M1.4: compact previous/current/next page-flow navigation in the toolbar. */
+.page-flow-nav {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.page-flow-nav__step {
+  flex: none;
+}
+
+.page-flow-nav__next-icon {
+  transform: rotate(180deg);
+}
+
+.workspace-context .page-flow-nav__current {
+  min-width: 0;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* The breadcrumb normally clips overflow; the branch menu must escape it. */
+.workspace-context:has(.page-flow-nav) {
+  overflow: visible;
+}
+
+.page-flow-nav__menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: max-content;
+  min-width: 180px;
+  max-width: min(340px, calc(100vw - 20px));
+  max-height: min(50vh, 320px);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: var(--panel-shadow);
+}
+
+.page-flow-nav__item {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  min-height: 30px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.page-flow-nav__item:hover,
+.page-flow-nav__item:focus-visible {
+  background: var(--menu-hover);
+  color: var(--text);
+}
+
+.page-flow-nav__item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.page-flow-nav__item-label {
+  min-width: 0;
+}
+
+.page-flow-nav__item-detail {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.page-flow-nav__recent {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+/* Keep the page navigator reachable when the generic breadcrumb hides. */
+@media (max-width: 1240px) {
+  .workspace-context:has(.page-flow-nav) {
+    display: flex;
+    flex: none;
+  }
+  .workspace-context .page-flow-nav__current {
+    max-width: 110px;
+  }
+}
+
+@media (max-width: 980px) {
+  .workspace-context .page-flow-nav__current {
+    max-width: 88px;
+  }
+  .page-flow-nav__step {
+    width: 24px;
+    padding: 0;
+  }
+}
+
+@media (max-width: 780px) {
+  .workspace-context:has(.page-flow-nav) {
+    gap: 2px;
+    padding-inline: 0;
+  }
+
+  .page-flow-return {
+    width: 24px;
+    padding: 0;
+  }
+
+  .page-flow-return span,
+  .workspace-context:has(.page-flow-nav) > .toolbar-sep {
+    display: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .workspace-context .page-flow-nav__current {
+    max-width: 52px;
+  }
+
+  .workspace-toolbar:has(.page-flow-nav) .workspace-switch button {
+    justify-content: center;
+    width: 24px;
+    padding: 0;
+  }
+
+  .workspace-toolbar:has(.page-flow-nav) .workspace-switch button svg {
+    display: block;
+  }
+
+  .workspace-toolbar:has(.page-flow-nav)
+    :is(.workspace-switch button span, .workspace-menu-trigger span, .preview-primary span),
+  .workspace-toolbar:has(.page-flow-nav)
+    .workspace-controls
+    .workspace-menu-trigger
+    svg:last-child {
+    display: none;
+  }
+}

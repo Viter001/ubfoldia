@@ -124,7 +124,11 @@ export function usePagePlayback({
   enabled?: boolean;
 }): PagePlayback {
   const duration = useMemo(() => timelineExtent(project, page), [project, page]);
-  const [playing, setPlaying] = useState(false);
+  const playbackPage = project.id + ':' + page.id;
+  const [playingPage, setPlayingPage] = useState<string | null>(null);
+  // Page switches must render paused before the playback effects see the new
+  // page, or an old play state can start the destination audio once.
+  const playing = playingPage === playbackPage;
   const [rate, setRateState] = useState<PlaybackRate>(1);
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
 
@@ -162,7 +166,7 @@ export function usePagePlayback({
   }, []);
 
   useEffect(() => {
-    setPlaying(false);
+    setPlayingPage(null);
     setAudioNotice(null);
     gainPreviewRef.current.clear();
     mixRef.current = null;
@@ -221,7 +225,7 @@ export function usePagePlayback({
       timeRef.current = next;
       onTimeRef.current(next);
       if (next >= limit - 0.0001) {
-        setPlaying(false);
+        setPlayingPage(null);
         return;
       }
       frame = requestAnimationFrame(tick);
@@ -296,18 +300,18 @@ export function usePagePlayback({
   );
 
   const pause = useCallback(() => {
-    setPlaying(false);
+    setPlayingPage(null);
   }, []);
 
   const seek = useCallback((nextSeconds: number) => {
-    setPlaying(false);
+    setPlayingPage(null);
     const position = clamp(roundMilliseconds(nextSeconds), 0, PAGE_TIME_LIMIT);
     timeRef.current = position;
     onTimeRef.current(position);
   }, []);
 
   const step = useCallback((deltaSeconds: number) => {
-    setPlaying(false);
+    setPlayingPage(null);
     const position = clamp(
       roundMilliseconds(timeRef.current + deltaSeconds),
       0,
@@ -318,15 +322,15 @@ export function usePagePlayback({
   }, []);
 
   const togglePlay = useCallback(() => {
-    setPlaying((wasPlaying) => {
-      if (wasPlaying) return false;
+    setPlayingPage((activePage) => {
+      if (activePage === playbackPage) return null;
       if (timeRef.current >= durationRef.current) {
         timeRef.current = 0;
         onTimeRef.current(0);
       }
-      return true;
+      return playbackPage;
     });
-  }, []);
+  }, [playbackPage]);
 
   const setRate = useCallback((nextRate: PlaybackRate) => {
     setRateState(nextRate);
@@ -354,7 +358,7 @@ export function usePagePlayback({
       // run first (React handlers) and leave Escape untouched for this layer.
       if (playingRef.current && matchesShortcut('page.stop', event)) {
         event.preventDefault();
-        setPlaying(false);
+        setPlayingPage(null);
         return;
       }
       if (!matchesShortcut('page.play', event)) return;

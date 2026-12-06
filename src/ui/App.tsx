@@ -22,6 +22,7 @@ import { AudioFlow, AudioFlowInspector } from './AudioFlow';
 import { FlowWorkspace, type FlowInstance } from './FlowWorkspace';
 import { FlowInspector, type BatchPageDraft } from './FlowInspector';
 import { PageWorkspace } from './PageWorkspace';
+import { resolvePageFlowArrival, type PageFlowArrival } from './PageFlowNav';
 import { InteractionWorkspace, type InteractionTool } from './InteractionWorkspace';
 import './interaction-workspace.css';
 import { AssetsPanel } from './AssetsPanel';
@@ -109,10 +110,25 @@ export function App() {
   // ribbon insertion commands; both reset when the page identity changes.
   const [playhead, setPlayhead] = useState(0);
   const [selectedTrackId, setSelectedTrackId] = useState('');
+  // Session-only page-flow route; it is never written to the project or undo stack.
+  const [pageArrival, setPageArrival] = useState<PageFlowArrival | null>(null);
   useEffect(() => {
     setPlayhead(0);
     setSelectedTrackId('');
   }, [pageId, project?.id]);
+  useEffect(() => {
+    if (mode !== 'page') setPageArrival(null);
+  }, [mode]);
+  useEffect(() => {
+    setPageArrival(null);
+  }, [project?.id, state.root]);
+  useEffect(() => {
+    setPageArrival((current) =>
+      current && project && page && resolvePageFlowArrival(project, page.id, current)
+        ? current
+        : null,
+    );
+  }, [project, page]);
   const [newDialog, setNewDialog] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [cleanupPreview, setCleanupPreview] = useState<CleanupAssetsPreview | null>(null);
@@ -277,9 +293,22 @@ export function App() {
     },
     [invoke],
   );
+  // Every non-navigator page entry drops the previous flow route.
   const edit = useCallback((id: string) => {
+    setPageArrival(null);
     dispatch({ type: 'edit-page', pageId: id });
   }, []);
+  // PageFlowNav jumps stay inside the page workspace: stop audition/playback,
+  // zero the playhead and record only an in-memory arrival (no CommandService).
+  const navigatePage = useCallback(
+    (id: string, arrival: PageFlowArrival | null) => {
+      stopAudition();
+      setPlayhead(0);
+      setPageArrival(arrival);
+      dispatch({ type: 'edit-page', pageId: id });
+    },
+    [stopAudition],
+  );
   const showFlow = useCallback(() => {
     stopAudition();
     dispatch({ type: 'mode', mode: 'flow' });
@@ -590,6 +619,8 @@ export function App() {
               onGroup={(group) => dispatch({ type: 'command-group', group })}
               mode={mode}
               page={page ?? null}
+              pageArrival={pageArrival}
+              onNavigatePage={navigatePage}
               layer={layer ?? null}
               project={project}
               canUndo={mode === 'studio' ? studioStatus.canUndo : state.canUndo}
