@@ -38,6 +38,7 @@ import {
   type KeyframeSelectionItem,
 } from '../core/effects';
 import { EffectCurveEditor } from './EffectCurveEditor';
+import { formatNumber, ScrubInput } from './ScrubInput';
 import { runShortcutSteps } from './shortcut-routing';
 import { layerClipEnd, roundMilliseconds, sameMillisecond } from '../core/timeline-model';
 import { DEFAULT_PIVOT } from '../core/timeline';
@@ -127,11 +128,6 @@ function saveLeftWidth(width: number): void {
 
 function selectionKey(item: KeyframeSelectionItem): string {
   return `${item.property}:${Math.round(item.at * 1000)}`;
-}
-
-function formatNumber(value: number, decimals: number): string {
-  const fixed = finite(value).toFixed(decimals);
-  return decimals > 0 ? fixed.replace(/\.0+$/, '').replace(/(\.\d*?[1-9])0+$/, '$1') : fixed;
 }
 
 function defaultClipView(clipStart: number, clipEnd: number): { start: number; end: number } {
@@ -228,150 +224,6 @@ function KeyframeIcon({ easing }: { easing: KeyframeEasing }) {
     <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
       <polygon points="6,1.4 10.6,6 6,10.6 1.4,6" />
     </svg>
-  );
-}
-
-function ScrubNumber({
-  value,
-  label,
-  unit,
-  prefix,
-  min,
-  max,
-  step = 1,
-  decimals = 1,
-  disabled = false,
-  testId,
-  onCommit,
-}: {
-  value: number;
-  label: string;
-  unit?: string;
-  prefix?: string;
-  min?: number;
-  max?: number;
-  step?: number;
-  decimals?: number;
-  disabled?: boolean;
-  testId?: string;
-  onCommit: (next: number) => void;
-}) {
-  const formatted = formatNumber(value, decimals);
-  const [draft, setDraft] = useState(formatted);
-  const [editing, setEditing] = useState(false);
-  const [scrubValue, setScrubValue] = useState<number | null>(null);
-  const dirtyRef = useRef(false);
-
-  useEffect(() => {
-    if (!editing) {
-      setDraft(formatted);
-      dirtyRef.current = false;
-    }
-  }, [formatted, editing]);
-
-  const clampValue = useCallback(
-    (next: number) => {
-      const low = min ?? Number.NEGATIVE_INFINITY;
-      const high = max ?? Number.POSITIVE_INFINITY;
-      const factor = 10 ** Math.max(0, decimals);
-      return Math.round(clamp(finite(next, value), low, high) * factor) / factor;
-    },
-    [decimals, max, min, value],
-  );
-
-  function commitText(raw: string) {
-    const parsed = Number(raw.trim());
-    if (Number.isFinite(parsed)) {
-      const clamped = clampValue(parsed);
-      if (Math.abs(clamped - value) > 1e-6 || dirtyRef.current) onCommit(clamped);
-    }
-    setEditing(false);
-    dirtyRef.current = false;
-  }
-
-  function beginScrub(event: ReactPointerEvent<HTMLInputElement>) {
-    if (disabled || event.button !== 0 || editing) return;
-    const input = event.currentTarget;
-    const win = input.ownerDocument.defaultView ?? window;
-    event.preventDefault();
-    const startX = event.clientX;
-    const origin = value;
-    let scrubbed = false;
-    let latest = origin;
-
-    const move = (moveEvent: PointerEvent) => {
-      const dx = moveEvent.clientX - startX;
-      if (!scrubbed && Math.abs(dx) < 3) return;
-      scrubbed = true;
-      const multiplier = moveEvent.shiftKey ? 10 : moveEvent.altKey ? 0.1 : 1;
-      latest = clampValue(origin + dx * step * 0.5 * multiplier);
-      setScrubValue(latest);
-    };
-
-    const end = () => {
-      win.removeEventListener('pointermove', move);
-      win.removeEventListener('pointerup', end);
-      win.removeEventListener('pointercancel', end);
-      setScrubValue(null);
-      if (scrubbed) {
-        if (Math.abs(latest - origin) > 1e-6) onCommit(latest);
-      } else {
-        setEditing(true);
-        input.focus();
-        input.select();
-      }
-    };
-
-    win.addEventListener('pointermove', move);
-    win.addEventListener('pointerup', end);
-    win.addEventListener('pointercancel', end);
-  }
-
-  const shown =
-    scrubValue !== null ? formatNumber(scrubValue, decimals) : editing ? draft : formatted;
-
-  return (
-    <span className={'effects-scrub' + (scrubValue !== null ? ' scrubbing' : '')}>
-      {prefix && <span className="effects-scrub-prefix">{prefix}</span>}
-      <input
-        type="text"
-        inputMode="decimal"
-        className="effects-scrub-input"
-        aria-label={label}
-        title={`${label}（左右拖滑调节，单击输入；Shift 10× / Alt 0.1×）`}
-        data-testid={testId}
-        disabled={disabled}
-        value={shown}
-        onPointerDown={beginScrub}
-        onFocus={(event) => {
-          setEditing(true);
-          event.currentTarget.select();
-        }}
-        onChange={(event) => {
-          setEditing(true);
-          dirtyRef.current = true;
-          setDraft(event.currentTarget.value);
-        }}
-        onBlur={(event) => {
-          if (dirtyRef.current) commitText(event.currentTarget.value);
-          else setEditing(false);
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            commitText(event.currentTarget.value);
-            event.currentTarget.blur();
-          } else if (event.key === 'Escape') {
-            event.preventDefault();
-            dirtyRef.current = false;
-            setDraft(formatted);
-            setEditing(false);
-            event.currentTarget.blur();
-          }
-        }}
-      />
-      {unit && <span className="effects-scrub-unit">{unit}</span>}
-    </span>
   );
 }
 
@@ -1596,7 +1448,7 @@ export function EffectControlsPanel({
                 {renderStopwatch('position', sampled.hasPositionAnimation)}
                 <span className="effects-prop-label">位置</span>
                 <div className="effects-prop-values">
-                  <ScrubNumber
+                  <ScrubInput
                     label="位置 X"
                     prefix="X"
                     value={layer.x + sampled.x}
@@ -1614,7 +1466,7 @@ export function EffectControlsPanel({
                       )
                     }
                   />
-                  <ScrubNumber
+                  <ScrubInput
                     label="位置 Y"
                     prefix="Y"
                     value={layer.y + sampled.y}
@@ -1651,7 +1503,7 @@ export function EffectControlsPanel({
                 <span className="effects-prop-label">缩放</span>
                 <div className="effects-prop-values">
                   {uniformScale ? (
-                    <ScrubNumber
+                    <ScrubInput
                       label="缩放百分比"
                       value={sampled.scaleX * 100}
                       unit="%"
@@ -1666,7 +1518,7 @@ export function EffectControlsPanel({
                     />
                   ) : (
                     <>
-                      <ScrubNumber
+                      <ScrubInput
                         label="缩放宽度百分比"
                         prefix="宽"
                         value={sampled.scaleX * 100}
@@ -1687,7 +1539,7 @@ export function EffectControlsPanel({
                           )
                         }
                       />
-                      <ScrubNumber
+                      <ScrubInput
                         label="缩放高度百分比"
                         prefix="高"
                         value={sampled.scaleY * 100}
@@ -1765,7 +1617,7 @@ export function EffectControlsPanel({
                 {renderStopwatch('rotation', sampled.hasRotationAnimation)}
                 <span className="effects-prop-label">旋转</span>
                 <div className="effects-prop-values">
-                  <ScrubNumber
+                  <ScrubInput
                     label="旋转角度"
                     value={sampled.angle}
                     unit="°"
@@ -1794,7 +1646,7 @@ export function EffectControlsPanel({
                 <span className="effects-prop-spacer" aria-hidden="true" />
                 <span className="effects-prop-label">锚点</span>
                 <div className="effects-prop-values">
-                  <ScrubNumber
+                  <ScrubInput
                     label="锚点 X 百分比"
                     prefix="X"
                     value={pivot.x * 100}
@@ -1808,7 +1660,7 @@ export function EffectControlsPanel({
                       patchLayer({ pivot: { x: clamp(nextPct / 100, 0, 1), y: pivot.y } })
                     }
                   />
-                  <ScrubNumber
+                  <ScrubInput
                     label="锚点 Y 百分比"
                     prefix="Y"
                     value={pivot.y * 100}
@@ -1907,7 +1759,7 @@ export function EffectControlsPanel({
                     <span className="effects-prop-spacer" aria-hidden="true" />
                     <span className="effects-prop-label">{title}</span>
                     <div className="effects-prop-values">
-                      <ScrubNumber
+                      <ScrubInput
                         label={`裁剪${title}`}
                         value={cropEdges[edge]}
                         unit="%"
@@ -1987,7 +1839,7 @@ export function EffectControlsPanel({
                 {renderStopwatch('opacity', sampled.hasOpacityAnimation)}
                 <span className="effects-prop-label">不透明度</span>
                 <div className="effects-prop-values">
-                  <ScrubNumber
+                  <ScrubInput
                     label="不透明度百分比"
                     value={sampled.opacity * 100}
                     unit="%"
@@ -2069,7 +1921,7 @@ export function EffectControlsPanel({
                   <span className="effects-prop-spacer" aria-hidden="true" />
                   <span className="effects-prop-label">时长</span>
                   <div className="effects-prop-values">
-                    <ScrubNumber
+                    <ScrubInput
                       label="进场淡入时长"
                       value={layer.effect.duration}
                       unit="s"

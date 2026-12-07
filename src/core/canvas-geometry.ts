@@ -1,4 +1,5 @@
 import type { Layer, Page } from './project';
+import { gridLinePositions, type CanvasGuide } from './canvas-guides';
 import { sampleLayerEffects, setPropertyValueAt, type SampledLayerEffects } from './effects';
 import { layerVisibleOnTrack } from './timeline';
 import { roundMilliseconds } from './timeline-model';
@@ -28,13 +29,53 @@ export type LayerTransformFrame = {
   aabb: Rect2D;
 };
 
-export type SnapLine = { at: number; from: number; to: number };
+/** Where a snap line came from; drives editor highlighting. */
+export type SnapSource = 'page' | 'layer' | 'guide' | 'grid';
+
+/**
+ * One snap candidate. `priority` mirrors `SNAP_PRIORITY` (lower wins) and is
+ * optional so legacy callers can keep building plain `{ at, from, to }` lines.
+ */
+export type SnapLine = {
+  at: number;
+  from: number;
+  to: number;
+  priority?: number;
+  source?: SnapSource;
+  /** Set when `source === 'guide'` so the overlay can highlight one guide. */
+  guideId?: string;
+};
+
 export type SnapTargets = { vertical: SnapLine[]; horizontal: SnapLine[] };
+
 export type SnapGuide = {
   orientation: 'vertical' | 'horizontal';
   at: number;
   from: number;
   to: number;
+  source?: SnapSource;
+  guideId?: string;
+};
+
+/** Snap priority tiers: guides/page frame, then visible layers, then grid. */
+export const SNAP_PRIORITY = {
+  page: 0,
+  guide: 0,
+  layer: 1,
+  grid: 2,
+} as const;
+
+/** Screen-space snap distance; convert to page pixels with `snapThresholdPage`. */
+export const SNAP_THRESHOLD_SCREEN_PX = 6;
+
+/** Options for the optional last argument of `collectSnapTargets`. */
+export type CollectSnapTargetsOptions = {
+  /** Extra layer ids to exclude (multi-selection group members). */
+  excludeLayerIds?: readonly string[];
+  /** Visible custom guide lines, passed only when guides are shown. */
+  guides?: readonly CanvasGuide[];
+  /** Grid snap config, passed only when the grid is visible AND snapping. */
+  grid?: { size: number } | null;
 };
 
 export type MotionPathKeyframeNode = {
@@ -99,6 +140,28 @@ function pivotPageOf(layer: Layer, sampled: SampledLayerEffects): Point2D {
   };
 }
 
+function snapLinePriority(line: SnapLine): number {
+  const priority = line.priority;
+  return typeof priority === 'number' && Number.isFinite(priority) ? priority : SNAP_PRIORITY.layer;
+}
+
+function beatsSnapLine(
+  candidate: SnapLine,
+  distance: number,
+  best: SnapLine | null,
+  bestDistance: number,
+): boolean {
+  if (!best) return true;
+  const candidatePriority = snapLinePriority(candidate);
+  const bestPriority = snapLinePriority(best);
+  if (candidatePriority !== bestPriority) return candidatePriority < bestPriority;
+  return distance < bestDistance;
+}
+
+/**
+ * Nearest line within `threshold`, but a higher-priority line always wins
+ * over a closer lower-priority one (guides/page → layers → grid).
+ */
 function nearestSnapLine(
   at: number,
   lines: readonly SnapLine[],
@@ -108,12 +171,26 @@ function nearestSnapLine(
   let bestDistance = Number.POSITIVE_INFINITY;
   for (const line of lines) {
     const distance = Math.abs(line.at - at);
-    if (distance <= threshold && distance < bestDistance) {
+    if (distance > threshold) continue;
+    if (beatsSnapLine(line, distance, best, bestDistance)) {
       best = line;
       bestDistance = distance;
     }
   }
   return best;
+}
+
+/** Page-pixel snap threshold for a constant on-screen distance. */
+export function snapThresholdPage(
+  effectiveScale: number,
+  screenPx: number = SNAP_THRESHOLD_SCREEN_PX,
+): number {
+  const scale =
+    Number.isFinite(effectiveScale) && Math.abs(effectiveScale) > SCALE_GUARD
+      ? effectiveScale
+      : SCALE_GUARD;
+  const pixels = Number.isFinite(screenPx) ? Math.max(0, screenPx) : 0;
+  return pixels / Math.abs(scale);
 }
 
 export function computeFitScale(
@@ -250,6 +327,22 @@ export function screenToPage(view: CanvasViewportTransform, point: Point2D): Poi
   };
 }
 
+/**
+ * Mirror switches are applied as a *signed* scale, never by writing a negative
+ * number into the animation scale keyframes. Every forward/inverse geometry
+ * helper therefore reads this one pair, so canvases, handles, AABBs, crop and
+ * snapping all agree with the CSS transform.
+ */
+export function signedLayerScale(
+  layer: Layer,
+  sampled: SampledLayerEffects,
+): { x: number; y: number } {
+  return {
+    x: sampled.scaleX * (layer.flipX ? -1 : 1),
+    y: sampled.scaleY * (layer.flipY ? -1 : 1),
+  };
+}
+
 export function layerLocalToPage(
   layer: Layer,
   sampled: SampledLayerEffects,
@@ -257,8 +350,9 @@ export function layerLocalToPage(
 ): Point2D {
   const px = layer.pivot.x * layer.width;
   const py = layer.pivot.y * layer.height;
-  const ox = (local.x - px) * sampled.scaleX;
-  const oy = (local.y - py) * sampled.scaleY;
+  const signed = signedLayerScale(layer, sampled);
+  const ox = (local.x - px) * signed.x;
+  const oy = (local.y - py) * signed.y;
   const rad = (sampled.angle * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
@@ -283,9 +377,10 @@ export function pageToLayerLocal(
   const sin = Math.sin(rad);
   const rotatedX = dx * cos + dy * sin;
   const rotatedY = -dx * sin + dy * cos;
+  const signed = signedLayerScale(layer, sampled);
   return {
-    x: px + rotatedX / guardedScale(sampled.scaleX),
-    y: py + rotatedY / guardedScale(sampled.scaleY),
+    x: px + rotatedX / guardedScale(signed.x),
+    y: py + rotatedY / guardedScale(signed.y),
   };
 }
 
@@ -340,51 +435,174 @@ export function computeRotationHandlePage(
   };
 }
 
+/**
+ * Build the snap target set for one canvas drag.
+ *
+ * Priority order (per axis, priority beats distance): visible custom guides
+ * and the page frame (0) → other visible layers (1) → grid (2). `excludeLayerId`
+ * and `options.excludeLayerIds` remove the moving layer and every selected
+ * group member. `options.guides` must already be filtered to visible guides,
+ * and `options.grid` must only be passed when the grid is visible AND grid
+ * snapping is enabled, so the UI stays the single source of truth. Legacy
+ * five-argument calls are unchanged.
+ */
 export function collectSnapTargets(
   page: Page,
   projectWidth: number,
   projectHeight: number,
   excludeLayerId: string,
   pageTime: number,
+  options?: CollectSnapTargetsOptions,
 ): SnapTargets {
   const width = finiteNumber(projectWidth);
   const height = finiteNumber(projectHeight);
-  const vertical: SnapLine[] = [
-    { at: 0, from: 0, to: height },
-    { at: width / 2, from: 0, to: height },
-    { at: width, from: 0, to: height },
+  const vertical: SnapLine[] = [];
+  const horizontal: SnapLine[] = [];
+  const seenVertical = new Set<string>();
+  const seenHorizontal = new Set<string>();
+  const pushLine = (list: SnapLine[], seen: Set<string>, line: SnapLine): void => {
+    if (!Number.isFinite(line.at) || !Number.isFinite(line.from) || !Number.isFinite(line.to)) {
+      return;
+    }
+    const key = `${snapLinePriority(line)}|${round6(line.at)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    list.push(line);
+  };
+
+  for (const guide of options?.guides ?? []) {
+    if (!guide || !Number.isFinite(guide.position)) continue;
+    if (guide.axis === 'x') {
+      pushLine(vertical, seenVertical, {
+        at: guide.position,
+        from: 0,
+        to: height,
+        priority: SNAP_PRIORITY.guide,
+        source: 'guide',
+        guideId: guide.id,
+      });
+    } else if (guide.axis === 'y') {
+      pushLine(horizontal, seenHorizontal, {
+        at: guide.position,
+        from: 0,
+        to: width,
+        priority: SNAP_PRIORITY.guide,
+        source: 'guide',
+        guideId: guide.id,
+      });
+    }
+  }
+
+  const pageVertical: SnapLine[] = [
+    { at: 0, from: 0, to: height, priority: SNAP_PRIORITY.page, source: 'page' },
+    { at: width / 2, from: 0, to: height, priority: SNAP_PRIORITY.page, source: 'page' },
+    { at: width, from: 0, to: height, priority: SNAP_PRIORITY.page, source: 'page' },
   ];
-  const horizontal: SnapLine[] = [
-    { at: 0, from: 0, to: width },
-    { at: height / 2, from: 0, to: width },
-    { at: height, from: 0, to: width },
+  const pageHorizontal: SnapLine[] = [
+    { at: 0, from: 0, to: width, priority: SNAP_PRIORITY.page, source: 'page' },
+    { at: height / 2, from: 0, to: width, priority: SNAP_PRIORITY.page, source: 'page' },
+    { at: height, from: 0, to: width, priority: SNAP_PRIORITY.page, source: 'page' },
   ];
+  for (const line of pageVertical) pushLine(vertical, seenVertical, line);
+  for (const line of pageHorizontal) pushLine(horizontal, seenHorizontal, line);
+
+  const excluded = new Set<string>([excludeLayerId, ...(options?.excludeLayerIds ?? [])]);
   for (const item of page.layers) {
-    if (item.id === excludeLayerId) continue;
+    if (excluded.has(item.id)) continue;
     if (!layerVisibleOnTrack(page, item, pageTime)) continue;
     const { aabb } = computeLayerFrame(item, pageTime);
     const right = aabb.x + aabb.width;
     const bottom = aabb.y + aabb.height;
-    vertical.push(
-      { at: aabb.x, from: aabb.y, to: bottom },
-      { at: aabb.x + aabb.width / 2, from: aabb.y, to: bottom },
-      { at: right, from: aabb.y, to: bottom },
-    );
-    horizontal.push(
-      { at: aabb.y, from: aabb.x, to: right },
-      { at: aabb.y + aabb.height / 2, from: aabb.x, to: right },
-      { at: bottom, from: aabb.x, to: right },
-    );
+    pushLine(vertical, seenVertical, {
+      at: aabb.x,
+      from: aabb.y,
+      to: bottom,
+      priority: SNAP_PRIORITY.layer,
+      source: 'layer',
+    });
+    pushLine(vertical, seenVertical, {
+      at: aabb.x + aabb.width / 2,
+      from: aabb.y,
+      to: bottom,
+      priority: SNAP_PRIORITY.layer,
+      source: 'layer',
+    });
+    pushLine(vertical, seenVertical, {
+      at: right,
+      from: aabb.y,
+      to: bottom,
+      priority: SNAP_PRIORITY.layer,
+      source: 'layer',
+    });
+    pushLine(horizontal, seenHorizontal, {
+      at: aabb.y,
+      from: aabb.x,
+      to: right,
+      priority: SNAP_PRIORITY.layer,
+      source: 'layer',
+    });
+    pushLine(horizontal, seenHorizontal, {
+      at: aabb.y + aabb.height / 2,
+      from: aabb.x,
+      to: right,
+      priority: SNAP_PRIORITY.layer,
+      source: 'layer',
+    });
+    pushLine(horizontal, seenHorizontal, {
+      at: bottom,
+      from: aabb.x,
+      to: right,
+      priority: SNAP_PRIORITY.layer,
+      source: 'layer',
+    });
   }
+
+  const gridSize = options?.grid?.size;
+  if (typeof gridSize === 'number' && Number.isFinite(gridSize)) {
+    for (const at of gridLinePositions(width, gridSize)) {
+      pushLine(vertical, seenVertical, {
+        at,
+        from: 0,
+        to: height,
+        priority: SNAP_PRIORITY.grid,
+        source: 'grid',
+      });
+    }
+    for (const at of gridLinePositions(height, gridSize)) {
+      pushLine(horizontal, seenHorizontal, {
+        at,
+        from: 0,
+        to: width,
+        priority: SNAP_PRIORITY.grid,
+        source: 'grid',
+      });
+    }
+  }
+
   return { vertical, horizontal };
 }
 
+/**
+ * Snap a moving box by its left/center/right and top/middle/bottom edges.
+ *
+ * Each axis independently picks the best candidate by priority first and
+ * screen/page distance second, so a guide within threshold always beats a
+ * closer layer edge, which always beats a closer grid line. The returned
+ * `vertical`/`horizontal` lines expose the exact source (and `guideId`) for
+ * editor highlighting.
+ */
 export function solvePositionSnap(
   movingAabb: Rect2D,
   deltaPage: Point2D,
   targets: SnapTargets,
   thresholdPage: number,
-): { dx: number; dy: number; guides: SnapGuide[] } {
+): {
+  dx: number;
+  dy: number;
+  guides: SnapGuide[];
+  vertical: SnapLine | null;
+  horizontal: SnapLine | null;
+} {
   const threshold = Number.isFinite(thresholdPage) ? Math.max(0, thresholdPage) : 0;
   const shifted: Rect2D = {
     x: movingAabb.x + deltaPage.x,
@@ -398,42 +616,116 @@ export function solvePositionSnap(
     const xEdges = [shifted.x, shifted.x + shifted.width / 2, shifted.x + shifted.width];
     for (const edge of xEdges) {
       const line = nearestSnapLine(edge, targets.vertical, threshold);
-      if (line) {
-        const offset = line.at - edge;
-        if (!bestX || Math.abs(offset) < Math.abs(bestX.offset)) bestX = { offset, line };
+      if (!line) continue;
+      const offset = line.at - edge;
+      if (
+        beatsSnapLine(
+          line,
+          Math.abs(offset),
+          bestX ? bestX.line : null,
+          bestX ? Math.abs(bestX.offset) : Number.POSITIVE_INFINITY,
+        )
+      ) {
+        bestX = { offset, line };
       }
     }
     const yEdges = [shifted.y, shifted.y + shifted.height / 2, shifted.y + shifted.height];
     for (const edge of yEdges) {
       const line = nearestSnapLine(edge, targets.horizontal, threshold);
-      if (line) {
-        const offset = line.at - edge;
-        if (!bestY || Math.abs(offset) < Math.abs(bestY.offset)) bestY = { offset, line };
+      if (!line) continue;
+      const offset = line.at - edge;
+      if (
+        beatsSnapLine(
+          line,
+          Math.abs(offset),
+          bestY ? bestY.line : null,
+          bestY ? Math.abs(bestY.offset) : Number.POSITIVE_INFINITY,
+        )
+      ) {
+        bestY = { offset, line };
       }
     }
   }
   const guides: SnapGuide[] = [];
   if (bestX) {
-    guides.push({
+    const guide: SnapGuide = {
       orientation: 'vertical',
       at: bestX.line.at,
       from: Math.min(shifted.y, bestX.line.from),
       to: Math.max(shifted.y + shifted.height, bestX.line.to),
-    });
+    };
+    if (bestX.line.source) guide.source = bestX.line.source;
+    if (bestX.line.guideId) guide.guideId = bestX.line.guideId;
+    guides.push(guide);
   }
   if (bestY) {
-    guides.push({
+    const guide: SnapGuide = {
       orientation: 'horizontal',
       at: bestY.line.at,
       from: Math.min(shifted.x, bestY.line.from),
       to: Math.max(shifted.x + shifted.width, bestY.line.to),
-    });
+    };
+    if (bestY.line.source) guide.source = bestY.line.source;
+    if (bestY.line.guideId) guide.guideId = bestY.line.guideId;
+    guides.push(guide);
   }
   return {
     dx: deltaPage.x + (bestX ? bestX.offset : 0),
     dy: deltaPage.y + (bestY ? bestY.offset : 0),
     guides,
+    vertical: bestX ? bestX.line : null,
+    horizontal: bestY ? bestY.line : null,
   };
+}
+
+/**
+ * Snap a single page point to the nearest vertical/horizontal line using the
+ * same priority rules. Intended for motion path points, text insertion points
+ * and resize pointers; returns the snapped point plus highlight lines.
+ */
+export function solvePointSnap(
+  point: Point2D,
+  targets: SnapTargets,
+  thresholdPage: number,
+): {
+  point: Point2D;
+  guides: SnapGuide[];
+  vertical: SnapLine | null;
+  horizontal: SnapLine | null;
+} {
+  const threshold = Number.isFinite(thresholdPage) ? Math.max(0, thresholdPage) : 0;
+  const x = finiteNumber(point.x);
+  const y = finiteNumber(point.y);
+  const vertical = threshold > 0 ? nearestSnapLine(x, targets.vertical, threshold) : null;
+  const horizontal = threshold > 0 ? nearestSnapLine(y, targets.horizontal, threshold) : null;
+  const snap: Point2D = {
+    x: vertical ? vertical.at : x,
+    y: horizontal ? horizontal.at : y,
+  };
+  const guides: SnapGuide[] = [];
+  if (vertical) {
+    const guide: SnapGuide = {
+      orientation: 'vertical',
+      at: vertical.at,
+      from: Math.min(y, vertical.from),
+      to: Math.max(y, vertical.to),
+    };
+    if (vertical.source) guide.source = vertical.source;
+    if (vertical.guideId) guide.guideId = vertical.guideId;
+    guides.push(guide);
+  }
+  if (horizontal) {
+    const guide: SnapGuide = {
+      orientation: 'horizontal',
+      at: horizontal.at,
+      from: Math.min(x, horizontal.from),
+      to: Math.max(x, horizontal.to),
+    };
+    if (horizontal.source) guide.source = horizontal.source;
+    if (horizontal.guideId) guide.guideId = horizontal.guideId;
+    guides.push(guide);
+  }
+  return { point: snap, guides, vertical, horizontal };
 }
 
 const HANDLE_ANCHORS: Record<ResizeHandleId, Point2D> = {
@@ -446,25 +738,6 @@ const HANDLE_ANCHORS: Record<ResizeHandleId, Point2D> = {
   sw: { x: 1, y: 0 },
   w: { x: 1, y: 0.5 },
 };
-
-function snapEdgeSize(
-  anchorCoordinate: number,
-  sign: 1 | -1,
-  scale: number,
-  size: number,
-  minSize: number,
-  lines: readonly SnapLine[],
-  threshold: number,
-): { size: number; line: SnapLine } | null {
-  if (Math.abs(scale) < SCALE_GUARD) return null;
-  const edge = anchorCoordinate + sign * size * scale;
-  const line = nearestSnapLine(edge, lines, threshold);
-  if (!line) return null;
-  const next =
-    sign > 0 ? (line.at - anchorCoordinate) / scale : (anchorCoordinate - line.at) / scale;
-  if (!Number.isFinite(next) || next < minSize) return null;
-  return { size: next, line };
-}
 
 export function solveStaticResize(
   layer: Layer,
@@ -493,14 +766,18 @@ export function solveStaticResize(
   const movesRight = handle.includes('e');
   const movesTop = handle.includes('n');
   const movesBottom = handle.includes('s');
-  const horizontal = movesLeft || movesRight;
-  const vertical = movesTop || movesBottom;
-  const corner = horizontal && vertical;
+  const movesX = movesLeft || movesRight;
+  const movesY = movesTop || movesBottom;
+  const corner = movesX && movesY;
   const signX: 1 | -1 = movesRight ? 1 : -1;
   const signY: 1 | -1 = movesBottom ? 1 : -1;
+  // Mirrored layers drag through the same handle maths; only the signed scale
+  // (and therefore the page-space edge direction) changes.
+  const scaleX = sampled.scaleX * (layer.flipX ? -1 : 1);
+  const scaleY = sampled.scaleY * (layer.flipY ? -1 : 1);
 
-  let nextW = horizontal ? (movesLeft ? layer.width - local.x : local.x) : layer.width;
-  let nextH = vertical ? (movesTop ? layer.height - local.y : local.y) : layer.height;
+  let nextW = movesX ? (movesLeft ? layer.width - local.x : local.x) : layer.width;
+  let nextH = movesY ? (movesTop ? layer.height - local.y : local.y) : layer.height;
   nextW = Math.max(minSize, finiteNumber(nextW, layer.width));
   nextH = Math.max(minSize, finiteNumber(nextH, layer.height));
 
@@ -529,131 +806,273 @@ export function solveStaticResize(
   }
 
   const guides: SnapGuide[] = [];
-  let snappedX: SnapLine | null = null;
-  let snappedY: SnapLine | null = null;
+  let snappedW: { line: SnapLine; axis: 'x' | 'y' } | null = null;
+  let snappedH: { line: SnapLine; axis: 'x' | 'y' } | null = null;
   const threshold = finiteNumber(options.snapThresholdPage ?? 0);
   const targets = options.snapTargets;
-  if (targets && threshold > 0 && Math.abs(sampled.angle) < SCALE_GUARD) {
-    if (keepAspect) {
-      const trySnapX = (): boolean => {
-        const snap = snapEdgeSize(
-          anchorPage.x,
-          signX,
-          sampled.scaleX,
-          nextW,
-          minSize,
-          targets.vertical,
-          threshold,
-        );
-        if (!snap) return false;
-        const candidateH = snap.size / ratio;
-        if (candidateH < minSize) return false;
-        nextW = snap.size;
-        nextH = candidateH;
-        snappedX = snap.line;
-        return true;
-      };
-      const trySnapY = (): boolean => {
-        const snap = snapEdgeSize(
-          anchorPage.y,
-          signY,
-          sampled.scaleY,
-          nextH,
-          minSize,
-          targets.horizontal,
-          threshold,
-        );
-        if (!snap) return false;
-        const candidateW = snap.size * ratio;
-        if (candidateW < minSize) return false;
-        nextH = snap.size;
-        nextW = candidateW;
-        snappedY = snap.line;
-        return true;
-      };
-      const primary = dominantX ? trySnapX : trySnapY;
-      const secondary = dominantX ? trySnapY : trySnapX;
-      if (!primary()) secondary();
-    } else {
-      if (horizontal) {
-        const snap = snapEdgeSize(
-          anchorPage.x,
-          signX,
-          sampled.scaleX,
-          nextW,
-          minSize,
-          targets.vertical,
-          threshold,
-        );
-        if (snap) {
-          nextW = snap.size;
-          snappedX = snap.line;
-        }
+  if (targets && threshold > 0) {
+    // The dragged handle travels along the rotated/mirrored local axes. A
+    // candidate size is projected onto an axis-aligned snap line on either page
+    // axis; priority still beats distance and the dominant axis still breaks
+    // aspect ties, so unrotated results stay bit-for-bit identical.
+    const rad = (sampled.angle * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const deltaW = { x: signX * scaleX * cos, y: signX * scaleX * sin };
+    const deltaH = { x: -signY * scaleY * sin, y: signY * scaleY * cos };
+    const handleAt = (w: number, h: number): Point2D => ({
+      x: anchorPage.x + (movesX ? deltaW.x * w : 0) + (movesY ? deltaH.x * h : 0),
+      y: anchorPage.y + (movesX ? deltaW.y * w : 0) + (movesY ? deltaH.y * h : 0),
+    });
+    type SizeCandidate = {
+      size: number;
+      line: SnapLine;
+      axis: 'x' | 'y';
+      distance: number;
+    };
+    const widthCandidates: SizeCandidate[] = [];
+    const heightCandidates: SizeCandidate[] = [];
+    const current = handleAt(nextW, nextH);
+    const feed = (
+      list: SizeCandidate[],
+      lines: readonly SnapLine[],
+      axis: 'x' | 'y',
+      delta: number,
+      base: number,
+      currentCoord: number,
+    ) => {
+      if (Math.abs(delta) < 1e-9) return;
+      for (const line of lines) {
+        const size = (line.at - base) / delta;
+        if (!Number.isFinite(size) || size < minSize) continue;
+        const distance = Math.abs(line.at - currentCoord);
+        if (distance > threshold + 1e-9) continue;
+        list.push({ size, line, axis, distance });
       }
-      if (vertical) {
-        const snap = snapEdgeSize(
-          anchorPage.y,
-          signY,
-          sampled.scaleY,
-          nextH,
-          minSize,
-          targets.horizontal,
-          threshold,
-        );
-        if (snap) {
-          nextH = snap.size;
-          snappedY = snap.line;
+    };
+    if (movesX) {
+      feed(
+        widthCandidates,
+        targets.vertical,
+        'x',
+        deltaW.x,
+        anchorPage.x + (movesY ? deltaH.x * nextH : 0),
+        current.x,
+      );
+      feed(
+        widthCandidates,
+        targets.horizontal,
+        'y',
+        deltaW.y,
+        anchorPage.y + (movesY ? deltaH.y * nextH : 0),
+        current.y,
+      );
+    }
+    if (movesY) {
+      feed(
+        heightCandidates,
+        targets.horizontal,
+        'y',
+        deltaH.y,
+        anchorPage.y + (movesX ? deltaW.y * nextW : 0),
+        current.y,
+      );
+      feed(
+        heightCandidates,
+        targets.vertical,
+        'x',
+        deltaH.x,
+        anchorPage.x + (movesX ? deltaW.x * nextW : 0),
+        current.x,
+      );
+    }
+    const better = (candidate: SizeCandidate, best: SizeCandidate | null): boolean => {
+      if (!best) return true;
+      const candidatePriority = snapLinePriority(candidate.line);
+      const bestPriority = snapLinePriority(best.line);
+      if (candidatePriority !== bestPriority) return candidatePriority < bestPriority;
+      return candidate.distance < best.distance;
+    };
+    if (keepAspect) {
+      // Proportional drags couple width and height, so both are solved
+      // together: a page-space line on either axis can be reached by scaling
+      // the width (height = width / ratio) or the height (width = height *
+      // ratio). Unrotated behaviour is unchanged; rotated edges now project
+      // onto the same priority/dominant-axis/distance order.
+      type AspectCandidate = {
+        width: number;
+        height: number;
+        line: SnapLine;
+        axis: 'x' | 'y';
+        distance: number;
+        primary: 'x' | 'y';
+      };
+      const candidates: AspectCandidate[] = [];
+      const currentPoint = handleAt(nextW, nextH);
+      const collect = (primary: 'x' | 'y') => {
+        for (const [lineAxis, lines] of [
+          ['x', targets.vertical],
+          ['y', targets.horizontal],
+        ] as const) {
+          for (const line of lines) {
+            let width: number;
+            let height: number;
+            if (primary === 'x') {
+              const denominator = deltaW[lineAxis] + deltaH[lineAxis] / ratio;
+              if (Math.abs(denominator) < 1e-9) continue;
+              width = (line.at - anchorPage[lineAxis]) / denominator;
+              height = width / ratio;
+            } else {
+              const denominator = deltaW[lineAxis] * ratio + deltaH[lineAxis];
+              if (Math.abs(denominator) < 1e-9) continue;
+              height = (line.at - anchorPage[lineAxis]) / denominator;
+              width = height * ratio;
+            }
+            if (!(width >= minSize) || !(height >= minSize)) continue;
+            // A candidate that does not change its primary parameter is the
+            // other family's solution in disguise; keeping it would let a
+            // rotated cross-axis alias steal an unrotated dominant-axis tie.
+            if (
+              (primary === 'x' && Math.abs(width - nextW) < 1e-6) ||
+              (primary === 'y' && Math.abs(height - nextH) < 1e-6)
+            )
+              continue;
+            const distance = Math.abs(
+              line.at - (lineAxis === 'x' ? currentPoint.x : currentPoint.y),
+            );
+            if (distance > threshold + 1e-9) continue;
+            candidates.push({ width, height, line, axis: lineAxis, distance, primary });
+          }
         }
+      };
+      collect('x');
+      collect('y');
+      let chosen: AspectCandidate | null = null;
+      for (const candidate of candidates) {
+        if (!chosen) {
+          chosen = candidate;
+          continue;
+        }
+        const candidatePriority = snapLinePriority(candidate.line);
+        const chosenPriority = snapLinePriority(chosen.line);
+        if (candidatePriority !== chosenPriority) {
+          if (candidatePriority < chosenPriority) chosen = candidate;
+          continue;
+        }
+        const candidatePrimary = candidate.primary === (dominantX ? 'x' : 'y');
+        const chosenPrimary = chosen.primary === (dominantX ? 'x' : 'y');
+        if (candidatePrimary !== chosenPrimary) {
+          if (candidatePrimary) chosen = candidate;
+          continue;
+        }
+        if (candidate.distance < chosen.distance) chosen = candidate;
+      }
+      if (chosen) {
+        nextW = chosen.width;
+        nextH = chosen.height;
+        if (chosen.primary === 'x') snappedW = { line: chosen.line, axis: chosen.axis };
+        else snappedH = { line: chosen.line, axis: chosen.axis };
+      }
+    } else if (corner) {
+      // Both local dimensions are free. Invert their rotated basis together so
+      // hitting one axis does not move the handle off the other snap line.
+      const determinant = deltaW.x * deltaH.y - deltaW.y * deltaH.x;
+      const matchX = nearestSnapLine(current.x, targets.vertical, threshold);
+      const matchY = nearestSnapLine(current.y, targets.horizontal, threshold);
+      const dimensionsAt = (dx: number, dy: number) => ({
+        width: nextW + (dx * deltaH.y - dy * deltaH.x) / determinant,
+        height: nextH + (dy * deltaW.x - dx * deltaW.y) / determinant,
+      });
+      const apply = (x: SnapLine | null, y: SnapLine | null) => {
+        if ((!x && !y) || Math.abs(determinant) < 1e-9) return false;
+        const change = dimensionsAt(x ? x.at - current.x : 0, y ? y.at - current.y : 0);
+        if (change.width < minSize || change.height < minSize) return false;
+        nextW = change.width;
+        nextH = change.height;
+        snappedW = x ? { line: x, axis: 'x' } : null;
+        snappedH = y ? { line: y, axis: 'y' } : null;
+        return true;
+      };
+      if (!apply(matchX, matchY) && matchX && matchY) {
+        const prioritizeX =
+          snapLinePriority(matchX) < snapLinePriority(matchY) ||
+          (snapLinePriority(matchX) === snapLinePriority(matchY) &&
+            Math.abs(matchX.at - current.x) <= Math.abs(matchY.at - current.y));
+        if (prioritizeX) apply(matchX, null) || apply(null, matchY);
+        else apply(null, matchY) || apply(matchX, null);
+      }
+    } else {
+      let bestW: SizeCandidate | null = null;
+      for (const candidate of widthCandidates) if (better(candidate, bestW)) bestW = candidate;
+      let bestH: SizeCandidate | null = null;
+      for (const candidate of heightCandidates) if (better(candidate, bestH)) bestH = candidate;
+      if (bestW) {
+        nextW = bestW.size;
+        snappedW = { line: bestW.line, axis: bestW.axis };
+      }
+      if (bestH) {
+        nextH = bestH.size;
+        snappedH = { line: bestH.line, axis: bestH.axis };
       }
     }
   }
 
-  const boxLeft = horizontal
+  const boxLeft = movesX
     ? movesLeft
-      ? anchorPage.x - nextW * sampled.scaleX
+      ? anchorPage.x - nextW * scaleX
       : anchorPage.x
-    : anchorPage.x - (layer.width * sampled.scaleX) / 2;
-  const boxRight = horizontal
-    ? boxLeft + nextW * sampled.scaleX
-    : boxLeft + layer.width * sampled.scaleX;
-  const boxTop = vertical
+    : anchorPage.x - (layer.width * scaleX) / 2;
+  const boxRight = movesX ? boxLeft + nextW * scaleX : boxLeft + layer.width * scaleX;
+  const boxTop = movesY
     ? movesTop
-      ? anchorPage.y - nextH * sampled.scaleY
+      ? anchorPage.y - nextH * scaleY
       : anchorPage.y
-    : anchorPage.y - (layer.height * sampled.scaleY) / 2;
-  const boxBottom = vertical
-    ? boxTop + nextH * sampled.scaleY
-    : boxTop + layer.height * sampled.scaleY;
-  if (
-    snappedX &&
-    horizontal &&
-    Math.abs(anchorPage.x + signX * nextW * sampled.scaleX - snappedX.at) <= 1e-6
-  ) {
-    guides.push({
-      orientation: 'vertical',
-      at: snappedX.at,
-      from: Math.min(snappedX.from, boxTop),
-      to: Math.max(snappedX.to, boxBottom),
-    });
-  }
-  if (
-    snappedY &&
-    vertical &&
-    Math.abs(anchorPage.y + signY * nextH * sampled.scaleY - snappedY.at) <= 1e-6
-  ) {
-    guides.push({
-      orientation: 'horizontal',
-      at: snappedY.at,
-      from: Math.min(snappedY.from, boxLeft),
-      to: Math.max(snappedY.to, boxRight),
-    });
-  }
+    : anchorPage.y - (layer.height * scaleY) / 2;
+  const boxBottom = movesY ? boxTop + nextH * scaleY : boxTop + layer.height * scaleY;
+  const snappedPoint = (() => {
+    const rad = (sampled.angle * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    return {
+      x:
+        anchorPage.x +
+        (movesX ? signX * scaleX * cos * nextW : 0) +
+        (movesY ? -signY * scaleY * sin * nextH : 0),
+      y:
+        anchorPage.y +
+        (movesX ? signX * scaleX * sin * nextW : 0) +
+        (movesY ? signY * scaleY * cos * nextH : 0),
+    };
+  })();
+  const pushGuide = (snapped: { line: SnapLine; axis: 'x' | 'y' }, point: Point2D): void => {
+    const coordinate = snapped.axis === 'x' ? point.x : point.y;
+    if (Math.abs(coordinate - snapped.line.at) > 1e-6) return;
+    const guide: SnapGuide =
+      snapped.axis === 'x'
+        ? {
+            orientation: 'vertical',
+            at: snapped.line.at,
+            from: Math.min(snapped.line.from, boxTop),
+            to: Math.max(snapped.line.to, boxBottom),
+          }
+        : {
+            orientation: 'horizontal',
+            at: snapped.line.at,
+            from: Math.min(snapped.line.from, boxLeft),
+            to: Math.max(snapped.line.to, boxRight),
+          };
+    if (snapped.line.source) guide.source = snapped.line.source;
+    if (snapped.line.guideId) guide.guideId = snapped.line.guideId;
+    guides.push(guide);
+  };
+  if (snappedW) pushGuide(snappedW, snappedPoint);
+  if (snappedH) pushGuide(snappedH, snappedPoint);
 
   const rad = (sampled.angle * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
-  const offsetX = (anchor.x - layer.pivot.x) * nextW * sampled.scaleX;
-  const offsetY = (anchor.y - layer.pivot.y) * nextH * sampled.scaleY;
+  const offsetX = (anchor.x - layer.pivot.x) * nextW * scaleX;
+  const offsetY = (anchor.y - layer.pivot.y) * nextH * scaleY;
   const rotatedX = offsetX * cos - offsetY * sin;
   const rotatedY = offsetX * sin + offsetY * cos;
   const nextX = anchorPage.x - sampled.x - layer.pivot.x * nextW - rotatedX;
@@ -677,6 +1096,7 @@ export function solveAnimatedScale(
   currentPointerPage: Point2D,
 ): Partial<Layer> {
   const sampled = sampleLayerEffects(layer, pageTime);
+  const signed = signedLayerScale(layer, sampled);
   const pivot = pivotPageOf(layer, sampled);
   const rad = (sampled.angle * Math.PI) / 180;
   const cos = Math.cos(rad);
@@ -685,8 +1105,8 @@ export function solveAnimatedScale(
     const dx = point.x - pivot.x;
     const dy = point.y - pivot.y;
     return {
-      x: (dx * cos + dy * sin) / guardedScale(sampled.scaleX),
-      y: (-dx * sin + dy * cos) / guardedScale(sampled.scaleY),
+      x: (dx * cos + dy * sin) / guardedScale(signed.x),
+      y: (-dx * sin + dy * cos) / guardedScale(signed.y),
     };
   };
   const start = toLocalOffset(startPointerPage);
@@ -774,16 +1194,17 @@ export function solvePivotDrag(
   let ny = clamp(local.y / Math.max(1, layer.height), 0, 1);
   const threshold = finiteNumber(options?.snapThresholdPage ?? 0);
   if (threshold > 0) {
-    nx = snapNormalized(nx, layer.width * sampled.scaleX, threshold);
-    ny = snapNormalized(ny, layer.height * sampled.scaleY, threshold);
+    nx = snapNormalized(nx, layer.width * Math.abs(sampled.scaleX), threshold);
+    ny = snapNormalized(ny, layer.height * Math.abs(sampled.scaleY), threshold);
   }
+  const signed = signedLayerScale(layer, sampled);
   const dpx = (nx - layer.pivot.x) * layer.width;
   const dpy = (ny - layer.pivot.y) * layer.height;
   const rad = (sampled.angle * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
-  const rotatedX = dpx * sampled.scaleX * cos - dpy * sampled.scaleY * sin;
-  const rotatedY = dpx * sampled.scaleX * sin + dpy * sampled.scaleY * cos;
+  const rotatedX = dpx * signed.x * cos - dpy * signed.y * sin;
+  const rotatedY = dpx * signed.x * sin + dpy * signed.y * cos;
   const nextX = layer.x - dpx + rotatedX;
   const nextY = layer.y - dpy + rotatedY;
   const pivot = { x: nx, y: ny };
@@ -906,11 +1327,12 @@ export function solveCropDrag(
   const nextW = (u1 - u0) * fullW;
   const nextH = (v1 - v0) * fullH;
   const oldPointPage = layerLocalToPage(layer, sampled, { x: dl, y: dt });
+  const signed = signedLayerScale(layer, sampled);
   const rad = (sampled.angle * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
-  const offsetX = -layer.pivot.x * nextW * sampled.scaleX;
-  const offsetY = -layer.pivot.y * nextH * sampled.scaleY;
+  const offsetX = -layer.pivot.x * nextW * signed.x;
+  const offsetY = -layer.pivot.y * nextH * signed.y;
   const rotatedX = offsetX * cos - offsetY * sin;
   const rotatedY = offsetX * sin + offsetY * cos;
   const nextX = oldPointPage.x - sampled.x - layer.pivot.x * nextW - rotatedX;

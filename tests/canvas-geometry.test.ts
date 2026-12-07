@@ -20,9 +20,12 @@ import {
   pageToScreen,
   sampleMotionPath,
   screenToPage,
+  SNAP_PRIORITY,
+  snapThresholdPage,
   solveAnimatedScale,
   solveCropDrag,
   solvePivotDrag,
+  solvePointSnap,
   solvePositionSnap,
   solveRotationDrag,
   solveStaticResize,
@@ -514,17 +517,46 @@ test('solveStaticResize snaps an axis-aligned moving edge and reports a guide', 
   near(result.guides[0].to, 720);
 });
 
-test('solveStaticResize skips snapping for rotated layers', () => {
+test('solveStaticResize snaps a rotated moving edge through the projected handle', () => {
+  // M2.2: the old rotated-layer short-circuit is gone; a rotated edge now
+  // projects its handle onto the same priority/distance snap engine.
   const layer = makeLayer({ motion: makeMotion({ staticAngle: 1 }) });
   const sampled = sampleLayerEffects(layer, 0);
   const pointer = layerLocalToPage(layer, sampled, { x: 590, y: 150 });
   const result = solveStaticResize(layer, 0, 'e', pointer, {
     keepAspect: false,
-    snapTargets: { vertical: [{ at: 700, from: 0, to: 720 }], horizontal: [] },
+    snapTargets: {
+      vertical: [{ at: 700, from: 0, to: 720, priority: 0, source: 'guide', guideId: 'edge' }],
+      horizontal: [],
+    },
     snapThresholdPage: 20,
   });
-  near(result.patch.width!, 590);
-  assert.equal(result.guides.length, 0);
+  const after = computeLayerFrame(apply(layer, result.patch), 0);
+  near(after.handles.e.x, 700, 0.02);
+  assert.equal(result.guides.length, 1);
+  assert.equal(result.guides[0].guideId, 'edge');
+});
+
+test('solveStaticResize keeps a rotated fixed corner when a proportional snap wins', () => {
+  const layer = makeLayer({ motion: makeMotion({ staticAngle: 20 }) });
+  const sampled = sampleLayerEffects(layer, 0);
+  const pointer = layerLocalToPage(layer, sampled, { x: 520, y: 340 });
+  const unsnapped = solveStaticResize(layer, 0, 'se', pointer, { keepAspect: true });
+  const before = computeLayerFrame(layer, 0);
+  const target = computeLayerFrame(apply(layer, unsnapped.patch), 0);
+  const lineAt = target.handles.se.y + 2;
+  const result = solveStaticResize(layer, 0, 'se', pointer, {
+    keepAspect: true,
+    snapTargets: {
+      vertical: [],
+      horizontal: [{ at: lineAt, from: 0, to: 1280, priority: 0, source: 'guide', guideId: 'h' }],
+    },
+    snapThresholdPage: 20,
+  });
+  const after = computeLayerFrame(apply(layer, result.patch), 0);
+  nearPoint(after.handles.nw, before.handles.nw, 0.03);
+  near(after.handles.se.y, lineAt, 0.02);
+  assert.ok(result.guides.some((guide) => guide.guideId === 'h'));
 });
 
 test('solveAnimatedScale applies uniform scaling for edge and corner handles', () => {
@@ -832,4 +864,183 @@ test('sampleMotionPath caps ticks across segments at 160', () => {
   assert.equal(sample.segments.length, 20);
   const ticks = sample.segments.reduce((sum, segment) => sum + segment.ticks.length, 0);
   assert.equal(ticks, 160);
+});
+
+test('collectSnapTargets layers guide, layer and grid priorities with group exclusions', () => {
+  const moving = makeLayer({ id: 'moving', x: 100, y: 200 });
+  const other = makeLayer({ id: 'other', x: 600, y: 100, width: 200, height: 100 });
+  const selected = makeLayer({ id: 'selected', x: 800, y: 300, width: 100, height: 100 });
+  const targets = collectSnapTargets(pageWith([moving, other, selected]), 1280, 720, 'moving', 0, {
+    excludeLayerIds: ['selected'],
+    guides: [
+      { id: 'guide-x', axis: 'x', position: 300 },
+      { id: 'guide-y', axis: 'y', position: 500 },
+    ],
+    grid: { size: 400 },
+  });
+
+  assert.equal(targets.vertical[0].source, 'guide');
+  assert.equal(targets.vertical[0].guideId, 'guide-x');
+  assert.equal(targets.vertical[0].priority, SNAP_PRIORITY.guide);
+  assert.ok(targets.vertical.every((line) => line.at !== 850));
+  assert.ok(targets.vertical.some((line) => line.at === 600 && line.source === 'layer'));
+  assert.ok(targets.vertical.some((line) => line.at === 400 && line.source === 'grid'));
+  assert.ok(!targets.horizontal.some((line) => line.guideId === 'guide-x'));
+  assert.ok(targets.horizontal.some((line) => line.guideId === 'guide-y'));
+  assert.equal(targets.vertical.filter((line) => line.source === 'grid').length, 5);
+});
+
+test('solvePositionSnap prefers a guide over closer layer and grid lines', () => {
+  const targets: SnapTargets = {
+    vertical: [
+      { at: 620, from: 0, to: 720, priority: 0, source: 'guide', guideId: 'guide-1' },
+      { at: 610, from: 0, to: 720, priority: 1, source: 'layer' },
+      { at: 600, from: 0, to: 720, priority: 2, source: 'grid' },
+    ],
+    horizontal: [],
+  };
+  const moving: Rect2D = { x: 600, y: 100, width: 100, height: 100 };
+  const result = solvePositionSnap(moving, { x: 5, y: 0 }, targets, 25);
+  near(result.dx, 20);
+  near(result.dy, 0);
+  assert.equal(result.vertical?.at, 620);
+  assert.equal(result.vertical?.guideId, 'guide-1');
+  assert.equal(result.guides.length, 1);
+  assert.equal(result.guides[0].source, 'guide');
+});
+
+test('solvePositionSnap snaps at the threshold boundary but not past it', () => {
+  const targets: SnapTargets = {
+    vertical: [{ at: 500, from: 0, to: 720 }],
+    horizontal: [{ at: 400, from: 0, to: 1280 }],
+  };
+  const moving: Rect2D = { x: 399, y: 299, width: 100, height: 100 };
+  const inside = solvePositionSnap(moving, { x: 0, y: 0 }, targets, 1);
+  near(inside.dx, 1);
+  near(inside.dy, 1);
+  assert.equal(inside.guides.length, 2);
+
+  const outside = solvePositionSnap(moving, { x: 0, y: 0 }, targets, 0.999);
+  near(outside.dx, 0);
+  near(outside.dy, 0);
+  assert.equal(outside.guides.length, 0);
+  assert.equal(outside.vertical, null);
+  assert.equal(outside.horizontal, null);
+});
+
+test('legacy SnapLines without priority still snap to the closest line', () => {
+  const targets: SnapTargets = {
+    vertical: [
+      { at: 600, from: 0, to: 720 },
+      { at: 604, from: 0, to: 720 },
+    ],
+    horizontal: [],
+  };
+  const moving: Rect2D = { x: 505, y: 100, width: 100, height: 100 };
+  const result = solvePositionSnap(moving, { x: 0, y: 0 }, targets, 10);
+  near(result.dx, -1);
+  assert.equal(result.vertical?.at, 604);
+});
+
+test('solvePointSnap snaps points by priority and reports highlight lines', () => {
+  const targets: SnapTargets = {
+    vertical: [
+      { at: 320, from: 0, to: 720, priority: 2, source: 'grid' },
+      { at: 316, from: 0, to: 720, priority: 0, source: 'guide', guideId: 'guide-v' },
+    ],
+    horizontal: [{ at: 200, from: 0, to: 1280, priority: 1, source: 'layer' }],
+  };
+  const result = solvePointSnap({ x: 320, y: 202 }, targets, 6);
+  nearPoint(result.point, { x: 316, y: 200 });
+  assert.equal(result.guides.length, 2);
+  assert.equal(result.guides[0].guideId, 'guide-v');
+  assert.equal(result.vertical?.source, 'guide');
+  assert.equal(result.horizontal?.source, 'layer');
+
+  const off = solvePointSnap({ x: 320, y: 202 }, targets, 0);
+  nearPoint(off.point, { x: 320, y: 202 });
+  assert.equal(off.guides.length, 0);
+  assert.equal(off.vertical, null);
+  assert.equal(off.horizontal, null);
+});
+
+test('snapThresholdPage keeps the snap distance at 6 screen pixels', () => {
+  near(snapThresholdPage(1), 6);
+  near(snapThresholdPage(0.5), 12);
+  near(snapThresholdPage(2), 3);
+  assert.ok(snapThresholdPage(0) > 0);
+  assert.equal(snapThresholdPage(1, -4), 0);
+});
+
+test('solveStaticResize honors priority over distance on one axis', () => {
+  const targets: SnapTargets = {
+    vertical: [
+      { at: 700, from: 0, to: 720, priority: 0, source: 'guide', guideId: 'guide-v' },
+      { at: 690, from: 0, to: 720, priority: 1, source: 'layer' },
+    ],
+    horizontal: [],
+  };
+  const result = solveStaticResize(
+    makeLayer(),
+    0,
+    'e',
+    { x: 685, y: 350 },
+    {
+      keepAspect: false,
+      snapTargets: targets,
+      snapThresholdPage: 20,
+    },
+  );
+  near(result.patch.width!, 600);
+  near(result.patch.x!, 100);
+  assert.equal(result.guides.length, 1);
+  assert.equal(result.guides[0].guideId, 'guide-v');
+});
+
+test('solveStaticResize keeps one aspect candidate and lets a guide win', () => {
+  const targets: SnapTargets = {
+    vertical: [{ at: 597, from: 0, to: 720, priority: 1, source: 'layer' }],
+    horizontal: [{ at: 570, from: 0, to: 1280, priority: 0, source: 'guide', guideId: 'guide-h' }],
+  };
+  const result = solveStaticResize(
+    makeLayer(),
+    0,
+    'se',
+    { x: 595, y: 505 },
+    {
+      keepAspect: true,
+      snapTargets: targets,
+      snapThresholdPage: 20,
+    },
+  );
+  near(result.patch.width!, 493.33);
+  near(result.patch.height!, 370);
+  near(result.patch.width! / result.patch.height!, 4 / 3, 1e-3);
+  assert.equal(result.guides.length, 1);
+  assert.equal(result.guides[0].orientation, 'horizontal');
+  assert.equal(result.guides[0].guideId, 'guide-h');
+  near(result.guides[0].at, 570);
+});
+
+test('solveStaticResize prefers the dominant axis when aspect candidates tie on priority', () => {
+  const targets: SnapTargets = {
+    vertical: [{ at: 597, from: 0, to: 720, priority: 1, source: 'layer' }],
+    horizontal: [{ at: 571.25, from: 0, to: 1280, priority: 1, source: 'layer' }],
+  };
+  const result = solveStaticResize(
+    makeLayer(),
+    0,
+    'se',
+    { x: 595, y: 505 },
+    {
+      keepAspect: true,
+      snapTargets: targets,
+      snapThresholdPage: 20,
+    },
+  );
+  near(result.patch.width!, 497);
+  near(result.patch.height!, 372.75);
+  assert.equal(result.guides.length, 1);
+  assert.equal(result.guides[0].orientation, 'vertical');
+  near(result.guides[0].at, 597);
 });

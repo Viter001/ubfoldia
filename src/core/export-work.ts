@@ -80,6 +80,8 @@ export type ExportLayer = Pick<
   | 'trackId'
   | 'crop'
   | 'pivot'
+  | 'flipX'
+  | 'flipY'
   | 'motion'
   | 'opacity'
   | 'text'
@@ -269,6 +271,8 @@ function toExportLayer(layer: Layer): ExportLayer {
     trackId: layer.trackId,
     crop: layer.crop,
     pivot: layer.pivot,
+    ...(layer.flipX ? { flipX: true } : {}),
+    ...(layer.flipY ? { flipY: true } : {}),
     motion: layer.motion,
     opacity: layer.opacity,
     ...(layer.text === undefined ? {} : { text: layer.text }),

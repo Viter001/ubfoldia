@@ -173,15 +173,18 @@ export function Scene({
               ? { ...original, ...drag }
               : original;
         const sampled = sampleLayerEffects(l, playback ? elapsed : l.appearAt);
+        // Same composition as the editor geometry: translate -> rotate ->
+        // signed scale. Mirror switches only flip the tensor sign here; the
+        // authored animation scale values stay positive.
+        const scaleX = sampled.scaleX * (l.flipX ? -1 : 1);
+        const scaleY = sampled.scaleY * (l.flipY ? -1 : 1);
         const transformParts: string[] = [];
         if (playback && (sampled.x !== 0 || sampled.y !== 0))
           transformParts.push('translate(' + sampled.x + 'px, ' + sampled.y + 'px)');
         if (sampled.angle !== 0) transformParts.push('rotate(' + sampled.angle + 'deg)');
-        if (sampled.scaleX !== 1 || sampled.scaleY !== 1)
+        if (scaleX !== 1 || scaleY !== 1)
           transformParts.push(
-            sampled.scaleX === sampled.scaleY
-              ? 'scale(' + sampled.scaleX + ')'
-              : 'scale(' + sampled.scaleX + ', ' + sampled.scaleY + ')',
+            scaleX === scaleY ? 'scale(' + scaleX + ')' : 'scale(' + scaleX + ', ' + scaleY + ')',
           );
         const transform = transformParts.length ? transformParts.join(' ') : undefined;
         const cropFrame = l.type === 'image' ? sampled.cropFrame : null;
@@ -645,15 +648,17 @@ export function Player({
               const targetLayer = page.layers.find((item) => item.id === hotspot.targetLayerId);
               if (!targetLayer) return null;
               const sampled = sampleLayerEffects(targetLayer, elapsed);
+              const hotspotScaleX = sampled.scaleX * (targetLayer.flipX ? -1 : 1);
+              const hotspotScaleY = sampled.scaleY * (targetLayer.flipY ? -1 : 1);
               const parts: string[] = [];
               if (sampled.x !== 0 || sampled.y !== 0)
                 parts.push('translate(' + sampled.x + 'px, ' + sampled.y + 'px)');
               if (sampled.angle !== 0) parts.push('rotate(' + sampled.angle + 'deg)');
-              if (sampled.scaleX !== 1 || sampled.scaleY !== 1)
+              if (hotspotScaleX !== 1 || hotspotScaleY !== 1)
                 parts.push(
-                  sampled.scaleX === sampled.scaleY
-                    ? 'scale(' + sampled.scaleX + ')'
-                    : 'scale(' + sampled.scaleX + ', ' + sampled.scaleY + ')',
+                  hotspotScaleX === hotspotScaleY
+                    ? 'scale(' + hotspotScaleX + ')'
+                    : 'scale(' + hotspotScaleX + ', ' + hotspotScaleY + ')',
                 );
               return (
                 <button

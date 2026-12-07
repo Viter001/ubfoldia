@@ -22,6 +22,7 @@
 
 /* Top Toolbar (32px) */
 .page-canvas-topbar {
+  position: relative;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -167,7 +168,7 @@
 .page-canvas-zoom-menu {
   position: absolute;
   top: calc(100% + 4px);
-  right: 0;
+  left: 0;
   z-index: 60;
   min-width: 116px;
   padding: 4px;
@@ -902,4 +903,438 @@
   border-radius: 6px;
   background: rgba(168, 85, 247, 0.12);
   z-index: 3;
+}
+
+/* ------------------------------------------------------------------ *
+ * M2.2 canvas rulers, guides, grid and menu controls (editor-only)
+ * ------------------------------------------------------------------ */
+
+.page-canvas-tools {
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+/* Ruler layer sits above the selection overlay so its 20px bands stay grabbable. */
+.canvas-ruler-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 26;
+  pointer-events: none;
+}
+
+.canvas-ruler {
+  position: absolute;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--panel) 92%, var(--bg));
+  pointer-events: auto;
+  user-select: none;
+}
+
+.canvas-ruler-horizontal {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 20px;
+  border-bottom: 1px solid var(--hairline);
+  cursor: ns-resize;
+}
+
+.canvas-ruler-vertical {
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 20px;
+  border-right: 1px solid var(--hairline);
+  cursor: ew-resize;
+}
+
+.canvas-ruler svg {
+  display: block;
+}
+
+.canvas-ruler-tick {
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+
+.canvas-ruler-label {
+  fill: var(--muted);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.canvas-ruler-label.vertical {
+  text-anchor: end;
+}
+
+.canvas-ruler-corner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 20px;
+  height: 20px;
+  background: var(--chrome, var(--panel));
+  border-right: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.canvas-ruler-marker {
+  position: absolute;
+  background: var(--accent);
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+.canvas-ruler-marker.horizontal {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+}
+
+.canvas-ruler-marker.vertical {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+
+/* Grid + composition overlay: visible range only, fully click-through. */
+.canvas-grid-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 14;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.canvas-grid-line {
+  stroke: var(--muted);
+  stroke-width: 1;
+  opacity: 0.32;
+}
+
+.canvas-grid-line.major {
+  opacity: 0.54;
+}
+
+.canvas-composition-line {
+  stroke: var(--accent);
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+  opacity: 0.6;
+}
+
+/* Reference guide hit area: an 8px band around a 1px theme-coloured line. */
+.canvas-guides-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 18;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.canvas-guide {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.canvas-guide[data-axis='x'] {
+  cursor: col-resize;
+}
+
+.canvas-guide[data-axis='y'] {
+  cursor: row-resize;
+}
+
+.canvas-guide::before {
+  content: '';
+  position: absolute;
+  background: var(--accent);
+  opacity: 0.75;
+}
+
+.canvas-guide[data-axis='x']::before {
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  transform: translateX(-0.5px);
+}
+
+.canvas-guide[data-axis='y']::before {
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 1px;
+  transform: translateY(-0.5px);
+}
+
+.canvas-guide:hover::before,
+.canvas-guide.dragging::before {
+  opacity: 1;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.canvas-guide.locked,
+.page-canvas-viewport.text-tool-mode .canvas-guide {
+  pointer-events: none;
+}
+
+.canvas-guide.locked::before {
+  background: var(--muted);
+  opacity: 0.5;
+}
+
+.canvas-guide.draft {
+  pointer-events: none;
+}
+
+.canvas-guide.draft::before {
+  opacity: 0.55;
+  box-shadow: none;
+}
+
+.canvas-guide-editor {
+  position: absolute;
+  z-index: 28;
+  box-sizing: border-box;
+  width: 86px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.canvas-guide-readout {
+  position: absolute;
+  z-index: 28;
+  padding: 2px 6px;
+  border: 1px solid var(--accent-border, var(--accent));
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+
+/* Snap highlight: custom guide candidates use the theme accent. */
+.page-canvas-snap-line.from-guide {
+  stroke: var(--accent);
+  stroke-width: 1.25;
+  stroke-dasharray: none;
+  opacity: 0.9;
+}
+
+.page-canvas-snap-line.from-grid {
+  stroke: var(--border);
+  stroke-dasharray: 2 3;
+}
+
+/* Canvas menus (top bar) */
+.canvas-menu {
+  position: relative;
+  display: inline-flex;
+}
+
+.canvas-menu-trigger {
+  gap: 3px;
+}
+
+.canvas-menu-icon {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.canvas-menu-caret {
+  font-size: 9px;
+  opacity: 0.75;
+}
+
+.canvas-menu-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 196px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.page-canvas-tools > .canvas-menu .canvas-menu-popover {
+  right: 0;
+  left: auto;
+}
+
+.canvas-arrange-quick {
+  position: absolute;
+  top: 8px;
+  bottom: 12px;
+  left: 28px;
+  z-index: 35;
+  display: flex;
+  align-items: end;
+  pointer-events: none;
+}
+
+.canvas-arrange-quick .canvas-menu {
+  position: static;
+  pointer-events: auto;
+}
+
+.canvas-arrange-quick .canvas-menu-popover {
+  top: auto;
+  bottom: 26px;
+  max-height: min(280px, calc(100% - 26px));
+  overflow-y: auto;
+}
+
+.canvas-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.canvas-menu-item:hover:not(:disabled),
+.canvas-menu-item:focus-visible {
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 16%, transparent));
+  color: var(--accent);
+  outline: none;
+}
+
+.canvas-menu-item[aria-checked='true'] {
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 16%, transparent));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.canvas-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.canvas-menu-check {
+  display: inline-block;
+  width: 12px;
+  text-align: center;
+}
+
+.canvas-menu-separator {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--hairline);
+}
+
+.canvas-menu-note,
+.canvas-menu-label {
+  padding: 2px 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.canvas-menu-sizes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 6px 4px;
+}
+
+.canvas-menu-chip {
+  min-width: 32px;
+  padding: 2px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.canvas-menu-chip:hover,
+.canvas-menu-chip:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+  outline: none;
+}
+
+.canvas-menu-chip[aria-checked='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 16%, transparent));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.canvas-menu-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.canvas-menu-field input {
+  width: 58px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.canvas-menu-field input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+/* Narrow canvas: keep the extra controls from overflowing the 32px top bar. */
+@container (max-width: 520px) {
+  .page-canvas-tools {
+    gap: 2px;
+  }
+
+  .page-canvas-tools > .canvas-menu {
+    position: static;
+  }
+
+  .page-canvas-tools > .canvas-menu .canvas-menu-popover {
+    right: 8px;
+    max-width: calc(100% - 16px);
+    min-width: min(196px, calc(100% - 16px));
+  }
+
+  .page-canvas-tool-btn {
+    padding: 0 5px;
+  }
 }

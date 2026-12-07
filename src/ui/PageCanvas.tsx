@@ -4,6 +4,14 @@ import type { Command, Layer, Page, Project } from '../core/project';
 import { listLayerKeyframeTimes, sampleLayerEffects, setPropertyValueAt } from '../core/effects';
 import { layerVisibleOnTrack } from '../core/timeline';
 import {
+  alignLayerPatches,
+  arrangementBounds,
+  distributeLayerPatches,
+  fitLayerPatches,
+  flipLayerPatches,
+  type LayerArrangementUpdate,
+} from '../core/layer-arrangement';
+import {
   clampPan,
   collectSnapTargets,
   computeLayerFrame,
@@ -15,9 +23,11 @@ import {
   solveAnimatedScale,
   solveCropDrag,
   solvePivotDrag,
+  solvePointSnap,
   solvePositionSnap,
   solveRotationDrag,
   solveStaticResize,
+  snapThresholdPage,
   zoomAroundPoint,
   type CropHandleId,
   type Point2D,
@@ -25,6 +35,26 @@ import {
   type SnapGuide,
 } from '../core/canvas-geometry';
 import { assetURL } from './api';
+import {
+  addCanvasGuide,
+  centerCanvasGuides,
+  loadCanvasGuidePreferences,
+  loadCanvasGuides,
+  MAX_GUIDES_PER_PAGE,
+  mergeCanvasGuides,
+  saveCanvasGuidePreferences,
+  saveCanvasGuides,
+  thirdsCanvasGuides,
+  type CanvasGuide,
+  type CanvasGuidePreferences,
+  type GuideAxis,
+} from '../core/canvas-guides';
+import {
+  CanvasGuidesOverlay,
+  CanvasMenu,
+  CanvasMenuChip,
+  CanvasMenuItem,
+} from './CanvasGuidesOverlay';
 import { Scene } from './Scene';
 import { dialogueStyleFor } from '../core/dialogue';
 import { dialogueRectStyle } from '../player/DialogueOverlay';
@@ -44,6 +74,15 @@ import {
 } from './asset-drag';
 
 const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const;
+const GRID_SIZE_PRESETS = [16, 20, 32, 40, 64, 80] as const;
+const CANVAS_ALIGNMENTS = [
+  ['left', '左对齐'],
+  ['horizontal-center', '水平居中'],
+  ['right', '右对齐'],
+  ['top', '顶对齐'],
+  ['vertical-center', '垂直居中'],
+  ['bottom', '底对齐'],
+] as const;
 const HANDLE_IDS: readonly ResizeHandleId[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 const HANDLE_BASE_ANGLE: Record<ResizeHandleId, number> = {
   e: 0,
@@ -134,6 +173,24 @@ export function PageCanvas({
 
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [showMotionPath, setShowMotionPath] = useState(true);
+  // Editor-only aids: global preferences live in localStorage (never in the
+  // project), and custom guides are keyed by project + page.
+  const [guidePreferences, setGuidePreferences] = useState<CanvasGuidePreferences>(
+    loadCanvasGuidePreferences,
+  );
+  const [guideLines, setGuideLines] = useState<CanvasGuide[]>(() =>
+    loadCanvasGuides(project.id, page.id),
+  );
+  const [guidesMenuOpen, setGuidesMenuOpen] = useState(false);
+  const [gridMenuOpen, setGridMenuOpen] = useState(false);
+  const [gridSizeDraft, setGridSizeDraft] = useState(String(guidePreferences.gridSize));
+  // Hidden guides never take part in snapping; the grid only does when it is
+  // both visible and explicitly checked.
+  const visibleGuideLines = guidePreferences.guidesVisible ? guideLines : [];
+  const gridSnapForCanvas =
+    guidePreferences.gridVisible && guidePreferences.gridSnap
+      ? { size: guidePreferences.gridSize }
+      : null;
   const handMode = tool === 'hand';
   const zoomTool = tool === 'zoom';
   const textTool = tool === 'text';
@@ -187,6 +244,18 @@ export function PageCanvas({
     setReadout(null);
     setZoomMarquee(null);
   }, [selectedLayerId, page.id]);
+
+  // Guides are per project + page; a page switch must never show the previous
+  // page's lines (and never persists them into this page).
+  useEffect(() => {
+    setGuideLines(loadCanvasGuides(project.id, page.id));
+    setGuidesMenuOpen(false);
+    setGridMenuOpen(false);
+  }, [project.id, page.id]);
+
+  useEffect(() => {
+    setGridSizeDraft(String(guidePreferences.gridSize));
+  }, [guidePreferences.gridSize]);
 
   // D-102/M1.2B: a tool change or page switch releases whatever pointer gesture
   // was in flight without committing it.
@@ -409,6 +478,82 @@ export function PageCanvas({
 
   function pointerToPage(clientX: number, clientY: number): Point2D {
     return screenToPage(view, pointerToViewport(clientX, clientY));
+  }
+
+  // ---- Ruler / guide / grid controls (editor-only, zero project impact) ----
+  function updateGuidePreferences(patch: Partial<CanvasGuidePreferences>) {
+    setGuidePreferences((previous) => saveCanvasGuidePreferences({ ...previous, ...patch }));
+  }
+
+  function commitGuideLines(next: CanvasGuide[]) {
+    setGuideLines(saveCanvasGuides(project.id, page.id, next));
+  }
+
+  function createGuide(axis: GuideAxis, position: number) {
+    if (guideLines.length >= MAX_GUIDES_PER_PAGE) {
+      showFloatingNotice(`参考线已达 ${MAX_GUIDES_PER_PAGE} 条上限`);
+      return;
+    }
+    const next = addCanvasGuide(guideLines, axis, position);
+    if (next.length === guideLines.length) return;
+    commitGuideLines(next);
+  }
+
+  function changeGuide(id: string, position: number) {
+    commitGuideLines(guideLines.map((guide) => (guide.id === id ? { ...guide, position } : guide)));
+  }
+
+  function deleteGuide(id: string) {
+    commitGuideLines(guideLines.filter((guide) => guide.id !== id));
+  }
+
+  function addPresetGuides(kind: 'center' | 'thirds') {
+    const preset =
+      kind === 'center'
+        ? centerCanvasGuides(project.width, project.height)
+        : thirdsCanvasGuides(project.width, project.height);
+    const next = mergeCanvasGuides(guideLines, preset);
+    if (next.length === guideLines.length) return;
+    if (next.length >= MAX_GUIDES_PER_PAGE && next.length > guideLines.length) {
+      showFloatingNotice(`参考线已达 ${MAX_GUIDES_PER_PAGE} 条上限`);
+    }
+    commitGuideLines(next);
+  }
+
+  function clearGuides() {
+    if (!guideLines.length) return;
+    commitGuideLines([]);
+  }
+
+  function applyGridSizeDraft() {
+    const trimmed = gridSizeDraft.trim();
+    if (!trimmed) {
+      setGridSizeDraft(String(guidePreferences.gridSize));
+      return;
+    }
+    const next = saveCanvasGuidePreferences({
+      ...guidePreferences,
+      gridSize: Number(trimmed.replace(/px$/i, '')),
+    });
+    setGuidePreferences(next);
+    setGridSizeDraft(String(next.gridSize));
+  }
+
+  /** Snap targets for the current canvas drag; guides/grid respect visibility. */
+  function canvasSnapTargetsFor(excludeLayerId: string, excludeLayerIds?: readonly string[]) {
+    return collectSnapTargets(page, project.width, project.height, excludeLayerId, playback.time, {
+      excludeLayerIds,
+      guides: visibleGuideLines,
+      grid: gridSnapForCanvas,
+    });
+  }
+
+  /** Only snap the text origin when a guide or the snapping grid is in play. */
+  function snapTextOrigin(point: Point2D): Point2D {
+    if (!snapEnabled) return point;
+    if (!visibleGuideLines.length && !gridSnapForCanvas) return point;
+    const targets = canvasSnapTargetsFor('');
+    return solvePointSnap(point, targets, snapThresholdPage(view.effectiveScale)).point;
   }
 
   function pointInQuad(point: Point2D, quad: readonly Point2D[]): boolean {
@@ -773,8 +918,11 @@ export function PageCanvas({
     startMarqueeGesture(event, event.shiftKey && tool === 'select');
   }
 
-  function addTextAtPointer(clientX: number, clientY: number): boolean {
-    const point = pointerToPage(clientX, clientY);
+  function addTextAtPointer(clientX: number, clientY: number, bypassSnap: boolean): boolean {
+    // M1.2 keeps landing exactly under the pointer; snapping only kicks in when
+    // guides or the snapping grid are explicitly enabled.
+    const raw = pointerToPage(clientX, clientY);
+    const point = bypassSnap ? raw : snapTextOrigin(raw);
     if (point.x < 0 || point.y < 0 || point.x > project.width || point.y > project.height)
       return false;
     const now = Date.now();
@@ -798,7 +946,7 @@ export function PageCanvas({
     const target = event.target as Element | null;
     if (
       target?.closest?.(
-        'button, a, input, select, textarea, [role="button"], .page-canvas-offwindow',
+        'button, a, input, select, textarea, [role="button"], .page-canvas-offwindow, [data-canvas-guides-ui]',
       )
     )
       return;
@@ -810,7 +958,7 @@ export function PageCanvas({
       return;
     }
     if (textTool) {
-      if (addTextAtPointer(event.clientX, event.clientY)) {
+      if (addTextAtPointer(event.clientX, event.clientY, event.altKey)) {
         event.preventDefault();
         event.stopPropagation();
       }
@@ -901,16 +1049,10 @@ export function PageCanvas({
       frame: computeLayerFrame(layer, playback.time),
     }));
     const groupAabb = unionAabb(startFrames.map((item) => item.frame));
-    // Snap to everything except the moving group itself. Passing a lightweight
-    // page view with the members removed reuses the shared snap solver as-is.
-    const snapTargets = collectSnapTargets(
-      { ...page, layers: page.layers.filter((layer) => !memberIds.has(layer.id)) },
-      project.width,
-      project.height,
-      '',
-      playback.time,
-    );
-    const thresholdPage = 6 / Math.max(0.05, view.effectiveScale);
+    // Snap to everything except the moving group itself; guides only count
+    // while visible and the grid only while visible + checked.
+    const snapTargets = canvasSnapTargetsFor('', [...memberIds]);
+    const thresholdPage = snapThresholdPage(view.effectiveScale);
     let moved = false;
     let latest: Array<{ id: string; patch: Partial<Layer> }> | null = null;
 
@@ -923,16 +1065,25 @@ export function PageCanvas({
       let dx = currPagePt.x - startPagePt.x;
       let dy = currPagePt.y - startPagePt.y;
 
-      if (moveEvent.shiftKey) {
-        if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
-        else dx = 0;
-      }
+      // Shift still locks one axis when snapping is active: the lock applies
+      // before and is re-applied after the shared snap solver.
+      const axisLock = moveEvent.shiftKey ? (Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y') : null;
+      if (axisLock === 'x') dy = 0;
+      else if (axisLock === 'y') dx = 0;
 
       if (snapEnabled && !moveEvent.altKey) {
         const snapped = solvePositionSnap(groupAabb, { x: dx, y: dy }, snapTargets, thresholdPage);
         dx = snapped.dx;
         dy = snapped.dy;
-        setGuides(snapped.guides);
+        if (axisLock === 'x') {
+          dy = 0;
+          setGuides(snapped.guides.filter((guide) => guide.orientation === 'vertical'));
+        } else if (axisLock === 'y') {
+          dx = 0;
+          setGuides(snapped.guides.filter((guide) => guide.orientation === 'horizontal'));
+        } else {
+          setGuides(snapped.guides);
+        }
       } else {
         setGuides([]);
       }
@@ -994,20 +1145,23 @@ export function PageCanvas({
     const startLayer = selectedOriginal;
     const isAnimatedScale = selectedFrame.sampled.hasScaleAnimation;
     const startPagePt = pointerToPage(event.clientX, event.clientY);
-    const snapTargets = collectSnapTargets(
-      page,
-      project.width,
-      project.height,
-      startLayer.id,
-      playback.time,
-    );
-    const thresholdPage = 6 / Math.max(0.05, view.effectiveScale);
+    const snapTargets = canvasSnapTargetsFor(startLayer.id);
+    const thresholdPage = snapThresholdPage(view.effectiveScale);
     const isCorner = handle === 'nw' || handle === 'ne' || handle === 'se' || handle === 'sw';
     let latestPatch: Partial<Layer> | null = null;
 
     const onMove = (moveEvent: PointerEvent) => {
-      const currPagePt = pointerToPage(moveEvent.clientX, moveEvent.clientY);
+      let currPagePt = pointerToPage(moveEvent.clientX, moveEvent.clientY);
       if (isAnimatedScale) {
+        // Keyframe scaling stays factor-based; snapping the pointer keeps the
+        // resize handle on the same guide/grid candidates as static resize.
+        if (snapEnabled && !moveEvent.altKey) {
+          const snapped = solvePointSnap(currPagePt, snapTargets, thresholdPage);
+          currPagePt = snapped.point;
+          setGuides(snapped.guides);
+        } else {
+          setGuides([]);
+        }
         const patch = solveAnimatedScale(
           startLayer,
           playback.time,
@@ -1017,7 +1171,6 @@ export function PageCanvas({
         );
         latestPatch = patch;
         setDrafts([{ id: startLayer.id, patch }]);
-        setGuides([]);
       } else {
         const keepAspect =
           isCorner && (startLayer.type === 'image' ? !moveEvent.shiftKey : moveEvent.shiftKey);
@@ -1228,6 +1381,11 @@ export function PageCanvas({
     const keySampled = sampleLayerEffects(startLayer, keyPageAt);
     const baseAbsX = startLayer.x + keySampled.x;
     const baseAbsY = startLayer.y + keySampled.y;
+    const snapTargets = canvasSnapTargetsFor(
+      startLayer.id,
+      selectionIds.filter((id) => id !== startLayer.id),
+    );
+    const thresholdPage = snapThresholdPage(view.effectiveScale);
     let moved = false;
     let latestPatch: Partial<Layer> | null = null;
 
@@ -1239,8 +1397,19 @@ export function PageCanvas({
         return;
       moved = true;
       const currPagePt = pointerToPage(moveEvent.clientX, moveEvent.clientY);
-      const nextX = Math.round((baseAbsX + (currPagePt.x - startPagePt.x)) * 100) / 100;
-      const nextY = Math.round((baseAbsY + (currPagePt.y - startPagePt.y)) * 100) / 100;
+      let position = {
+        x: baseAbsX + (currPagePt.x - startPagePt.x),
+        y: baseAbsY + (currPagePt.y - startPagePt.y),
+      };
+      if (snapEnabled && !moveEvent.altKey) {
+        const snapped = solvePointSnap(position, snapTargets, thresholdPage);
+        position = snapped.point;
+        setGuides(snapped.guides);
+      } else {
+        setGuides([]);
+      }
+      const nextX = Math.round(position.x * 100) / 100;
+      const nextY = Math.round(position.y * 100) / 100;
       const patch = setPropertyValueAt(startLayer, 'position', { x: nextX, y: nextY }, keyPageAt);
       latestPatch = patch;
       setDrafts([{ id: startLayer.id, patch }]);
@@ -1252,6 +1421,7 @@ export function PageCanvas({
       window.removeEventListener('pointercancel', onCancel);
       if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
       setDrafts(null);
+      setGuides([]);
     };
     const onUp = () => {
       const patchToCommit = latestPatch;
@@ -1563,6 +1733,20 @@ export function PageCanvas({
   const idleHint = playHint ? '拖动图层或按 ' + playHint + ' 播放' : '拖动图层以安排出场';
 
   const [showDialogueReference, setShowDialogueReference] = useState(false);
+  const [arrangementMenuOpen, setArrangementMenuOpen] = useState(false);
+  useEffect(() => setArrangementMenuOpen(false), [page.id, selectionIds]);
+  const arrangementLayers = page.layers.filter(
+    (layer) => selectionSet.has(layer.id) && !layer.locked && !trackLocked(layer),
+  );
+
+  function runCanvasArrangement(compute: (layers: readonly Layer[]) => LayerArrangementUpdate[]) {
+    const skipped = selectionIds.length - arrangementLayers.length;
+    if (skipped) showFloatingNotice(`已跳过 ${skipped} 个锁定图层`);
+    const updates = compute(arrangementLayers);
+    setArrangementMenuOpen(false);
+    viewportRef.current?.focus({ preventScroll: true });
+    if (updates.length) onCommand({ type: 'layers.batchPatch', pageId: page.id, updates });
+  }
   return (
     <main
       className="editor-canvas"
@@ -1586,37 +1770,6 @@ export function PageCanvas({
         </div>
 
         <div className="page-canvas-tools">
-          <button
-            type="button"
-            className="page-canvas-tool-btn soft-toggle"
-            aria-pressed={showDialogueReference}
-            title="在画布叠加阅读框参考区域，避免立绘被对话框遮挡"
-            onClick={() => setShowDialogueReference((value) => !value)}
-          >
-            阅读框参考
-          </button>
-          <button
-            type="button"
-            className="page-canvas-tool-btn soft-toggle"
-            aria-pressed={snapEnabled}
-            data-testid="canvas-toggle-snap"
-            title="智能对齐吸附（拖动时按住 Alt 可临时关闭）"
-            onClick={() => setSnapEnabled((v) => !v)}
-          >
-            <span aria-hidden="true">⌖</span>
-            <span className="page-canvas-tool-label">吸附</span>
-          </button>
-          <button
-            type="button"
-            className="page-canvas-tool-btn soft-toggle"
-            aria-pressed={showMotionPath}
-            data-testid="canvas-toggle-path"
-            title="显示位置关键帧运动轨迹"
-            onClick={() => setShowMotionPath((v) => !v)}
-          >
-            <span aria-hidden="true">〰</span>
-            <span className="page-canvas-tool-label">轨迹</span>
-          </button>
           <div className="page-canvas-zoom">
             <button
               type="button"
@@ -1677,6 +1830,217 @@ export function PageCanvas({
               </div>
             )}
           </div>
+          <button
+            type="button"
+            className="page-canvas-tool-btn soft-toggle"
+            aria-pressed={guidePreferences.rulerVisible}
+            aria-label="标尺"
+            data-testid="canvas-ruler-toggle"
+            title="显示画布标尺；从标尺拖入画布即可新建参考线"
+            onClick={() => updateGuidePreferences({ rulerVisible: !guidePreferences.rulerVisible })}
+          >
+            <span aria-hidden="true">▏</span>
+            <span className="page-canvas-tool-label">标尺</span>
+          </button>
+          <CanvasMenu
+            testId="canvas-guides-menu"
+            label="参考线"
+            icon="╫"
+            title="参考线显示、锁定与构图预设（仅编辑器可见）"
+            menuLabel="参考线菜单"
+            open={guidesMenuOpen}
+            onOpenChange={setGuidesMenuOpen}
+          >
+            <CanvasMenuItem
+              checked={guidePreferences.guidesVisible}
+              title="参考线只在编辑器内可见，开关不写入工程、不进撤销栈"
+              onSelect={() => {
+                updateGuidePreferences({ guidesVisible: !guidePreferences.guidesVisible });
+                setGuidesMenuOpen(false);
+              }}
+            >
+              显示参考线
+            </CanvasMenuItem>
+            <CanvasMenuItem
+              checked={guidePreferences.guidesLocked}
+              title="锁定后现有与新建参考线都不响应编辑"
+              onSelect={() => {
+                updateGuidePreferences({ guidesLocked: !guidePreferences.guidesLocked });
+                setGuidesMenuOpen(false);
+              }}
+            >
+              锁定参考线
+            </CanvasMenuItem>
+            <div className="canvas-menu-separator" role="none" />
+            <CanvasMenuItem
+              disabled={guidePreferences.guidesLocked}
+              onSelect={() => {
+                addPresetGuides('center');
+                setGuidesMenuOpen(false);
+              }}
+            >
+              中心十字参考线
+            </CanvasMenuItem>
+            <CanvasMenuItem
+              disabled={guidePreferences.guidesLocked}
+              onSelect={() => {
+                addPresetGuides('thirds');
+                setGuidesMenuOpen(false);
+              }}
+            >
+              三分构图参考线
+            </CanvasMenuItem>
+            <CanvasMenuItem
+              testId="canvas-guides-clear"
+              disabled={guidePreferences.guidesLocked || !guideLines.length}
+              onSelect={() => {
+                clearGuides();
+                setGuidesMenuOpen(false);
+              }}
+            >
+              清除本页参考线
+            </CanvasMenuItem>
+            <div className="canvas-menu-note" role="none">
+              {guideLines.length} / {MAX_GUIDES_PER_PAGE} 条
+            </div>
+          </CanvasMenu>
+          <CanvasMenu
+            testId="canvas-grid-menu"
+            label="网格"
+            icon="▦"
+            title="方格网格、间距吸附与构图辅助线"
+            menuLabel="网格菜单"
+            open={gridMenuOpen}
+            onOpenChange={setGridMenuOpen}
+          >
+            <CanvasMenuItem
+              checked={guidePreferences.gridVisible}
+              onSelect={() => {
+                updateGuidePreferences({ gridVisible: !guidePreferences.gridVisible });
+                setGridMenuOpen(false);
+              }}
+            >
+              显示方格
+            </CanvasMenuItem>
+            <CanvasMenuItem
+              checked={guidePreferences.gridSnap}
+              title="仅在方格可见且勾选时参与吸附"
+              onSelect={() => {
+                updateGuidePreferences({ gridSnap: !guidePreferences.gridSnap });
+                setGridMenuOpen(false);
+              }}
+            >
+              吸附网格
+            </CanvasMenuItem>
+            <div className="canvas-menu-separator" role="none" />
+            <div className="canvas-menu-label" role="none">
+              方格间距
+            </div>
+            <div className="canvas-menu-sizes" role="group" aria-label="方格间距">
+              {GRID_SIZE_PRESETS.map((size) => (
+                <CanvasMenuChip
+                  key={size}
+                  checked={guidePreferences.gridSize === size}
+                  testId={`canvas-grid-size-${size}`}
+                  onSelect={() => {
+                    updateGuidePreferences({ gridSize: size });
+                    setGridSizeDraft(String(size));
+                  }}
+                >
+                  {size}
+                </CanvasMenuChip>
+              ))}
+            </div>
+            <div className="canvas-menu-field">
+              <span>自定义</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                aria-label="自定义网格间距"
+                data-testid="canvas-grid-custom-size"
+                value={gridSizeDraft}
+                onChange={(event) => setGridSizeDraft(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  event.stopPropagation();
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    applyGridSizeDraft();
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault();
+                    setGridSizeDraft(String(guidePreferences.gridSize));
+                    setGridMenuOpen(false);
+                  }
+                }}
+                onBlur={applyGridSizeDraft}
+              />
+              <span>px</span>
+            </div>
+            <div className="canvas-menu-separator" role="none" />
+            <div className="canvas-menu-label" role="none">
+              构图辅助线
+            </div>
+            <CanvasMenuItem
+              checked={guidePreferences.compositionMode === 'off'}
+              onSelect={() => {
+                updateGuidePreferences({ compositionMode: 'off' });
+                setGridMenuOpen(false);
+              }}
+            >
+              无构图线
+            </CanvasMenuItem>
+            <CanvasMenuItem
+              checked={guidePreferences.compositionMode === 'thirds'}
+              onSelect={() => {
+                updateGuidePreferences({ compositionMode: 'thirds' });
+                setGridMenuOpen(false);
+              }}
+            >
+              三分构图
+            </CanvasMenuItem>
+            <CanvasMenuItem
+              checked={guidePreferences.compositionMode === 'safe'}
+              onSelect={() => {
+                updateGuidePreferences({ compositionMode: 'safe' });
+                setGridMenuOpen(false);
+              }}
+            >
+              90% 安全框
+            </CanvasMenuItem>
+          </CanvasMenu>
+          <button
+            type="button"
+            className="page-canvas-tool-btn soft-toggle"
+            aria-pressed={snapEnabled}
+            aria-label="吸附"
+            data-testid="canvas-toggle-snap"
+            title="智能对齐吸附（拖动时按住 Alt 可临时关闭）"
+            onClick={() => setSnapEnabled((v) => !v)}
+          >
+            <span aria-hidden="true">⌖</span>
+            <span className="page-canvas-tool-label">吸附</span>
+          </button>
+          <button
+            type="button"
+            className="page-canvas-tool-btn soft-toggle"
+            aria-pressed={showDialogueReference}
+            aria-label="阅读框参考"
+            title="在画布叠加阅读框参考区域，避免立绘被对话框遮挡"
+            onClick={() => setShowDialogueReference((value) => !value)}
+          >
+            阅读框参考
+          </button>
+          <button
+            type="button"
+            className="page-canvas-tool-btn soft-toggle"
+            aria-pressed={showMotionPath}
+            aria-label="轨迹"
+            data-testid="canvas-toggle-path"
+            title="显示位置关键帧运动轨迹"
+            onClick={() => setShowMotionPath((v) => !v)}
+          >
+            <span aria-hidden="true">〰</span>
+            <span className="page-canvas-tool-label">轨迹</span>
+          </button>
         </div>
       </div>
 
@@ -1769,6 +2133,89 @@ export function PageCanvas({
           />
         </svg>
 
+        {/* Editor-only rulers, guides and grid; never mounted in the player. */}
+        <CanvasGuidesOverlay
+          pageKey={project.id + ':' + page.id}
+          pageWidth={project.width}
+          pageHeight={project.height}
+          view={view}
+          preferences={guidePreferences}
+          guides={guideLines}
+          onCreateGuide={createGuide}
+          onChangeGuide={changeGuide}
+          onDeleteGuide={deleteGuide}
+        />
+
+        {tool === 'select' && selectionIds.length >= 2 && arrangementLayers.length > 0 ? (
+          <div className="canvas-arrange-quick" data-canvas-guides-ui="true">
+            <CanvasMenu
+              testId="canvas-arrange-menu"
+              label="排版"
+              menuLabel="画布选区排版"
+              open={arrangementMenuOpen}
+              onOpenChange={setArrangementMenuOpen}
+            >
+              {CANVAS_ALIGNMENTS.map(([direction, label]) => (
+                <CanvasMenuItem
+                  key={direction}
+                  onSelect={() =>
+                    runCanvasArrangement((layers) =>
+                      alignLayerPatches(
+                        layers,
+                        direction,
+                        arrangementBounds(
+                          layers,
+                          'selection',
+                          project.width,
+                          project.height,
+                          playback.time,
+                        ),
+                        playback.time,
+                      ),
+                    )
+                  }
+                >
+                  {label}
+                </CanvasMenuItem>
+              ))}
+              <div className="canvas-menu-separator" role="none" />
+              {(['horizontal', 'vertical'] as const).map((axis) => (
+                <CanvasMenuItem
+                  key={axis}
+                  disabled={arrangementLayers.length < 3}
+                  onSelect={() =>
+                    runCanvasArrangement((layers) =>
+                      distributeLayerPatches(layers, axis, playback.time),
+                    )
+                  }
+                >
+                  {axis === 'horizontal' ? '水平等距分布' : '垂直等距分布'}
+                </CanvasMenuItem>
+              ))}
+              {(['contain', 'cover'] as const).map((fit) => (
+                <CanvasMenuItem
+                  key={fit}
+                  onSelect={() =>
+                    runCanvasArrangement((layers) =>
+                      fitLayerPatches(layers, fit, project.width, project.height, playback.time),
+                    )
+                  }
+                >
+                  {fit === 'contain' ? '适配画布' : '铺满画布'}
+                </CanvasMenuItem>
+              ))}
+              {(['horizontal', 'vertical'] as const).map((axis) => (
+                <CanvasMenuItem
+                  key={axis}
+                  onSelect={() => runCanvasArrangement((layers) => flipLayerPatches(layers, axis))}
+                >
+                  {axis === 'horizontal' ? '水平翻转' : '垂直翻转'}
+                </CanvasMenuItem>
+              ))}
+            </CanvasMenu>
+          </div>
+        ) : null}
+
         {/* Drop-point preview for an image dragged from the assets panel */}
         {assetDrop &&
           (() => {
@@ -1827,7 +2274,11 @@ export function PageCanvas({
                     y1={p1.y}
                     x2={p2.x}
                     y2={p2.y}
-                    className="page-canvas-snap-line"
+                    className={
+                      'page-canvas-snap-line' +
+                      (guide.source === 'guide' ? ' from-guide' : '') +
+                      (guide.source === 'grid' ? ' from-grid' : '')
+                    }
                   />
                 );
               }
@@ -1840,7 +2291,11 @@ export function PageCanvas({
                   y1={p1.y}
                   x2={p2.x}
                   y2={p2.y}
-                  className="page-canvas-snap-line"
+                  className={
+                    'page-canvas-snap-line' +
+                    (guide.source === 'guide' ? ' from-guide' : '') +
+                    (guide.source === 'grid' ? ' from-grid' : '')
+                  }
                 />
               );
             })}
