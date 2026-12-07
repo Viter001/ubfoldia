@@ -85,6 +85,7 @@ export type ExportLayer = Pick<
   | 'motion'
   | 'opacity'
   | 'text'
+  | 'textStyle'
   | 'assetId'
   | 'fontSize'
   | 'color'
@@ -276,6 +277,9 @@ function toExportLayer(layer: Layer): ExportLayer {
     motion: layer.motion,
     opacity: layer.opacity,
     ...(layer.text === undefined ? {} : { text: layer.text }),
+    // Live text style stays part of the runtime whitelist; an authored null is
+    // distinct from a legacy layer that never had the field.
+    ...(layer.textStyle === undefined ? {} : { textStyle: layer.textStyle }),
     ...(layer.assetId === undefined ? {} : { assetId: layer.assetId }),
     fontSize: layer.fontSize,
     color: layer.color,

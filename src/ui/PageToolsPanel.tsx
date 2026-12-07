@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { PageTool } from './page-tools';
+import type { PageTextWritingMode } from '../core/text-style';
 import { useShortcutHints } from './useShortcutHints';
 
 /** Container widths below this stay a single vertical icon column. */
@@ -47,6 +48,8 @@ type SubTool = {
   actionId?: string;
   disabled?: boolean;
   stage?: string;
+  /** T corner menu: which writing mode this radio activates. */
+  orientation?: PageTextWritingMode;
 };
 
 type ToolGroup = {
@@ -213,11 +216,18 @@ const GROUPS: readonly ToolGroup[] = [
     ),
     children: [
       {
+        testId: 'page-tool-text-horizontal',
+        label: '横排文字',
+        tool: 'text',
+        actionId: 'page.tool.text',
+        orientation: 'horizontal',
+      },
+      {
         testId: 'page-tool-text-vertical',
         label: '竖排文字',
-        tool: null,
-        disabled: true,
-        stage: '阶段 3',
+        tool: 'text',
+        actionId: 'page.tool.text',
+        orientation: 'vertical',
       },
     ],
   },
@@ -233,9 +243,14 @@ function ShortcutKeys({ actionId, disabled }: { actionId?: string; disabled?: bo
 export function PageToolsPanel({
   activeTool,
   onToolChange,
+  textOrientation = 'horizontal',
+  onTextOrientationChange,
 }: {
   activeTool: PageTool;
   onToolChange: (tool: PageTool) => void;
+  /** Session T variant from PageWorkspace; optional for direct mounts. */
+  textOrientation?: PageTextWritingMode;
+  onTextOrientationChange?: (orientation: PageTextWritingMode) => void;
 }) {
   const hints = useShortcutHints();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -371,13 +386,33 @@ export function PageToolsPanel({
     onToolChange(tool);
   }
 
+  function variantMatches(child: SubTool): boolean {
+    if (child.tool === null || child.tool !== activeTool) return false;
+    if (child.orientation) return child.orientation === textOrientation;
+    return true;
+  }
+
+  function chooseChild(child: SubTool) {
+    if (!child.tool) return;
+    if (child.orientation) {
+      // T orientation is a session radio, not a separate tool: select the mode,
+      // close the menu and return focus to the trigger before activating T.
+      onTextOrientationChange?.(child.orientation);
+      closeMenu(true);
+      onToolChange(child.tool);
+      return;
+    }
+    closeMenu();
+    onToolChange(child.tool);
+  }
+
   function groupActive(group: ToolGroup): boolean {
     if (group.tool === activeTool) return true;
-    return !!group.children?.some((child) => child.tool !== null && child.tool === activeTool);
+    return !!group.children?.some(variantMatches);
   }
 
   function activeVariant(group: ToolGroup): SubTool | undefined {
-    return group.children?.find((child) => child.tool !== null && child.tool === activeTool);
+    return group.children?.find(variantMatches);
   }
 
   function menuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -447,13 +482,15 @@ export function PageToolsPanel({
           const keyList = group.disabled
             ? ''
             : [
-                hints.keys(group.actionId),
-                ...children
-                  .filter((child) => !child.disabled && child.actionId)
-                  .map((child) => hints.keys(child.actionId as string)),
-              ]
-                .filter(Boolean)
-                .join(' / ');
+                ...new Set(
+                  [
+                    hints.keys(group.actionId),
+                    ...children
+                      .filter((child) => !child.disabled && child.actionId)
+                      .map((child) => hints.keys(child.actionId as string)),
+                  ].filter(Boolean),
+                ),
+              ].join(' / ');
           return (
             <button
               key={group.testId}
@@ -545,14 +582,11 @@ export function PageToolsPanel({
                   type="button"
                   role="menuitemradio"
                   data-testid={child.testId}
-                  aria-checked={child.tool !== null && child.tool === activeTool}
+                  aria-checked={variantMatches(child)}
                   aria-label={child.label}
                   title={childHint.title}
                   disabled={child.disabled}
-                  onClick={() => {
-                    if (!child.tool) return;
-                    choose(child.tool);
-                  }}
+                  onClick={() => chooseChild(child)}
                 >
                   <span>
                     {child.label}

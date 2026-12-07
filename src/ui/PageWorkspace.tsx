@@ -24,6 +24,7 @@ import { PageInspector } from './PageInspector';
 import { PageTimeline } from './PageTimeline';
 import { PageToolsPanel } from './PageToolsPanel';
 import type { PageTool } from './page-tools';
+import type { PageTextWritingMode } from '../core/text-style';
 import { runShortcutSteps } from './shortcut-routing';
 import { usePagePlayback } from './usePagePlayback';
 
@@ -112,6 +113,9 @@ export function PageWorkspace({
   }>();
   // Session-only tool state: never written to the project, layout, undo stack or dirty flag.
   const [activeTool, setActiveTool] = useState<PageTool>('select');
+  // T remembers the last horizontal/vertical corner-menu choice for this
+  // session; it is never persisted into the project or the layout.
+  const [textOrientation, setTextOrientation] = useState<PageTextWritingMode>('horizontal');
   const audioClip = page.audioClips.find((c) => c.id === audioId);
   const audioTrack = page.audioTracks.find((t) => t.id === audioClip?.trackId);
   const tw = useTimelineWindow();
@@ -353,7 +357,14 @@ export function PageWorkspace({
     }
     if (id === 'page') return <PageInspector page={page} onCommand={onCommand} />;
     if (id === 'tools')
-      return <PageToolsPanel activeTool={activeTool} onToolChange={setActiveTool} />;
+      return (
+        <PageToolsPanel
+          activeTool={activeTool}
+          textOrientation={textOrientation}
+          onTextOrientationChange={setTextOrientation}
+          onToolChange={setActiveTool}
+        />
+      );
     if (id === 'mixer')
       return (
         <AudioMixerPanel project={project} page={page} playback={playback} onCommand={onCommand} />
@@ -420,6 +431,7 @@ export function PageWorkspace({
       onCommand={onCommand}
       activeTool={activeTool}
       onToolChange={setActiveTool}
+      textOrientation={textOrientation}
     />
   );
   const timeline = (

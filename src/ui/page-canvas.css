@@ -1350,3 +1350,58 @@
     padding: 0 5px;
   }
 }
+
+/* ---- M3.1-C inline text editing + T drag box ---- */
+
+/*
+ * The transparent textarea replaces the SVG inside the same scaled layer while
+ * the author types. It deliberately has no background or border; the caret and
+ * text keep the authored colour so composition input stays readable.
+ */
+.inline-page-text {
+  display: block;
+  min-width: 1px;
+  min-height: 1px;
+  background: transparent;
+  border: 0;
+  outline: 1px dashed color-mix(in srgb, var(--accent) 52%, transparent);
+  outline-offset: -1px;
+  caret-color: currentColor;
+  cursor: text;
+  text-shadow: 0 0 2px rgba(0, 0, 0, 0.35);
+  resize: none;
+  touch-action: auto;
+}
+
+.page-canvas-viewport.inline-text-editing {
+  cursor: text;
+}
+
+/*
+ * While an editor owns the pointer, existing selection handles and the ruler /
+ * guide drag bands must not steal its mouse placement. The CSS is scoped to the
+ * editing class, so every hot zone returns the moment the draft commits.
+ */
+.page-canvas-viewport.inline-text-editing .page-canvas-overlay,
+.page-canvas-viewport.inline-text-editing .canvas-guides-layer,
+.page-canvas-viewport.inline-text-editing .canvas-ruler-layer {
+  pointer-events: none;
+}
+
+.page-canvas-viewport.inline-text-editing .canvas-guide,
+.page-canvas-viewport.inline-text-editing .canvas-guide-editor,
+.page-canvas-viewport.inline-text-editing .canvas-ruler {
+  pointer-events: none;
+}
+
+/* Dashed logical frame preview for a T drag before the one create command. */
+.page-canvas-text-box-draft {
+  position: absolute;
+  z-index: 23;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 1px dashed var(--accent);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bg) 55%, transparent);
+}

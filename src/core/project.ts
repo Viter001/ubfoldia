@@ -41,6 +41,11 @@ import {
   splitAudioClip,
 } from './audio-effects';
 import {
+  MAX_PAGE_TEXT_LENGTH,
+  PAGE_TEXT_DEFAULT_LINE_HEIGHT,
+  pageTextStyleSchema,
+} from './text-style';
+import {
   DEFAULT_CLIP_SECONDS,
   MILLISECOND,
   MIN_CLIP_SECONDS,
@@ -305,7 +310,9 @@ const layer = z
     motion: motion.nullable().default(null),
     /** Optional opacity effect; null keeps the layer fully opaque. */
     opacity: opacity.nullable().default(null),
-    text: z.string().max(100000).optional(),
+    text: z.string().max(MAX_PAGE_TEXT_LENGTH).optional(),
+    /** Incremental live-text style; absent keeps every legacy layer untouched. */
+    textStyle: pageTextStyleSchema.nullable().optional(),
     assetId: id.optional(),
     fontSize: number.min(1).max(500),
     color: z.string().regex(/^#[0-9a-f]{6}$/i),
@@ -681,14 +688,31 @@ const layerPatchSchema = z
     pivot,
     motion: motion.nullable(),
     opacity: opacity.nullable(),
-    text: z.string().max(100000),
+    text: z.string().max(MAX_PAGE_TEXT_LENGTH),
     assetId: id,
     fontSize: number.min(1).max(500),
     color: z.string().regex(/^#[0-9a-f]{6}$/i),
     align: z.enum(['left', 'center', 'right']),
+    textStyle: pageTextStyleSchema.nullable(),
     effect,
   })
   .partial()
+  .strict();
+/** T tool drag frame; only text layers accept it. */
+const layerTextBoxFrameSchema = z
+  .object({
+    x: number,
+    y: number,
+    width: number.positive().max(20000),
+    height: number.positive().max(20000),
+  })
+  .strict();
+const layerTextBoxSchema = z
+  .object({
+    writingMode: z.enum(['horizontal', 'vertical']).optional(),
+    /** Present means a dragged area text box; absent means point text. */
+    frame: layerTextBoxFrameSchema.optional(),
+  })
   .strict();
 const commandSchema = z.discriminatedUnion('type', [
   z
@@ -735,6 +759,8 @@ const commandSchema = z.discriminatedUnion('type', [
       trackId: id.optional(),
       /** Page coordinates the new clip's center is placed at (canvas drop). */
       center: z.object({ x: number, y: number }).strict().optional(),
+      /** T-tool text box payload; rejected for image layers. */
+      textBox: layerTextBoxSchema.optional(),
     })
     .strict(),
   z
@@ -1219,6 +1245,8 @@ export type Page = Project['pages'][number];
 export type Layer = Page['layers'][number];
 /** Fields a layer.patch (and each layers.batchPatch update) may change. */
 export type LayerPatch = Partial<Omit<Layer, 'id' | 'type' | 'groupId'>>;
+/** Live-text increment type (schema lives in text-style.ts); commands/UI share it. */
+export type { PageTextStyle } from './text-style';
 export type Asset = Project['assets'][number];
 /** Author-only asset bin (folder) nested through `parentId`. */
 export type AssetBin = Project['assetBins'][number];
@@ -1250,6 +1278,11 @@ export type PageMarker = Page['markers'][number];
 /** Input track accepted by page.patch; startAt defaults to 0 when omitted. */
 export type TrackInput = Omit<Track, 'startAt'> & { startAt?: number };
 export type Envelope = { projectId: string; requestId: string; expectedRevision: number };
+/** Optional T-tool text box accepted by layer.add (design text-and-motion §2.1). */
+export type LayerTextBox = {
+  writingMode?: 'horizontal' | 'vertical';
+  frame?: { x: number; y: number; width: number; height: number };
+};
 export type Command =
   | { type: 'page.add'; name: string; assetId?: string }
   | { type: 'page.delete'; pageId: string }
@@ -1287,6 +1320,8 @@ export type Command =
       duration?: number;
       trackId?: string;
       center?: { x: number; y: number };
+      /** T-tool text box payload; only valid when kind === 'text'. */
+      textBox?: LayerTextBox;
     }
   | {
       type: 'layer.patch';
@@ -2699,10 +2734,30 @@ export class CommandService {
       }
       case 'layer.add': {
         const pg = getPage(command.pageId);
+        if (command.textBox && command.kind !== 'text') throw Error('TEXT_BOX_REQUIRES_TEXT');
         const at = roundMilliseconds(command.at ?? 0);
         const duration = roundMilliseconds(command.duration ?? DEFAULT_CLIP_SECONDS);
         const l = newLayer(p, command.kind, command.assetId, at, duration);
-        if (command.center) {
+        if (command.textBox) {
+          // T tool: an exact dragged frame wins over `center`; a point box keeps
+          // the legacy drop-centering maths but uses the real point-box size.
+          const { writingMode = 'horizontal', frame } = command.textBox;
+          l.text = '';
+          l.textStyle = { writingMode, frameMode: frame ? 'area' : 'point' };
+          if (frame) {
+            l.x = frame.x;
+            l.y = frame.y;
+            l.width = frame.width;
+            l.height = frame.height;
+          } else {
+            l.width = Math.min(480, p.width * 0.5);
+            l.height = Math.max(1, Math.round(l.fontSize * PAGE_TEXT_DEFAULT_LINE_HEIGHT));
+            if (command.center) {
+              l.x = command.center.x - l.width / 2;
+              l.y = command.center.y - l.height / 2;
+            }
+          }
+        } else if (command.center) {
           // Canvas drops center the clip under the pointer; the size maths stay
           // here so the UI never repeats the fitting algorithm.
           l.x = command.center.x - l.width / 2;

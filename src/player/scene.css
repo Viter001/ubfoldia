@@ -40,6 +40,26 @@
   overflow: hidden;
 }
 
+/*
+ * Live page text (M3.1-B): the shared SVG renderer replaces the plain HTML
+ * text. Point text grows with its content, while area/legacy text is clipped
+ * by the authored frame; the outer .layer keeps its position, mirror, rotation,
+ * scale, opacity and old fade.
+ */
+.live-text-content {
+  position: relative;
+}
+
+.live-text-content.live-text-auto {
+  height: auto;
+  overflow: visible;
+}
+
+.live-text-svg {
+  display: block;
+  overflow: hidden;
+}
+
 .incoming {
   animation: reader-fade-in 0.5s linear both;
 }

@@ -30,6 +30,12 @@ export type State = {
    * order inside one serial queue).
    */
   sequence?: number;
+  /**
+   * One-shot ack for the canvas T tool: the freshly created text layer id.
+   * Only the `layer.add` + `textBox` response carries it; it is never stored
+   * in the project, undo stack or broadcast channel by itself.
+   */
+  commandResultId?: string;
 };
 
 /** Only a snapshot carrying `project` may replace renderer state. */

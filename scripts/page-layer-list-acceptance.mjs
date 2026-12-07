@@ -188,6 +188,7 @@ try {
 
   await lock(front.id).click();
   await waitForLayer(front.id, 'locked', true);
+  await lock(front.id).and(page.locator('[aria-pressed="true"]')).waitFor();
   const manualEdit = {
     type: 'layer.patch',
     pageId: original.id,
@@ -398,6 +399,8 @@ try {
 
   await lock(front.id).click();
   await waitForLayer(front.id, 'locked', false);
+  // The main-process state can advance before React renders the new hit target.
+  await lock(front.id).and(page.locator('[aria-pressed="false"]')).waitFor();
   await clickAt(first.x + 65, first.y + 45);
   await expectSelection([front.id]);
 

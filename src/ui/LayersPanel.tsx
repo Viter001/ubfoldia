@@ -11,7 +11,9 @@ import { assetURL } from './api';
 import { imageMissing } from './media';
 import { Field } from './RibbonControls';
 import { PsLayersList, type PsLayerBadge, type PsLayerItem } from './PsLayersList';
+import { PageTextStyleFields } from './PageTextStyleFields';
 import { ScrubInput } from './ScrubInput';
+import { withLiveTextHeight } from '../player/LiveTextRenderer';
 import {
   alignLayerPatches,
   arrangementBounds,
@@ -188,6 +190,9 @@ function LayerProperties({
     onCommand({ type: 'layer.patch', pageId: page.id, layerId: layer.id, patch: value });
   const setPosition = (x: number, y: number) =>
     patch(setPropertyValueAt(layer, 'position', { x, y }, time));
+  // 点文字改框宽 = 改折行宽度，自然高度必须在同一条 layer.patch 里重算。
+  const applySize = (value: LayerPatch) =>
+    patch(withLiveTextHeight({ ...layer, ...value } as Layer, value));
   const setSize = (key: 'width' | 'height', raw: number) => {
     if (
       !aspectLocked ||
@@ -197,13 +202,13 @@ function LayerProperties({
       layer.width <= 0 ||
       layer.height <= 0
     ) {
-      patch({ [key]: raw });
+      applySize({ [key]: raw });
       return;
     }
     const minFactor = 1 / Math.min(layer.width, layer.height);
     const maxFactor = 20000 / Math.max(layer.width, layer.height);
     const factor = Math.max(minFactor, Math.min(maxFactor, raw / layer[key]));
-    patch({
+    applySize({
       width: round2(Math.max(1, Math.min(20000, layer.width * factor))),
       height: round2(Math.max(1, Math.min(20000, layer.height * factor))),
     });
@@ -397,6 +402,7 @@ function LayerProperties({
       )}
       {layer.type === 'text' ? (
         <>
+          <PageTextStyleFields layer={layer} readOnly={readOnly} onPatch={patch} />
           <label className="field">
             <span>文字内容</span>
             <textarea
@@ -404,8 +410,10 @@ function LayerProperties({
               defaultValue={layer.text}
               disabled={readOnly}
               onBlur={(event) => {
-                if (event.currentTarget.value === (layer.text ?? '')) return;
-                patch({ text: event.currentTarget.value });
+                const text = event.currentTarget.value;
+                if (text === (layer.text ?? '')) return;
+                // 点文字的自然高度与正文在同一个 layer.patch 中计算。
+                patch(withLiveTextHeight({ ...layer, text }, { text }));
               }}
             />
           </label>
@@ -416,7 +424,7 @@ function LayerProperties({
             max={500}
             value={layer.fontSize}
             disabled={readOnly}
-            onChange={(fontSize) => patch({ fontSize })}
+            onChange={(fontSize) => patch(withLiveTextHeight({ ...layer, fontSize }, { fontSize }))}
           />
           <Field
             label="文字颜色"

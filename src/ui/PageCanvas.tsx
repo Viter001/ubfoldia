@@ -57,6 +57,17 @@ import {
   CanvasMenuItem,
 } from './CanvasGuidesOverlay';
 import { Scene } from './Scene';
+import {
+  InlinePageText,
+  inlineTextPatch,
+  isMeaningfulTextBox,
+  normalizeTextBoxFrame,
+  clampTextPoint,
+  TEXT_DRAG_SLOP_PX,
+  type TextBoxRect,
+} from './InlinePageText';
+import { withLiveTextHeight } from '../player/LiveTextRenderer';
+import type { PageTextWritingMode } from '../core/text-style';
 import { dialogueStyleFor } from '../core/dialogue';
 import { dialogueRectStyle } from '../player/DialogueOverlay';
 import { runShortcutSteps } from './shortcut-routing';
@@ -139,10 +150,19 @@ export type PageCanvasProps = {
   onSelectLayer: (layerId: string) => void;
   /** Shared selection callback; preferred over onSelectLayer when provided. */
   onSelectLayers?: (layerIds: string[], activeId: string) => void;
-  onCommand: (command: Command) => void;
+  onCommand: (command: Command) => void | Promise<unknown>;
   /** Session tool from PageWorkspace; optional so direct canvas mounts keep V. */
   activeTool?: PageTool;
   onToolChange?: (tool: PageTool) => void;
+  /** Session T corner-menu choice; horizontal when direct canvas mounts omit it. */
+  textOrientation?: PageTextWritingMode;
+};
+
+type InlineTextEdit = {
+  projectId: string;
+  pageId: string;
+  layerId: string;
+  text: string;
 };
 
 export function PageCanvas({
@@ -159,6 +179,7 @@ export function PageCanvas({
   onCommand,
   activeTool,
   onToolChange,
+  textOrientation = 'horizontal',
 }: PageCanvasProps) {
   const hints = useShortcutHints();
   // Controlled by PageWorkspace in the real page workspace; the local fallback
@@ -216,7 +237,17 @@ export function PageCanvas({
     additive: boolean;
   } | null>(null);
   const gestureCleanupRef = useRef<(() => void) | null>(null);
-  const lastTextAtRef = useRef(0);
+  // T drag-box preview and the one in-place editor binding. Both are local
+  // session state: the draft never enters the project until a single commit.
+  const [textBoxDraft, setTextBoxDraft] = useState<TextBoxRect | null>(null);
+  const [inlineEdit, setInlineEdit] = useState<InlineTextEdit | null>(null);
+  const inlineEditRef = useRef<InlineTextEdit | null>(null);
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  const creatingTextRef = useRef(false);
+  const contextRef = useRef({ projectId: project.id, pageId: page.id, tool });
+  useLayoutEffect(() => {
+    contextRef.current = { projectId: project.id, pageId: page.id, tool };
+  }, [project.id, page.id, tool]);
 
   // One array covers both single-layer gestures and a page group drag; Scene
   // applies every entry for a live preview without touching the project.
@@ -275,8 +306,14 @@ export function PageCanvas({
   useLayoutEffect(() => {
     cancelActiveGesture();
     setZoomMarquee(null);
-    lastTextAtRef.current = 0;
-  }, [tool, page.id]);
+    setTextBoxDraft(null);
+    // A page/tool switch must never keep an editor bound to a hidden layer.
+    // Ordinary blur already committed; this drops only an orphaned draft.
+    if (inlineEditRef.current) {
+      inlineEditRef.current = null;
+      setInlineEdit(null);
+    }
+  }, [tool, page.id, project.id]);
 
   useEffect(
     () => () => {
@@ -425,6 +462,57 @@ export function PageCanvas({
     const active = activeId && next.includes(activeId) ? activeId : (next[next.length - 1] ?? '');
     if (onSelectLayers) onSelectLayers(next, active);
     else onSelectLayer(active);
+  }
+
+  // The editor is bound by ids, never by "the latest layer". A command ack from
+  // another project/page, or a layer that vanished/hid/locked, simply resolves
+  // to no editor instead of editing the wrong text.
+  const editingLayer =
+    inlineEdit && inlineEdit.projectId === project.id && inlineEdit.pageId === page.id
+      ? page.layers.find((item) => item.id === inlineEdit.layerId)
+      : undefined;
+  const inlineEditing = Boolean(inlineEdit);
+
+  function startInlineEdit(layer: Layer, ids?: { projectId: string; pageId: string }) {
+    if (layer.type !== 'text') return;
+    if (playback.playing) playback.pause();
+    cancelActiveGesture();
+    setDrafts(null);
+    setGuides([]);
+    setTextBoxDraft(null);
+    selectLayers([layer.id], layer.id);
+    const edit: InlineTextEdit = {
+      projectId: ids?.projectId ?? project.id,
+      pageId: ids?.pageId ?? page.id,
+      layerId: layer.id,
+      text: layer.text ?? '',
+    };
+    inlineEditRef.current = edit;
+    setInlineEdit(edit);
+  }
+
+  /**
+   * Single commit latch: keyboard handlers and the following blur both call
+   * here, but the second call sees the cleared ref and does nothing. Point text
+   * merges its measured height into the same `layer.patch`; unchanged drafts
+   * produce no revision at all.
+   */
+  function endInlineEdit(commit: boolean, restoreCanvasFocus = false) {
+    const edit = inlineEditRef.current;
+    if (!edit) return;
+    // Read the live DOM value before unmounting so an IME/input event that has
+    // not reached React state yet is still included.
+    const value = editorRef.current?.value ?? edit.text;
+    inlineEditRef.current = null;
+    setInlineEdit(null);
+    if (restoreCanvasFocus) viewportRef.current?.focus({ preventScroll: true });
+    if (!commit) return;
+    if (edit.projectId !== project.id || edit.pageId !== page.id) return;
+    const layer = page.layers.find((item) => item.id === edit.layerId);
+    if (!layer || layer.type !== 'text') return;
+    if (layer.locked || trackLocked(layer)) return;
+    const patch = inlineTextPatch(layer, value);
+    if (patch) onCommand({ type: 'layer.patch', pageId: page.id, layerId: layer.id, patch });
   }
 
   const selectedTrack = useMemo(
@@ -952,24 +1040,143 @@ export function PageCanvas({
     startMarqueeGesture(event, event.shiftKey && tool === 'select');
   }
 
-  function addTextAtPointer(clientX: number, clientY: number, bypassSnap: boolean): boolean {
-    // M1.2 keeps landing exactly under the pointer; snapping only kicks in when
-    // guides or the snapping grid are explicitly enabled.
-    const raw = pointerToPage(clientX, clientY);
-    const point = bypassSnap ? raw : snapTextOrigin(raw);
-    if (point.x < 0 || point.y < 0 || point.x > project.width || point.y > project.height)
+  type TextCommandAck = { commandResultId?: unknown; project?: Project | null };
+
+  /**
+   * One text creation command at a time. Only the command's real ack id opens
+   * the editor, and only while the same project/page/tool still owns the view;
+   * old hosts returning void keep the original "add a layer" entry behaviour.
+   */
+  async function createTextLayer(options: {
+    center?: Point2D;
+    frame?: TextBoxRect;
+    notice?: { clientX: number; clientY: number };
+  }) {
+    if (creatingTextRef.current) return;
+    const projectId = project.id;
+    const pageId = page.id;
+    const writingMode = textOrientation;
+    creatingTextRef.current = true;
+    try {
+      const command: Command = {
+        type: 'layer.add',
+        pageId,
+        kind: 'text',
+        at: playback.time,
+        textBox: options.frame ? { writingMode, frame: options.frame } : { writingMode },
+        ...(options.frame ? {} : { center: options.center }),
+      };
+      const result = await onCommand(command);
+      if (result === null) return;
+      showFloatingNotice('已添加文字图层', options.notice?.clientX, options.notice?.clientY);
+      const ack = result as TextCommandAck | null | undefined;
+      if (!ack || typeof ack !== 'object') return;
+      const id = typeof ack.commandResultId === 'string' ? ack.commandResultId : '';
+      if (!id) return;
+      const context = contextRef.current;
+      if (context.projectId !== projectId || context.pageId !== pageId || context.tool !== 'text')
+        return;
+      if (!ack.project || ack.project.id !== projectId) return;
+      const ackPage = ack.project.pages.find((item) => item.id === pageId);
+      const created = ackPage?.layers.find((item) => item.id === id);
+      if (!created || created.type !== 'text') return;
+      if (created.appearAt > playback.time) playback.seek(created.appearAt);
+      startInlineEdit(created, { projectId, pageId });
+    } catch {
+      // App already reports command failures in its banner.
+    } finally {
+      creatingTextRef.current = false;
+    }
+  }
+
+  /**
+   * T gesture: a click lands a point box at the snapped pointer, a drag previews
+   * a dashed frame whose moving corner snaps with the shared M2.2 targets. The
+   * frame is clipped to the stage; cancel/page switch/blur never writes.
+   */
+  function startTextGesture(event: React.PointerEvent<HTMLDivElement>): boolean {
+    if (event.button !== 0 || gestureCleanupRef.current) return false;
+    const startPage = pointerToPage(event.clientX, event.clientY);
+    if (
+      startPage.x < 0 ||
+      startPage.y < 0 ||
+      startPage.x > project.width ||
+      startPage.y > project.height
+    )
       return false;
-    const now = Date.now();
-    if (now - lastTextAtRef.current < 350) return true;
-    lastTextAtRef.current = now;
-    onCommand({
-      type: 'layer.add',
-      pageId: page.id,
-      kind: 'text',
-      at: playback.time,
-      center: point,
-    });
-    showFloatingNotice('已添加文字图层', clientX, clientY);
+    event.preventDefault();
+    event.stopPropagation();
+    viewportRef.current?.focus({ preventScroll: true });
+    if (playback.playing) playback.pause();
+    const pointerId = event.pointerId;
+    const startClientX = event.clientX;
+    const startClientY = event.clientY;
+    const snapTargets = canvasSnapTargetsFor('');
+    const thresholdPage = snapThresholdPage(view.effectiveScale);
+    let moved = false;
+    let latestFrame: TextBoxRect | null = null;
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
+      setTextBoxDraft(null);
+      setGuides([]);
+    };
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const distance = Math.hypot(
+        moveEvent.clientX - startClientX,
+        moveEvent.clientY - startClientY,
+      );
+      if (!moved && distance < TEXT_DRAG_SLOP_PX) return;
+      moved = true;
+      let current = clampTextPoint(
+        pointerToPage(moveEvent.clientX, moveEvent.clientY),
+        project.width,
+        project.height,
+      );
+      if (snapEnabled && !moveEvent.altKey) {
+        const snapped = solvePointSnap(current, snapTargets, thresholdPage);
+        current = clampTextPoint(snapped.point, project.width, project.height);
+        setGuides(snapped.guides);
+      } else {
+        setGuides([]);
+      }
+      const frame = normalizeTextBoxFrame(startPage, current, project.width, project.height);
+      latestFrame = frame;
+      setTextBoxDraft(frame);
+    };
+    const onUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
+      onMove(upEvent);
+      const frame = latestFrame;
+      const alt = upEvent.altKey || event.altKey;
+      cleanup();
+      if (!moved || !isMeaningfulTextBox(frame)) {
+        // Alt keeps the exact M1.2/M2.2 landing point; otherwise only visible
+        // guides/grid participate, preserving the old coordinate assertions.
+        const point = alt ? startPage : snapTextOrigin(startPage);
+        void createTextLayer({
+          center: point,
+          notice: { clientX: startClientX, clientY: startClientY },
+        });
+        return;
+      }
+      void createTextLayer({
+        frame,
+        notice: { clientX: startClientX, clientY: startClientY },
+      });
+    };
+    const onCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId === pointerId) cleanup();
+    };
+
+    gestureCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
     return true;
   }
 
@@ -984,6 +1191,17 @@ export function PageCanvas({
       )
     )
       return;
+    if (inlineEditRef.current) {
+      // An outside click only commits (V may then select normally). This same
+      // capture pass must never also create a second text layer.
+      endInlineEdit(true);
+      if (textTool) {
+        event.preventDefault();
+        event.stopPropagation();
+        viewportRef.current?.focus({ preventScroll: true });
+      }
+      return;
+    }
     viewportRef.current?.focus({ preventScroll: true });
     if (zoomTool) {
       event.preventDefault();
@@ -991,12 +1209,7 @@ export function PageCanvas({
       startZoomGesture(event);
       return;
     }
-    if (textTool) {
-      if (addTextAtPointer(event.clientX, event.clientY, event.altKey)) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    }
+    if (textTool && startTextGesture(event)) return;
   }
 
   function onViewportPointerDown(event: React.PointerEvent<HTMLDivElement>) {
@@ -1224,8 +1437,12 @@ export function PageCanvas({
           snapTargets: snapEnabled && !moveEvent.altKey ? snapTargets : undefined,
           snapThresholdPage: snapEnabled && !moveEvent.altKey ? thresholdPage : 0,
         });
-        latestPatch = result.patch;
-        setDrafts([{ id: startLayer.id, patch: result.patch }]);
+        // Point text keeps its measured natural height when a side/corner
+        // handle changes the wrap width; area text keeps the authored frame.
+        const patch =
+          startLayer.type === 'text' ? withLiveTextHeight(startLayer, result.patch) : result.patch;
+        latestPatch = patch;
+        setDrafts([{ id: startLayer.id, patch }]);
         setGuides(result.guides);
       }
     };
@@ -1726,11 +1943,15 @@ export function PageCanvas({
         : zoomTool
           ? '缩放模式 · 单击放大 / Alt 单击缩小 / 拖框放大 · ' + cancelKey + ' 退出'
           : textTool
-            ? '文字工具 · 在页面范围内单击添加文字 · ' + cancelKey + ' 退出'
-            : selectedFrame?.sampled.hasScaleAnimation
-              ? '关键帧缩放'
-              : null;
-  const selectionOverlay = !handMode && !zoomTool && !textTool;
+            ? '文字工具 · 单击落点 / 拖框创建文本框 · ' + cancelKey + ' 退出'
+            : inlineEditing
+              ? '原位编辑文字 · Enter 换行 · Esc 提交'
+              : selectedFrame?.sampled.hasScaleAnimation
+                ? '关键帧缩放'
+                : null;
+  // Handles and motion hot zones step aside while the transparent textarea owns
+  // mouse positioning; they return as soon as the draft commits.
+  const selectionOverlay = !handMode && !zoomTool && !textTool && !inlineEditing;
 
   // Crop ghost image metrics when cropping an image layer.
   const cropGhost = useMemo(() => {
@@ -2114,6 +2335,7 @@ export function PageCanvas({
           (textTool ? ' text-tool-mode' : '') +
           (panning ? ' panning' : '') +
           (assetDrop ? ' asset-drop-active' : '') +
+          (inlineEditing ? ' inline-text-editing' : '') +
           (guidePreferences.rulerVisible ? ' ruler-visible' : '')
         }
         data-active-tool={tool}
@@ -2154,14 +2376,49 @@ export function PageCanvas({
             drafts={drafts}
             onSelect={onSelectLayer}
             onLayerPointerDown={startLayerBodyDrag}
+            textEditor={
+              editingLayer && inlineEdit
+                ? {
+                    layerId: editingLayer.id,
+                    element: (
+                      <InlinePageText
+                        layer={editingLayer}
+                        value={inlineEdit.text}
+                        onChange={(value) => {
+                          const current = inlineEditRef.current;
+                          if (!current) return;
+                          const next: InlineTextEdit = { ...current, text: value };
+                          inlineEditRef.current = next;
+                          setInlineEdit(next);
+                        }}
+                        onCommit={(source) => endInlineEdit(true, source === 'keyboard')}
+                        inputRef={editorRef}
+                      />
+                    ),
+                  }
+                : null
+            }
             onLayerDoubleClick={(event, targetLayer) => {
               if (handMode || zoomTool || textTool) return;
               // Self-locked layers fall through just like pointerdown so a
-              // locked overlay never blocks double-click cropping underneath.
+              // locked overlay never blocks the editable layer underneath.
               const resolved = targetLayer.locked
                 ? editableLayerAt(event.clientX, event.clientY)
                 : targetLayer;
-              if (!resolved || resolved.type !== 'image') return;
+              if (!resolved) return;
+              if (resolved.type === 'text') {
+                if (tool !== 'select') return;
+                if (!layerIsEditable(resolved)) {
+                  if (trackLocked(resolved))
+                    showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
+                  return;
+                }
+                event.preventDefault();
+                event.stopPropagation();
+                startInlineEdit(resolved);
+                return;
+              }
+              if (resolved.type !== 'image') return;
               if (trackLocked(resolved)) {
                 showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
                 return;
@@ -2303,6 +2560,24 @@ export function PageCanvas({
                   top: topLeft.y,
                   width: assetDrop.width * view.effectiveScale,
                   height: assetDrop.height * view.effectiveScale,
+                }}
+              />
+            );
+          })()}
+
+        {/* T drag-box preview; logical frame is committed on pointer up only. */}
+        {textBoxDraft &&
+          (() => {
+            const topLeft = pageToScreen(view, { x: textBoxDraft.x, y: textBoxDraft.y });
+            return (
+              <div
+                className="page-canvas-text-box-draft"
+                data-testid="canvas-text-box-draft"
+                style={{
+                  left: topLeft.x,
+                  top: topLeft.y,
+                  width: textBoxDraft.width * view.effectiveScale,
+                  height: textBoxDraft.height * view.effectiveScale,
                 }}
               />
             );

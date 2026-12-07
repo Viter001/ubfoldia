@@ -201,9 +201,22 @@ export class StudioRouter {
         await this.openProjectAt(join(path, '..'));
         return this.finish();
       }
-      case 'command':
-        this.deps.session.active().execute(payload as Command);
-        return this.finish();
+      case 'command': {
+        const command = payload as Command;
+        const result = this.deps.session.active().execute(command);
+        const state = await this.finish();
+        // Narrow one-shot ack for the canvas T tool only: real layer.add ack id
+        // plus a textBox. Every other command keeps the exact old State shape.
+        if (
+          result.id &&
+          command.type === 'layer.add' &&
+          command.kind === 'text' &&
+          command.textBox
+        ) {
+          return { ...state, commandResultId: result.id };
+        }
+        return state;
+      }
       case 'undo':
         this.deps.session.active().undo();
         return this.finish();

@@ -16,6 +16,7 @@ import {
   type InteractionSession,
   type RuntimeEffect,
 } from '../core/interaction-runtime';
+import { LiveTextRenderer, type LiveTextEditorSlot } from './LiveTextRenderer';
 import { InteractionDebugger } from './InteractionDebugger';
 import { dialogueStyleFor } from '../core/dialogue';
 import { DialogueOverlay, dialogueChoiceStyle } from './DialogueOverlay';
@@ -40,6 +41,7 @@ export function Scene({
   overlay,
   onStageClick,
   layerVisibility,
+  textEditor,
 }: {
   resolveAssetUrl: ResolveAsset;
   project: Project;
@@ -73,6 +75,11 @@ export function Scene({
   onLayerDoubleClick?: (event: React.MouseEvent, layer: Layer) => void;
   /** Delegated background pointerdown handler when hosted inside PageCanvas. */
   onBackgroundPointerDown?: (event: React.PointerEvent) => void;
+  /**
+   * The active editor replaces its SVG inside the same layer transform. A
+   * read-only Scene always renders the SVG.
+   */
+  textEditor?: LiveTextEditorSlot | null;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const [measuredScale, setMeasuredScale] = useState(1);
@@ -258,8 +265,10 @@ export function Scene({
                   }}
                 />
               )
+            ) : editing && textEditor?.layerId === l.id ? (
+              textEditor.element
             ) : (
-              <div className="text-content">{l.text}</div>
+              <LiveTextRenderer layer={l} />
             )}
             {editing && !managedOverlay && selected === l.id && (
               <button

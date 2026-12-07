@@ -465,6 +465,11 @@ try {
     const added = activePage(await state()).layers.find((item) => !oldIds.has(item.id));
     assert.equal(added?.type, 'text');
     closeTo(added.x + added.width / 2, expectedX, modifier ? 1.5 : 0.1);
+    const inline = viewport.getByTestId('canvas-inline-text-editor');
+    await inline.waitFor();
+    await inline.press('Escape');
+    await inline.waitFor({ state: 'detached' });
+    await viewport.focus();
     await page.keyboard.press('v');
     await undo.click();
     await expectRevision(beforeText.project.revision + 2);
