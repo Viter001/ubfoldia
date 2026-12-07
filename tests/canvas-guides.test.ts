@@ -318,3 +318,19 @@ test('the densest grid fits the largest supported artboard and still honors a sm
   assert.deepEqual(grid.slice(-3), [4088, 4092, 4096]);
   assert.deepEqual(gridLinePositions(99, 20, 5), []);
 });
+
+test('mergeCanvasGuides re-adds presets after a preset guide was moved and saveCanvasGuides removes empty keys', () => {
+  const moved = [{ id: 'center-x', axis: 'x' as const, position: 100 }];
+  const merged = mergeCanvasGuides(moved, centerCanvasGuides(1280, 720));
+  assert.equal(merged.length, 3);
+  assert.ok(merged.some((g) => g.axis === 'x' && g.position === 100));
+  assert.ok(merged.some((g) => g.axis === 'x' && g.position === 640 && g.id !== 'center-x'));
+  assert.ok(merged.some((g) => g.axis === 'y' && g.position === 360));
+
+  const storage = new FakeStorage();
+  saveCanvasGuides('p1', 'page-1', merged, storage);
+  assert.equal(storage.data.has(canvasGuidePageKey('p1', 'page-1')), true);
+  saveCanvasGuides('p1', 'page-1', [], storage);
+  assert.equal(storage.data.has(canvasGuidePageKey('p1', 'page-1')), false);
+  assert.deepEqual(loadCanvasGuides('p1', 'page-1', storage), []);
+});

@@ -200,7 +200,7 @@ export function loadCanvasGuides(
   }
 }
 
-/** Persist one page's guides (sanitized, at most 64 lines). */
+/** Persist one page's guides (sanitized, at most 64 lines); empty removes the key. */
 export function saveCanvasGuides(
   projectId: string,
   pageId: string,
@@ -208,8 +208,10 @@ export function saveCanvasGuides(
   storage: CanvasGuideStorage | null = defaultCanvasGuideStorage(),
 ): CanvasGuide[] {
   const clean = sanitizeCanvasGuides(guides);
+  const key = canvasGuidePageKey(projectId, pageId);
   try {
-    storage?.setItem(canvasGuidePageKey(projectId, pageId), JSON.stringify(clean));
+    if (clean.length === 0 && storage?.removeItem) storage.removeItem(key);
+    else storage?.setItem(key, JSON.stringify(clean));
   } catch {
     // A blocked or full localStorage must never break the canvas.
   }
@@ -247,13 +249,30 @@ export function addCanvasGuide(
   return [...clean, { id: nextId, axis, position: next }];
 }
 
-/** Merge incoming guides into a page list, keeping the first line per position. */
+/**
+ * Merge incoming guides into a page list, keeping the first line per position.
+ * If an incoming guide has a new position whose preset id was already reused by
+ * a moved guide, allocate a fresh id so presets can always be re-added.
+ */
 export function mergeCanvasGuides(
   base: readonly CanvasGuide[],
   incoming: readonly CanvasGuide[],
   limit: number = MAX_GUIDES_PER_PAGE,
 ): CanvasGuide[] {
-  return sanitizeCanvasGuides([...base, ...incoming], limit);
+  const max = clamp(Math.floor(finiteNumber(limit) ?? MAX_GUIDES_PER_PAGE), 0, MAX_GUIDES_PER_PAGE);
+  const result = sanitizeCanvasGuides(base, max);
+  const ids = new Set(result.map((guide) => guide.id));
+  const positions = new Set(result.map((guide) => `${guide.axis}:${guide.position}`));
+  for (const item of sanitizeCanvasGuides(incoming, max)) {
+    if (result.length >= max) break;
+    const positionKey = `${item.axis}:${item.position}`;
+    if (positions.has(positionKey)) continue;
+    const id = ids.has(item.id) ? nextGuideId(result, item.id) : item.id;
+    ids.add(id);
+    positions.add(positionKey);
+    result.push({ id, axis: item.axis, position: item.position });
+  }
+  return result;
 }
 
 function guideSpan(value: number, fallback: number): number {

@@ -30,6 +30,132 @@ import {
  * follow the canvas static-first rule through setPropertyValueAt and defer to
  * 「效果控件」 for keyframes.
  */
+function AnimatedBoltIcon() {
+  return (
+    <svg
+      width="11"
+      height="11"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M9.2 1.5 3.5 9h4.2l-.9 5.5L12.5 7H8.3l.9-5.5Z" />
+    </svg>
+  );
+}
+
+function AspectLockIcon({ locked }: { locked: boolean }) {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M6.5 9.5 9.5 6.5" opacity={locked ? 1 : 0.35} />
+      <path d="M7.5 11.2 5.8 12.9a2.5 2.5 0 0 1-3.5-3.5L4 7.7" />
+      <path d="M8.5 4.8 10.2 3.1a2.5 2.5 0 0 1 3.5 3.5L12 8.3" />
+      {!locked ? <path d="M2.5 2.5 13.5 13.5" /> : null}
+    </svg>
+  );
+}
+
+function ArrangeIcon({
+  kind,
+}: {
+  kind:
+    | 'left'
+    | 'horizontal-center'
+    | 'right'
+    | 'top'
+    | 'vertical-center'
+    | 'bottom'
+    | 'dist-h'
+    | 'dist-v';
+}) {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {kind === 'left' && (
+        <>
+          <path d="M2.5 2v12" />
+          <rect x="4.5" y="4" width="8" height="3" rx="0.6" />
+          <rect x="4.5" y="9" width="5" height="3" rx="0.6" />
+        </>
+      )}
+      {kind === 'horizontal-center' && (
+        <>
+          <path d="M8 2v12" />
+          <rect x="3.5" y="4" width="9" height="3" rx="0.6" />
+          <rect x="5" y="9" width="6" height="3" rx="0.6" />
+        </>
+      )}
+      {kind === 'right' && (
+        <>
+          <path d="M13.5 2v12" />
+          <rect x="3.5" y="4" width="8" height="3" rx="0.6" />
+          <rect x="6.5" y="9" width="5" height="3" rx="0.6" />
+        </>
+      )}
+      {kind === 'top' && (
+        <>
+          <path d="M2 2.5h12" />
+          <rect x="4" y="4.5" width="3" height="8" rx="0.6" />
+          <rect x="9" y="4.5" width="3" height="5" rx="0.6" />
+        </>
+      )}
+      {kind === 'vertical-center' && (
+        <>
+          <path d="M2 8h12" />
+          <rect x="4" y="3.5" width="3" height="9" rx="0.6" />
+          <rect x="9" y="5" width="3" height="6" rx="0.6" />
+        </>
+      )}
+      {kind === 'bottom' && (
+        <>
+          <path d="M2 13.5h12" />
+          <rect x="4" y="3.5" width="3" height="8" rx="0.6" />
+          <rect x="9" y="6.5" width="3" height="5" rx="0.6" />
+        </>
+      )}
+      {kind === 'dist-h' && (
+        <>
+          <path d="M2.5 2.5v11M13.5 2.5v11" />
+          <rect x="6.25" y="4.5" width="3.5" height="7" rx="0.6" />
+        </>
+      )}
+      {kind === 'dist-v' && (
+        <>
+          <path d="M2.5 2.5h11M2.5 13.5h11" />
+          <rect x="4.5" y="6.25" width="7" height="3.5" rx="0.6" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
 function LayerProperties({
   project,
   page,
@@ -56,26 +182,47 @@ function LayerProperties({
   const rotation = samplePropertyReadoutAt(layer, 'rotation', time, 'value');
   const scaleAnimated = sampled.hasScaleAnimation;
   const rotationAnimated = sampled.hasRotationAnimation;
+  const motionBypassed = layer.motion?.enabled === false;
   const [aspectLocked, setAspectLocked] = useState(false);
   const patch = (value: LayerPatch) =>
     onCommand({ type: 'layer.patch', pageId: page.id, layerId: layer.id, patch: value });
   const setPosition = (x: number, y: number) =>
     patch(setPropertyValueAt(layer, 'position', { x, y }, time));
   const setSize = (key: 'width' | 'height', raw: number) => {
-    if (!aspectLocked || !Number.isFinite(raw) || raw <= 0 || raw > 20000) {
+    if (
+      !aspectLocked ||
+      !Number.isFinite(raw) ||
+      raw <= 0 ||
+      raw > 20000 ||
+      layer.width <= 0 ||
+      layer.height <= 0
+    ) {
       patch({ [key]: raw });
       return;
     }
-    const factor = Math.min(raw / layer[key], 20000 / Math.max(layer.width, layer.height));
+    const minFactor = 1 / Math.min(layer.width, layer.height);
+    const maxFactor = 20000 / Math.max(layer.width, layer.height);
+    const factor = Math.max(minFactor, Math.min(maxFactor, raw / layer[key]));
     patch({
-      width: Math.min(20000, layer.width * factor),
-      height: Math.min(20000, layer.height * factor),
+      width: round2(Math.max(1, Math.min(20000, layer.width * factor))),
+      height: round2(Math.max(1, Math.min(20000, layer.height * factor))),
     });
   };
-  const setScale = (percent: number) =>
-    patch(setPropertyValueAt(layer, 'scale', { x: percent / 100 }, time));
-  const setRotation = (degrees: number) =>
+  const setScale = (percent: number) => {
+    if (motionBypassed) return;
+    const nextX = Math.max(0.01, Math.min(100, percent / 100));
+    if (layer.motion?.uniformScale === false) {
+      const ratio = sampled.scaleX > 0.001 ? sampled.scaleY / sampled.scaleX : 1;
+      const nextY = Math.max(0.01, Math.min(100, Math.round(nextX * ratio * 10000) / 10000));
+      patch(setPropertyValueAt(layer, 'scale', { x: nextX, y: nextY }, time));
+      return;
+    }
+    patch(setPropertyValueAt(layer, 'scale', { x: nextX }, time));
+  };
+  const setRotation = (degrees: number) => {
+    if (motionBypassed) return;
     patch(setPropertyValueAt(layer, 'rotation', degrees, time));
+  };
   const animationBadge = (
     property: AnimatableProperty,
     animated: boolean,
@@ -96,7 +243,7 @@ function LayerProperties({
         disabled={!onOpenEffect}
         onClick={() => onOpenEffect?.(property)}
       >
-        ⚡
+        <AnimatedBoltIcon />
       </button>
     ) : null;
   return (
@@ -109,8 +256,8 @@ function LayerProperties({
         onChange={(name) => patch({ name })}
       />
       <div className="field-grid ps-layer-static-grid">
-        <label className="ps-static-field">
-          <span>{positionAnimated ? 'X ⚡' : 'X'}</span>
+        <div className="ps-static-field">
+          <span>{positionAnimated ? 'X' : 'X'}</span>
           <ScrubInput
             value={Math.round(position.value)}
             label="X"
@@ -121,9 +268,15 @@ function LayerProperties({
             disabled={readOnly}
             onCommit={(x) => setPosition(x, position.secondaryValue ?? layer.y)}
           />
-        </label>
-        <label className="ps-static-field">
-          <span>{positionAnimated ? 'Y ⚡' : 'Y'}</span>
+          {animationBadge(
+            'position',
+            positionAnimated,
+            'ps-layer-x-animated',
+            '位置已开启关键帧动画',
+          )}
+        </div>
+        <div className="ps-static-field">
+          <span>Y</span>
           <ScrubInput
             value={Math.round(position.secondaryValue ?? layer.y)}
             label="Y"
@@ -134,51 +287,56 @@ function LayerProperties({
             disabled={readOnly}
             onCommit={(y) => setPosition(position.value, y)}
           />
-        </label>
-        <label className="ps-static-field">
-          <span>宽度</span>
-          <ScrubInput
-            value={layer.width}
-            label="宽度"
-            testId="ps-layer-width"
-            decimals={2}
-            min={1}
-            max={20000}
+        </div>
+        <div className="ps-layer-size-row">
+          <div className="ps-static-field">
+            <span>宽度</span>
+            <ScrubInput
+              value={layer.width}
+              label="宽度"
+              testId="ps-layer-width"
+              decimals={2}
+              min={1}
+              max={20000}
+              disabled={readOnly}
+              validateOnCommit
+              onCommit={(value) => setSize('width', value)}
+            />
+          </div>
+          <button
+            type="button"
+            className="ps-layer-aspect-lock"
+            data-testid="ps-layer-aspect-lock"
+            aria-label="等比锁定"
+            aria-pressed={aspectLocked}
+            title={aspectLocked ? '关闭等比锁定' : '等比锁定宽高'}
             disabled={readOnly}
-            validateOnCommit
-            onCommit={(value) => setSize('width', value)}
-          />
-        </label>
-        <button
-          type="button"
-          className="ps-layer-aspect-lock"
-          data-testid="ps-layer-aspect-lock"
-          aria-label="等比锁定"
-          aria-pressed={aspectLocked}
-          title={aspectLocked ? '关闭等比锁定' : '等比锁定宽高'}
-          disabled={readOnly}
-          onClick={() => setAspectLocked((current) => !current)}
+            onClick={() => setAspectLocked((current) => !current)}
+          >
+            <AspectLockIcon locked={aspectLocked} />
+          </button>
+          <div className="ps-static-field">
+            <span>高度</span>
+            <ScrubInput
+              value={layer.height}
+              label="高度"
+              testId="ps-layer-height"
+              decimals={2}
+              min={1}
+              max={20000}
+              disabled={readOnly}
+              validateOnCommit
+              onCommit={(value) => setSize('height', value)}
+            />
+          </div>
+        </div>
+        <div
+          className="ps-static-field"
+          title={motionBypassed ? '运动效果已关闭，请在「效果控件」中重新启用' : undefined}
         >
-          {aspectLocked ? '🔗' : '⛓'}
-        </button>
-        <label className="ps-static-field">
-          <span>高度</span>
-          <ScrubInput
-            value={layer.height}
-            label="高度"
-            testId="ps-layer-height"
-            decimals={2}
-            min={1}
-            max={20000}
-            disabled={readOnly}
-            validateOnCommit
-            onCommit={(value) => setSize('height', value)}
-          />
-        </label>
-        <label className="ps-static-field">
           <span>缩放</span>
           <ScrubInput
-            value={Math.round(scale.value)}
+            value={scale.value}
             label="缩放"
             unit="%"
             testId="ps-layer-scale"
@@ -186,7 +344,7 @@ function LayerProperties({
             min={1}
             max={10000}
             step={1}
-            disabled={readOnly}
+            disabled={readOnly || motionBypassed}
             onCommit={setScale}
           />
           {animationBadge(
@@ -195,8 +353,11 @@ function LayerProperties({
             'ps-layer-scale-animated',
             '缩放已开启关键帧动画',
           )}
-        </label>
-        <label className="ps-static-field">
+        </div>
+        <div
+          className="ps-static-field"
+          title={motionBypassed ? '运动效果已关闭，请在「效果控件」中重新启用' : undefined}
+        >
           <span>旋转</span>
           <ScrubInput
             value={rotation.value}
@@ -207,7 +368,7 @@ function LayerProperties({
             min={-3600}
             max={3600}
             step={1}
-            disabled={readOnly}
+            disabled={readOnly || motionBypassed}
             onCommit={setRotation}
           />
           {animationBadge(
@@ -216,7 +377,7 @@ function LayerProperties({
             'ps-layer-rotation-animated',
             '旋转已开启关键帧动画',
           )}
-        </label>
+        </div>
       </div>
       {positionAnimated && (
         <button
@@ -769,7 +930,7 @@ export function LayersPanel({
         }
       />
       <div className="ps-arrange" data-testid="ps-layer-arrange" role="group" aria-label="静态排版">
-        <div className="ps-arrange-row">
+        <div className="ps-arrange-align-row">
           <button
             type="button"
             data-testid="arrange-align-left"
@@ -778,7 +939,7 @@ export function LayersPanel({
             disabled={!canArrange}
             onClick={() => arrangeAlign('left')}
           >
-            左对齐
+            <ArrangeIcon kind="left" />
           </button>
           <button
             type="button"
@@ -788,7 +949,7 @@ export function LayersPanel({
             disabled={!canArrange}
             onClick={() => arrangeAlign('horizontal-center')}
           >
-            水平居中
+            <ArrangeIcon kind="horizontal-center" />
           </button>
           <button
             type="button"
@@ -798,7 +959,7 @@ export function LayersPanel({
             disabled={!canArrange}
             onClick={() => arrangeAlign('right')}
           >
-            右对齐
+            <ArrangeIcon kind="right" />
           </button>
           <button
             type="button"
@@ -808,7 +969,7 @@ export function LayersPanel({
             disabled={!canArrange}
             onClick={() => arrangeAlign('top')}
           >
-            顶对齐
+            <ArrangeIcon kind="top" />
           </button>
           <button
             type="button"
@@ -818,7 +979,7 @@ export function LayersPanel({
             disabled={!canArrange}
             onClick={() => arrangeAlign('vertical-center')}
           >
-            垂直居中
+            <ArrangeIcon kind="vertical-center" />
           </button>
           <button
             type="button"
@@ -828,19 +989,7 @@ export function LayersPanel({
             disabled={!canArrange}
             onClick={() => arrangeAlign('bottom')}
           >
-            底对齐
-          </button>
-        </div>
-        <div className="ps-arrange-row">
-          <button
-            type="button"
-            data-testid="arrange-align-to-canvas"
-            aria-pressed={alignToCanvas}
-            title="多选时以画板而非所选联合包围盒为基准"
-            disabled={ids.length < 2}
-            onClick={() => setAlignToCanvas((current) => !current)}
-          >
-            对齐画板
+            <ArrangeIcon kind="bottom" />
           </button>
           <button
             type="button"
@@ -850,7 +999,7 @@ export function LayersPanel({
             disabled={!canDistribute}
             onClick={() => arrangeDistribute('horizontal')}
           >
-            水平等距
+            <ArrangeIcon kind="dist-h" />
           </button>
           <button
             type="button"
@@ -860,7 +1009,20 @@ export function LayersPanel({
             disabled={!canDistribute}
             onClick={() => arrangeDistribute('vertical')}
           >
-            垂直等距
+            <ArrangeIcon kind="dist-v" />
+          </button>
+        </div>
+        <div className="ps-arrange-ops-row">
+          <button
+            type="button"
+            data-testid="arrange-align-to-canvas"
+            aria-label="对齐画板"
+            aria-pressed={alignToCanvas}
+            title="多选时以画板而非所选联合包围盒为基准"
+            disabled={arrangeTargets.length < 2}
+            onClick={() => setAlignToCanvas((current) => !current)}
+          >
+            画板
           </button>
           <button
             type="button"
@@ -887,20 +1049,22 @@ export function LayersPanel({
             data-testid="arrange-flip-x"
             title="水平翻转：围绕各自轴点镜像"
             aria-label="水平翻转"
+            aria-pressed={Boolean(primary?.flipX)}
             disabled={!canArrange}
             onClick={() => arrangeFlip('horizontal')}
           >
-            水平翻转
+            水翻
           </button>
           <button
             type="button"
             data-testid="arrange-flip-y"
             title="垂直翻转：围绕各自轴点镜像"
             aria-label="垂直翻转"
+            aria-pressed={Boolean(primary?.flipY)}
             disabled={!canArrange}
             onClick={() => arrangeFlip('vertical')}
           >
-            垂直翻转
+            垂翻
           </button>
         </div>
       </div>
@@ -924,6 +1088,7 @@ export function LayersPanel({
         </div>
       ) : primary ? (
         <LayerProperties
+          key={primary.id}
           project={project}
           page={page}
           layer={primary}

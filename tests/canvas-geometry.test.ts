@@ -1044,3 +1044,92 @@ test('solveStaticResize prefers the dominant axis when aspect candidates tie on 
   assert.equal(result.guides[0].orientation, 'vertical');
   near(result.guides[0].at, 597);
 });
+
+test('solveStaticResize rejects cross-axis projections that jump a slightly rotated handle far past threshold', () => {
+  const layer = makeLayer({
+    x: 100,
+    y: 210,
+    width: 400,
+    height: 300,
+    motion: {
+      enabled: true,
+      delay: 0,
+      duration: 1,
+      staticAngle: 1,
+      translate: [],
+      scale: [],
+      rotation: [],
+    },
+  });
+  const frame = computeLayerFrame(layer, 0);
+  // Horizontal page center line y=360 sits within 4px of the slightly rotated east handle.
+  const targets: SnapTargets = {
+    vertical: [],
+    horizontal: [{ at: 360, from: 0, to: 1280, priority: 0, source: 'page' }],
+  };
+  const result = solveStaticResize(layer, 0, 'e', frame.handles.e, {
+    keepAspect: false,
+    snapTargets: targets,
+    snapThresholdPage: 12,
+  });
+  near(result.patch.width!, 400, 0.5);
+  assert.equal(result.guides.length, 0);
+});
+
+test('solveStaticResize keepAspect preserves an exact distance=0 high-priority guide and breaks non-zero ties by dominant axis', () => {
+  const exactTargets: SnapTargets = {
+    vertical: [{ at: 597, from: 0, to: 720, priority: 1, source: 'layer' }],
+    horizontal: [
+      { at: 571.25, from: 0, to: 1280, priority: 0, source: 'guide', guideId: 'g-exact' },
+    ],
+  };
+  const exact = solveStaticResize(
+    makeLayer(),
+    0,
+    'se',
+    { x: 595, y: 505 },
+    { keepAspect: true, snapTargets: exactTargets, snapThresholdPage: 20 },
+  );
+  near(exact.patch.width!, 495);
+  near(exact.patch.height!, 371.25);
+  assert.equal(exact.guides.length, 1);
+  assert.equal(exact.guides[0].guideId, 'g-exact');
+
+  const tieTargets: SnapTargets = {
+    vertical: [{ at: 597, from: 0, to: 720, priority: 1, source: 'layer' }],
+    horizontal: [{ at: 571.5, from: 0, to: 1280, priority: 1, source: 'layer' }],
+  };
+  const tie = solveStaticResize(
+    makeLayer(),
+    0,
+    'se',
+    { x: 595, y: 505 },
+    { keepAspect: true, snapTargets: tieTargets, snapThresholdPage: 20 },
+  );
+  near(tie.patch.width!, 497);
+  assert.equal(tie.guides[0].orientation, 'vertical');
+});
+
+test('computeRotationHandlePage stays outside a flipY layer and resize snap spans remain ordered', () => {
+  const flipped = makeLayer({ flipY: true });
+  const frame = computeLayerFrame(flipped, 0);
+  const rotatePt = computeRotationHandlePage(frame, 1, 24);
+  // flipY puts handles.n at the bottom edge (y=500); the handle must extend downward outside (y=524).
+  near(frame.handles.n.y, 500);
+  near(rotatePt.y, 524);
+
+  const targets: SnapTargets = {
+    vertical: [{ at: 500, from: 400, to: 450, priority: 1, source: 'layer' }],
+    horizontal: [],
+  };
+  const resized = solveStaticResize(
+    flipped,
+    0,
+    'e',
+    { x: 498, y: 350 },
+    { keepAspect: false, snapTargets: targets, snapThresholdPage: 10 },
+  );
+  assert.equal(resized.guides.length, 1);
+  assert.ok(resized.guides[0].from <= 200);
+  assert.ok(resized.guides[0].to >= 500);
+});

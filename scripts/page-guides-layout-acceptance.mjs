@@ -314,12 +314,30 @@ try {
   await enterOriginal();
   await checkGuide('x', 402);
 
-  const from = await point(mover.x + 55, mover.y + 30);
-  const raw = await point(396 + 55, mover.y + 30);
+  async function waitStableScene() {
+    let previous = null;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const current = await scene.boundingBox();
+      if (
+        current &&
+        previous &&
+        Math.abs(current.x - previous.x) < 0.5 &&
+        Math.abs(current.y - previous.y) < 0.5 &&
+        Math.abs(current.width - previous.width) < 0.5
+      ) {
+        return;
+      }
+      previous = current;
+      await page.waitForTimeout(40);
+    }
+  }
   async function dragMover(modifier) {
     // At fit zoom the small fixture layer's centre is also its active pivot hit area.
+    await waitStableScene();
     const empty = await point(700, 600);
     await page.mouse.click(empty.x, empty.y);
+    const from = await point(mover.x + 55, mover.y + 30);
+    const raw = await point(396 + 55, mover.y + 30);
     await drag(from, raw, modifier);
   }
   await dragMover();
@@ -461,6 +479,13 @@ try {
   const originalBox = await editorMirror.boundingBox();
   const renderScale = (await scene.boundingBox()).width / fixture.width;
   await page.getByTestId('arrange-flip-x').click();
+  await waitForPredicate(
+    page,
+    () =>
+      document.querySelector('[data-testid="arrange-flip-x"]')?.getAttribute('aria-pressed') ===
+      'true',
+  );
+  assert.equal(await page.getByTestId('ps-layer-scale').inputValue(), '100');
   expectColors(await sampleColors(page, editorMirror), [
     colors[1],
     colors[0],
@@ -475,6 +500,12 @@ try {
   );
   closeTo(xFlippedBox.y, originalBox.y, 0.2);
   await page.getByTestId('arrange-flip-y').click();
+  await waitForPredicate(
+    page,
+    () =>
+      document.querySelector('[data-testid="arrange-flip-y"]')?.getAttribute('aria-pressed') ===
+      'true',
+  );
   const mirrored = [...colors].reverse();
   expectColors(await sampleColors(page, editorMirror), mirrored);
   const flippedBox = await editorMirror.boundingBox();

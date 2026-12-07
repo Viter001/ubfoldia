@@ -419,35 +419,47 @@
   }
 }
 
-/* M2.2 static arrangement toolbar + scrub inputs (kept compact for the 44px
-   toolbar strip: two wrapping rows of text buttons). */
+/* M2.2 static arrangement toolbar + scrub inputs: 2 clean rows (8 icon buttons
+   for align/distribute + 5 compact text buttons for canvas/fit/flip). */
 .ps-arrange {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 6px 4px;
+  gap: 4px;
+  padding: 6px 2px;
   border-top: 1px solid var(--border);
 }
 
-.ps-arrange-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
+.ps-arrange-align-row {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.ps-arrange-ops-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
 }
 
 .ps-arrange button {
-  padding: 2px 5px;
+  height: 22px;
+  padding: 0 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 10px;
-  line-height: 1.4;
+  line-height: 1;
   color: var(--text);
-  background: var(--panel-2, transparent);
+  background: var(--panel-2, var(--input-bg));
   border: 1px solid var(--border);
-  border-radius: 2px;
+  border-radius: 3px;
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .ps-arrange button:hover:not(:disabled) {
   border-color: var(--accent-border);
+  color: var(--accent);
 }
 
 .ps-arrange button[aria-pressed='true'] {
@@ -457,19 +469,29 @@
 }
 
 .ps-arrange button:disabled {
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: default;
 }
 
 .ps-layer-static-grid {
+  display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 6px;
+  align-items: center;
+}
+
+.ps-layer-size-row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 22px minmax(0, 1fr);
+  gap: 4px;
   align-items: center;
 }
 
 .ps-static-field {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
   font-size: 10px;
 }
@@ -483,6 +505,29 @@
 .ps-static-field .effects-scrub {
   min-width: 0;
   flex: 1;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 5px;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  transition: border-color 120ms ease;
+}
+
+.ps-static-field .effects-scrub:hover {
+  border-color: var(--accent-border);
+}
+
+.ps-static-field .effects-scrub:focus-within {
+  border-color: var(--accent);
+}
+
+.ps-static-field .effects-scrub-input {
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  padding: 0;
 }
 
 .ps-static-field .effects-scrub-input[type='number'] {
@@ -494,16 +539,21 @@
 }
 
 .ps-layer-aspect-lock {
-  align-self: center;
-  width: 20px;
-  height: 20px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
   padding: 0;
-  font-size: 10px;
-  line-height: 1;
   color: var(--muted);
-  background: transparent;
+  background: var(--input-bg);
   border: 1px solid var(--border);
-  border-radius: 2px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.ps-layer-aspect-lock:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  color: var(--accent);
 }
 
 .ps-layer-aspect-lock[aria-pressed='true'] {

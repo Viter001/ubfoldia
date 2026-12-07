@@ -82,8 +82,14 @@ export function visibleCanvasGrid(
     0,
     viewportHeight,
   );
+  // Avoid turning tiny grids at low zoom into a solid grey sheet: step up by
+  // powers of 2 until adjacent rendered lines stay at least 6px apart on screen.
+  let renderSize = size;
+  while (renderSize > 0 && renderSize * scale < 6 && renderSize < Math.max(width, height)) {
+    renderSize *= 2;
+  }
   const segments: CanvasGridSegment[] = [];
-  for (const at of gridLinePositions(width, size)) {
+  for (const at of gridLinePositions(width, renderSize)) {
     if (segments.length >= MAX_GRID_SEGMENTS) break;
     if (at < leftPage - 0.01 || at > rightPage + 0.01) continue;
     const x = pageToScreen(view, { x: at, y: 0 }).x;
@@ -93,10 +99,10 @@ export function visibleCanvasGrid(
       y1: topScreen,
       x2: x,
       y2: bottomScreen,
-      major: isMajorGridIndex(at, size),
+      major: isMajorGridIndex(at, renderSize),
     });
   }
-  for (const at of gridLinePositions(height, size)) {
+  for (const at of gridLinePositions(height, renderSize)) {
     if (segments.length >= MAX_GRID_SEGMENTS) break;
     if (at < topPage - 0.01 || at > bottomPage + 0.01) continue;
     const y = pageToScreen(view, { x: 0, y: at }).y;
@@ -106,7 +112,7 @@ export function visibleCanvasGrid(
       y1: y,
       x2: rightScreen,
       y2: y,
-      major: isMajorGridIndex(at, size),
+      major: isMajorGridIndex(at, renderSize),
     });
   }
   return segments;
@@ -194,12 +200,25 @@ function rulerTicksFor(view: CanvasViewportTransform, axis: GuideAxis): RulerTic
     axis === 'x'
       ? Math.max(0, finite(view.viewportWidth))
       : Math.max(0, finite(view.viewportHeight));
-  if (span <= 0) return [];
-  const start = -origin / scale;
-  const end = start + span / scale;
+  if (span <= CANVAS_RULER_SIZE) return [];
+  // Clip ticks behind the 20x20 corner block so labels never get sliced in half.
+  const start = (CANVAS_RULER_SIZE - origin) / scale;
+  const end = (span - origin) / scale;
   const ticks: RulerTick[] = [];
   const firstIndex = Math.ceil(start / step);
   const lastIndex = Math.floor(end / step);
+  // Populate every major numbered tick first so minor ticks can never starve labels.
+  for (let index = firstIndex; index <= lastIndex && ticks.length < MAX_RULER_TICKS; index += 1) {
+    const at = round2(index * step);
+    const screen = origin + at * scale;
+    if (screen < CANVAS_RULER_SIZE + 2) continue;
+    ticks.push({
+      at,
+      screen,
+      major: true,
+      label: String(Math.round(at)),
+    });
+  }
   const minorStep = step / 5;
   const showMinor = minorStep * scale >= MIN_MINOR_TICK_PX;
   if (showMinor) {
@@ -208,17 +227,10 @@ function rulerTicksFor(view: CanvasViewportTransform, axis: GuideAxis): RulerTic
     for (let index = firstMinor; index <= lastMinor && ticks.length < MAX_RULER_TICKS; index += 1) {
       const at = round2(index * minorStep);
       if (Math.abs(at / step - Math.round(at / step)) < 1e-6) continue;
-      ticks.push({ at, screen: origin + at * scale, major: false, label: '' });
+      const screen = origin + at * scale;
+      if (screen < CANVAS_RULER_SIZE) continue;
+      ticks.push({ at, screen, major: false, label: '' });
     }
-  }
-  for (let index = firstIndex; index <= lastIndex && ticks.length < MAX_RULER_TICKS; index += 1) {
-    const at = round2(index * step);
-    ticks.push({
-      at,
-      screen: origin + at * scale,
-      major: true,
-      label: String(Math.round(at)),
-    });
   }
   return ticks;
 }
@@ -301,6 +313,7 @@ export function CanvasMenu({
   title,
   open,
   onOpenChange,
+  onBeforeClose,
   menuLabel,
   triggerClassName,
   children,
@@ -311,6 +324,7 @@ export function CanvasMenu({
   title?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onBeforeClose?: () => void;
   menuLabel?: string;
   triggerClassName?: string;
   children: React.ReactNode;
@@ -325,21 +339,22 @@ export function CanvasMenu({
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (target && rootRef.current?.contains(target)) return;
+      onBeforeClose?.();
       onOpenChange(false);
     };
     window.addEventListener('pointerdown', onPointerDown);
     return () => window.removeEventListener('pointerdown', onPointerDown);
-  }, [open, onOpenChange]);
+  }, [open, onOpenChange, onBeforeClose]);
 
   useEffect(() => {
     if (!open || !pendingFocusFirstRef.current) return;
     pendingFocusFirstRef.current = false;
-    popoverRef.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus();
+    popoverRef.current?.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled)')?.focus();
   }, [open]);
 
   function menuItems(): HTMLElement[] {
     return Array.from(
-      popoverRef.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? [],
+      popoverRef.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? [],
     );
   }
 
@@ -439,6 +454,8 @@ type GuideDrag = {
 export type CanvasGuidesOverlayProps = {
   /** Changes whenever the page (or project) changes; cancels a live gesture. */
   pageKey: string;
+  /** Optional token (e.g. tool/playing state) whose change aborts guide drags. */
+  cancelToken?: string;
   pageWidth: number;
   pageHeight: number;
   view: CanvasViewportTransform;
@@ -456,6 +473,7 @@ export type CanvasGuidesOverlayProps = {
  */
 export function CanvasGuidesOverlay({
   pageKey,
+  cancelToken,
   pageWidth,
   pageHeight,
   view,
@@ -469,6 +487,8 @@ export function CanvasGuidesOverlay({
   const horizontalMarkerRef = useRef<HTMLDivElement>(null);
   const verticalMarkerRef = useRef<HTMLDivElement>(null);
   const cancelDragRef = useRef<(() => void) | null>(null);
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const [drag, setDrag] = useState<GuideDrag | null>(null);
   const [readout, setReadout] = useState<{ text: string; x: number; y: number } | null>(null);
   const [editing, setEditing] = useState<{ id: string; axis: GuideAxis; draft: string } | null>(
@@ -486,13 +506,27 @@ export function CanvasGuidesOverlay({
     [preferences.gridVisible, preferences.gridSize, view, pageWidth, pageHeight],
   );
 
+  const horizontalTicks = useMemo(
+    () => (preferences.rulerVisible ? rulerTicksFor(view, 'x') : []),
+    [preferences.rulerVisible, view],
+  );
+
+  const verticalTicks = useMemo(
+    () => (preferences.rulerVisible ? rulerTicksFor(view, 'y') : []),
+    [preferences.rulerVisible, view],
+  );
+
   const composition = useMemo(() => {
     if (preferences.compositionMode === 'off') return null;
     const lines = compositionGuideLines(preferences.compositionMode, pageWidth, pageHeight);
-    const top = pageToScreen(view, { x: 0, y: 0 }).y;
-    const bottom = pageToScreen(view, { x: 0, y: pageHeight }).y;
-    const left = pageToScreen(view, { x: 0, y: 0 }).x;
-    const right = pageToScreen(view, { x: pageWidth, y: 0 }).x;
+    const isSafe =
+      preferences.compositionMode === 'safe' &&
+      lines.vertical.length === 2 &&
+      lines.horizontal.length === 2;
+    const top = pageToScreen(view, { x: 0, y: isSafe ? lines.horizontal[0] : 0 }).y;
+    const bottom = pageToScreen(view, { x: 0, y: isSafe ? lines.horizontal[1] : pageHeight }).y;
+    const left = pageToScreen(view, { x: isSafe ? lines.vertical[0] : 0, y: 0 }).x;
+    const right = pageToScreen(view, { x: isSafe ? lines.vertical[1] : pageWidth, y: 0 }).x;
     return { ...lines, top, bottom, left, right };
   }, [preferences.compositionMode, pageWidth, pageHeight, view]);
 
@@ -501,6 +535,10 @@ export function CanvasGuidesOverlay({
     setEditing(null);
     return () => cancelDragRef.current?.();
   }, [pageKey]);
+
+  useEffect(() => {
+    if (cancelToken !== undefined) cancelDragRef.current?.();
+  }, [cancelToken]);
 
   useEffect(() => {
     const onBlur = () => cancelDragRef.current?.();
@@ -524,10 +562,13 @@ export function CanvasGuidesOverlay({
       if (!rect) return;
       const x = event.clientX - rect.left;
       const y = event.clientY - rect.top;
+      const inside = x >= 0 && y >= 0 && x <= rect.width && y <= rect.height;
       if (horizontalMarkerRef.current) {
+        horizontalMarkerRef.current.style.opacity = inside && x >= CANVAS_RULER_SIZE ? '' : '0';
         horizontalMarkerRef.current.style.transform = 'translateX(' + x + 'px)';
       }
       if (verticalMarkerRef.current) {
+        verticalMarkerRef.current.style.opacity = inside && y >= CANVAS_RULER_SIZE ? '' : '0';
         verticalMarkerRef.current.style.transform = 'translateY(' + y + 'px)';
       }
     };
@@ -538,7 +579,7 @@ export function CanvasGuidesOverlay({
   function pagePositionAt(axis: GuideAxis, clientX: number, clientY: number): number {
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return 0;
-    const page = screenToPage(view, { x: clientX - rect.left, y: clientY - rect.top });
+    const page = screenToPage(viewRef.current, { x: clientX - rect.left, y: clientY - rect.top });
     return axis === 'x' ? page.x : page.y;
   }
 
@@ -900,7 +941,7 @@ export function CanvasGuidesOverlay({
             onPointerDown={(event) => beginNew(event, 'y')}
           >
             <svg width={viewportWidth} height={CANVAS_RULER_SIZE} aria-hidden="true">
-              {rulerTicksFor(view, 'x').map((tick) => (
+              {horizontalTicks.map((tick) => (
                 <g key={'tick-' + tick.at} transform={'translate(' + tick.screen + ', 0)'}>
                   <line
                     x1={0}
@@ -927,7 +968,7 @@ export function CanvasGuidesOverlay({
             onPointerDown={(event) => beginNew(event, 'x')}
           >
             <svg width={CANVAS_RULER_SIZE} height={viewportHeight} aria-hidden="true">
-              {rulerTicksFor(view, 'y').map((tick) => (
+              {verticalTicks.map((tick) => (
                 <g key={'tick-' + tick.at} transform={'translate(0, ' + tick.screen + ')'}>
                   <line
                     x1={tick.major ? 12 : 15}

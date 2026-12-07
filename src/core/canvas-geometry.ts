@@ -427,6 +427,17 @@ export function computeRotationHandlePage(
 ): Point2D {
   const scale = Math.max(0.05, finiteNumber(effectiveScale, 0.05));
   const distance = offsetScreenPx / scale;
+  // Derive the outward normal directly from the actual rendered north/south
+  // handles so vertical flips (flipY) always project outside the flipped box.
+  const vx = frame.handles.n.x - frame.handles.s.x;
+  const vy = frame.handles.n.y - frame.handles.s.y;
+  const len = Math.hypot(vx, vy);
+  if (len > 1e-6) {
+    return {
+      x: frame.handles.n.x + (vx / len) * distance,
+      y: frame.handles.n.y + (vy / len) * distance,
+    };
+  }
   const rad = (frame.sampled.angle * Math.PI) / 180;
   const flip = frame.sampled.scaleY < 0 ? -1 : 1;
   return {
@@ -835,6 +846,7 @@ export function solveStaticResize(
     const current = handleAt(nextW, nextH);
     const feed = (
       list: SizeCandidate[],
+      kind: 'w' | 'h',
       lines: readonly SnapLine[],
       axis: 'x' | 'y',
       delta: number,
@@ -847,12 +859,19 @@ export function solveStaticResize(
         if (!Number.isFinite(size) || size < minSize) continue;
         const distance = Math.abs(line.at - currentCoord);
         if (distance > threshold + 1e-9) continue;
+        // Reject cross-axis projections whose small sin/cos denominator would
+        // jump the dragged handle farther than the snap threshold in 2D.
+        const nextHandle = kind === 'w' ? handleAt(size, nextH) : handleAt(nextW, size);
+        if (Math.hypot(nextHandle.x - current.x, nextHandle.y - current.y) > threshold + 1e-9) {
+          continue;
+        }
         list.push({ size, line, axis, distance });
       }
     };
     if (movesX) {
       feed(
         widthCandidates,
+        'w',
         targets.vertical,
         'x',
         deltaW.x,
@@ -861,6 +880,7 @@ export function solveStaticResize(
       );
       feed(
         widthCandidates,
+        'w',
         targets.horizontal,
         'y',
         deltaW.y,
@@ -871,6 +891,7 @@ export function solveStaticResize(
     if (movesY) {
       feed(
         heightCandidates,
+        'h',
         targets.horizontal,
         'y',
         deltaH.y,
@@ -879,6 +900,7 @@ export function solveStaticResize(
       );
       feed(
         heightCandidates,
+        'h',
         targets.vertical,
         'x',
         deltaH.x,
@@ -894,60 +916,42 @@ export function solveStaticResize(
       return candidate.distance < best.distance;
     };
     if (keepAspect) {
-      // Proportional drags couple width and height, so both are solved
-      // together: a page-space line on either axis can be reached by scaling
-      // the width (height = width / ratio) or the height (width = height *
-      // ratio). Unrotated behaviour is unchanged; rotated edges now project
-      // onto the same priority/dominant-axis/distance order.
+      // Proportional drags move along one coupled ray (height = width / ratio).
+      // Solve each vertical and horizontal line once, keep exact distance === 0
+      // hits, and guard 2D handle travel against near-parallel denominators.
       type AspectCandidate = {
         width: number;
         height: number;
         line: SnapLine;
         axis: 'x' | 'y';
         distance: number;
-        primary: 'x' | 'y';
       };
       const candidates: AspectCandidate[] = [];
       const currentPoint = handleAt(nextW, nextH);
-      const collect = (primary: 'x' | 'y') => {
-        for (const [lineAxis, lines] of [
-          ['x', targets.vertical],
-          ['y', targets.horizontal],
-        ] as const) {
-          for (const line of lines) {
-            let width: number;
-            let height: number;
-            if (primary === 'x') {
-              const denominator = deltaW[lineAxis] + deltaH[lineAxis] / ratio;
-              if (Math.abs(denominator) < 1e-9) continue;
-              width = (line.at - anchorPage[lineAxis]) / denominator;
-              height = width / ratio;
-            } else {
-              const denominator = deltaW[lineAxis] * ratio + deltaH[lineAxis];
-              if (Math.abs(denominator) < 1e-9) continue;
-              height = (line.at - anchorPage[lineAxis]) / denominator;
-              width = height * ratio;
-            }
-            if (!(width >= minSize) || !(height >= minSize)) continue;
-            // A candidate that does not change its primary parameter is the
-            // other family's solution in disguise; keeping it would let a
-            // rotated cross-axis alias steal an unrotated dominant-axis tie.
-            if (
-              (primary === 'x' && Math.abs(width - nextW) < 1e-6) ||
-              (primary === 'y' && Math.abs(height - nextH) < 1e-6)
-            )
-              continue;
-            const distance = Math.abs(
-              line.at - (lineAxis === 'x' ? currentPoint.x : currentPoint.y),
-            );
-            if (distance > threshold + 1e-9) continue;
-            candidates.push({ width, height, line, axis: lineAxis, distance, primary });
+      for (const [lineAxis, lines] of [
+        ['x', targets.vertical],
+        ['y', targets.horizontal],
+      ] as const) {
+        const denominator = deltaW[lineAxis] + deltaH[lineAxis] / ratio;
+        if (Math.abs(denominator) < 1e-9) continue;
+        for (const line of lines) {
+          const width = (line.at - anchorPage[lineAxis]) / denominator;
+          const height = width / ratio;
+          if (!(width >= minSize) || !(height >= minSize)) continue;
+          const distance = Math.abs(line.at - (lineAxis === 'x' ? currentPoint.x : currentPoint.y));
+          if (distance > threshold + 1e-9) continue;
+          const nextHandle = handleAt(width, height);
+          if (
+            Math.hypot(nextHandle.x - currentPoint.x, nextHandle.y - currentPoint.y) >
+            threshold + 1e-9
+          ) {
+            continue;
           }
+          candidates.push({ width, height, line, axis: lineAxis, distance });
         }
-      };
-      collect('x');
-      collect('y');
+      }
       let chosen: AspectCandidate | null = null;
+      const preferredAxis: 'x' | 'y' = dominantX ? 'x' : 'y';
       for (const candidate of candidates) {
         if (!chosen) {
           chosen = candidate;
@@ -959,8 +963,8 @@ export function solveStaticResize(
           if (candidatePriority < chosenPriority) chosen = candidate;
           continue;
         }
-        const candidatePrimary = candidate.primary === (dominantX ? 'x' : 'y');
-        const chosenPrimary = chosen.primary === (dominantX ? 'x' : 'y');
+        const candidatePrimary = candidate.axis === preferredAxis;
+        const chosenPrimary = chosen.axis === preferredAxis;
         if (candidatePrimary !== chosenPrimary) {
           if (candidatePrimary) chosen = candidate;
           continue;
@@ -970,7 +974,7 @@ export function solveStaticResize(
       if (chosen) {
         nextW = chosen.width;
         nextH = chosen.height;
-        if (chosen.primary === 'x') snappedW = { line: chosen.line, axis: chosen.axis };
+        if (chosen.axis === 'x') snappedW = { line: chosen.line, axis: chosen.axis };
         else snappedH = { line: chosen.line, axis: chosen.axis };
       }
     } else if (corner) {
@@ -1017,33 +1021,36 @@ export function solveStaticResize(
     }
   }
 
-  const boxLeft = movesX
-    ? movesLeft
-      ? anchorPage.x - nextW * scaleX
-      : anchorPage.x
-    : anchorPage.x - (layer.width * scaleX) / 2;
-  const boxRight = movesX ? boxLeft + nextW * scaleX : boxLeft + layer.width * scaleX;
-  const boxTop = movesY
-    ? movesTop
-      ? anchorPage.y - nextH * scaleY
-      : anchorPage.y
-    : anchorPage.y - (layer.height * scaleY) / 2;
-  const boxBottom = movesY ? boxTop + nextH * scaleY : boxTop + layer.height * scaleY;
-  const snappedPoint = (() => {
-    const rad = (sampled.angle * Math.PI) / 180;
-    const cos = Math.cos(rad);
-    const sin = Math.sin(rad);
-    return {
-      x:
-        anchorPage.x +
-        (movesX ? signX * scaleX * cos * nextW : 0) +
-        (movesY ? -signY * scaleY * sin * nextH : 0),
-      y:
-        anchorPage.y +
-        (movesX ? signX * scaleX * sin * nextW : 0) +
-        (movesY ? signY * scaleY * cos * nextH : 0),
-    };
-  })();
+  const rad = (sampled.angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const offsetX = (anchor.x - layer.pivot.x) * nextW * scaleX;
+  const offsetY = (anchor.y - layer.pivot.y) * nextH * scaleY;
+  const rotatedX = offsetX * cos - offsetY * sin;
+  const rotatedY = offsetX * sin + offsetY * cos;
+  const nextX = anchorPage.x - sampled.x - layer.pivot.x * nextW - rotatedX;
+  const nextY = anchorPage.y - sampled.y - layer.pivot.y * nextH - rotatedY;
+
+  // Compute the post-resize visual AABB so snap guide spans stay accurate under
+  // both flipX/flipY negative scales and arbitrary rotations.
+  const nextFrame = computeLayerFrame(
+    { ...layer, x: nextX, y: nextY, width: nextW, height: nextH },
+    pageTime,
+  );
+  const boxLeft = nextFrame.aabb.x;
+  const boxRight = nextFrame.aabb.x + nextFrame.aabb.width;
+  const boxTop = nextFrame.aabb.y;
+  const boxBottom = nextFrame.aabb.y + nextFrame.aabb.height;
+  const snappedPoint = {
+    x:
+      anchorPage.x +
+      (movesX ? signX * scaleX * cos * nextW : 0) +
+      (movesY ? -signY * scaleY * sin * nextH : 0),
+    y:
+      anchorPage.y +
+      (movesX ? signX * scaleX * sin * nextW : 0) +
+      (movesY ? signY * scaleY * cos * nextH : 0),
+  };
   const pushGuide = (snapped: { line: SnapLine; axis: 'x' | 'y' }, point: Point2D): void => {
     const coordinate = snapped.axis === 'x' ? point.x : point.y;
     if (Math.abs(coordinate - snapped.line.at) > 1e-6) return;
@@ -1068,15 +1075,6 @@ export function solveStaticResize(
   if (snappedW) pushGuide(snappedW, snappedPoint);
   if (snappedH) pushGuide(snappedH, snappedPoint);
 
-  const rad = (sampled.angle * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const offsetX = (anchor.x - layer.pivot.x) * nextW * scaleX;
-  const offsetY = (anchor.y - layer.pivot.y) * nextH * scaleY;
-  const rotatedX = offsetX * cos - offsetY * sin;
-  const rotatedY = offsetX * sin + offsetY * cos;
-  const nextX = anchorPage.x - sampled.x - layer.pivot.x * nextW - rotatedX;
-  const nextY = anchorPage.y - sampled.y - layer.pivot.y * nextH - rotatedY;
   return {
     patch: {
       x: round2(nextX),

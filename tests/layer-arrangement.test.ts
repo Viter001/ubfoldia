@@ -353,3 +353,28 @@ test('mirrored static resize pins the opposite edge through the signed scale', (
   near(after.handles.w.y, before.handles.w.y, 0.03);
   near(result.patch.width!, 220, 0.05);
 });
+
+test('fitLayerPatches is idempotent on rotated layers and distributeLayerPatches keeps overlapping layers inside bounds', () => {
+  const rotated = makeLayer({
+    x: 120,
+    y: 80,
+    width: 300,
+    height: 180,
+    motion: motion({ staticAngle: 27 }),
+  });
+  const first = fitLayerPatches([rotated], 'contain', PAGE_WIDTH, PAGE_HEIGHT, 0);
+  assert.equal(first.length, 1);
+  const fitted = apply(rotated, first[0].patch);
+  const second = fitLayerPatches([fitted], 'contain', PAGE_WIDTH, PAGE_HEIGHT, 0);
+  assert.deepEqual(second, []);
+
+  const wide = makeLayer({ id: 'w', x: 0, y: 50, width: 500, height: 80 });
+  const mid = makeLayer({ id: 'm', x: 100, y: 50, width: 50, height: 80 });
+  const right = makeLayer({ id: 'r', x: 200, y: 50, width: 100, height: 80 });
+  const distUpdates = distributeLayerPatches([wide, mid, right], 'horizontal', 0);
+  const map = new Map(distUpdates.map((u) => [u.layerId, u.patch]));
+  for (const item of [wide, mid, right]) {
+    const next = apply(item, map.get(item.id) ?? {});
+    assert.ok(next.x >= 0 && next.x + next.width <= 500);
+  }
+});

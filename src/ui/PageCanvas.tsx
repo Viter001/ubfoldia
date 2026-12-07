@@ -20,6 +20,7 @@ import {
   pageToScreen,
   sampleMotionPath,
   screenToPage,
+  signedLayerScale,
   solveAnimatedScale,
   solveCropDrag,
   solvePivotDrag,
@@ -95,8 +96,15 @@ const HANDLE_BASE_ANGLE: Record<ResizeHandleId, number> = {
   ne: 315,
 };
 
-function cursorForHandle(handle: ResizeHandleId, angleDeg: number): string {
-  const total = (((HANDLE_BASE_ANGLE[handle] + angleDeg) % 180) + 180) % 180;
+function cursorForHandle(
+  handle: ResizeHandleId,
+  angleDeg: number,
+  flipX?: boolean,
+  flipY?: boolean,
+): string {
+  const oddFlip = Boolean(flipX) !== Boolean(flipY);
+  const base = oddFlip ? (360 - HANDLE_BASE_ANGLE[handle]) % 360 : HANDLE_BASE_ANGLE[handle];
+  const total = (((base + angleDeg) % 180) + 180) % 180;
   if (total < 22.5 || total >= 157.5) return 'ew-resize';
   if (total < 67.5) return 'nwse-resize';
   if (total < 112.5) return 'ns-resize';
@@ -178,9 +186,14 @@ export function PageCanvas({
   const [guidePreferences, setGuidePreferences] = useState<CanvasGuidePreferences>(
     loadCanvasGuidePreferences,
   );
-  const [guideLines, setGuideLines] = useState<CanvasGuide[]>(() =>
-    loadCanvasGuides(project.id, page.id),
-  );
+  const [arrangementTarget, setArrangementTarget] = useState<'selection' | 'canvas'>('selection');
+  const guidePageKey = project.id + ':' + page.id;
+  const [guideState, setGuideState] = useState<{ key: string; lines: CanvasGuide[] }>(() => ({
+    key: guidePageKey,
+    lines: loadCanvasGuides(project.id, page.id),
+  }));
+  // Never flash the previous page's guides for one frame during a page switch.
+  const guideLines = guideState.key === guidePageKey ? guideState.lines : [];
   const [guidesMenuOpen, setGuidesMenuOpen] = useState(false);
   const [gridMenuOpen, setGridMenuOpen] = useState(false);
   const [gridSizeDraft, setGridSizeDraft] = useState(String(guidePreferences.gridSize));
@@ -248,10 +261,10 @@ export function PageCanvas({
   // Guides are per project + page; a page switch must never show the previous
   // page's lines (and never persists them into this page).
   useEffect(() => {
-    setGuideLines(loadCanvasGuides(project.id, page.id));
+    setGuideState({ key: guidePageKey, lines: loadCanvasGuides(project.id, page.id) });
     setGuidesMenuOpen(false);
     setGridMenuOpen(false);
-  }, [project.id, page.id]);
+  }, [guidePageKey, project.id, page.id]);
 
   useEffect(() => {
     setGridSizeDraft(String(guidePreferences.gridSize));
@@ -346,8 +359,19 @@ export function PageCanvas({
         zoom,
         panX: pan.x,
         panY: pan.y,
+        padding: guidePreferences.rulerVisible ? 28 : 16,
       }),
-    [vpSize.width, vpSize.height, project.width, project.height, zoomMode, zoom, pan.x, pan.y],
+    [
+      vpSize.width,
+      vpSize.height,
+      project.width,
+      project.height,
+      zoomMode,
+      zoom,
+      pan.x,
+      pan.y,
+      guidePreferences.rulerVisible,
+    ],
   );
 
   const selectedOriginal = useMemo(
@@ -460,10 +484,13 @@ export function PageCanvas({
   function showFloatingNotice(text: string, clientX?: number, clientY?: number) {
     const rect = viewportRef.current?.getBoundingClientRect();
     let x = vpSize.width / 2 - 70;
-    let y = 14;
+    let y = guidePreferences.rulerVisible ? 28 : 14;
     if (rect && clientX !== undefined && clientY !== undefined) {
       x = Math.max(8, Math.min(rect.width - 190, clientX - rect.left + 12));
-      y = Math.max(8, Math.min(rect.height - 34, clientY - rect.top - 28));
+      y = Math.max(
+        guidePreferences.rulerVisible ? 26 : 8,
+        Math.min(rect.height - 34, clientY - rect.top - 28),
+      );
     }
     setNotice({ text, x, y });
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
@@ -486,7 +513,7 @@ export function PageCanvas({
   }
 
   function commitGuideLines(next: CanvasGuide[]) {
-    setGuideLines(saveCanvasGuides(project.id, page.id, next));
+    setGuideState({ key: guidePageKey, lines: saveCanvasGuides(project.id, page.id, next) });
   }
 
   function createGuide(axis: GuideAxis, position: number) {
@@ -496,6 +523,7 @@ export function PageCanvas({
     }
     const next = addCanvasGuide(guideLines, axis, position);
     if (next.length === guideLines.length) return;
+    if (!guidePreferences.guidesVisible) updateGuidePreferences({ guidesVisible: true });
     commitGuideLines(next);
   }
 
@@ -508,12 +536,17 @@ export function PageCanvas({
   }
 
   function addPresetGuides(kind: 'center' | 'thirds') {
+    if (guideLines.length >= MAX_GUIDES_PER_PAGE) {
+      showFloatingNotice(`参考线已达 ${MAX_GUIDES_PER_PAGE} 条上限`);
+      return;
+    }
     const preset =
       kind === 'center'
         ? centerCanvasGuides(project.width, project.height)
         : thirdsCanvasGuides(project.width, project.height);
     const next = mergeCanvasGuides(guideLines, preset);
     if (next.length === guideLines.length) return;
+    if (!guidePreferences.guidesVisible) updateGuidePreferences({ guidesVisible: true });
     if (next.length >= MAX_GUIDES_PER_PAGE && next.length > guideLines.length) {
       showFloatingNotice(`参考线已达 ${MAX_GUIDES_PER_PAGE} 条上限`);
     }
@@ -527,13 +560,14 @@ export function PageCanvas({
 
   function applyGridSizeDraft() {
     const trimmed = gridSizeDraft.trim();
-    if (!trimmed) {
+    const parsed = trimmed === '' ? Number.NaN : Number(trimmed.replace(/px$/i, '').trim());
+    if (!Number.isFinite(parsed)) {
       setGridSizeDraft(String(guidePreferences.gridSize));
       return;
     }
     const next = saveCanvasGuidePreferences({
       ...guidePreferences,
-      gridSize: Number(trimmed.replace(/px$/i, '')),
+      gridSize: parsed,
     });
     setGuidePreferences(next);
     setGridSizeDraft(String(next.gridSize));
@@ -1002,6 +1036,7 @@ export function PageCanvas({
       return;
     }
 
+    event.preventDefault();
     event.stopPropagation();
     viewportRef.current?.focus({ preventScroll: true });
 
@@ -1144,7 +1179,12 @@ export function PageCanvas({
 
     const startLayer = selectedOriginal;
     const isAnimatedScale = selectedFrame.sampled.hasScaleAnimation;
-    const startPagePt = pointerToPage(event.clientX, event.clientY);
+    const startHandlePt = selectedFrame.handles[handle];
+    const startClickPt = pointerToPage(event.clientX, event.clientY);
+    const handleOffset = {
+      x: startHandlePt.x - startClickPt.x,
+      y: startHandlePt.y - startClickPt.y,
+    };
     const snapTargets = canvasSnapTargetsFor(startLayer.id);
     const thresholdPage = snapThresholdPage(view.effectiveScale);
     const isCorner = handle === 'nw' || handle === 'ne' || handle === 'se' || handle === 'sw';
@@ -1153,11 +1193,16 @@ export function PageCanvas({
     const onMove = (moveEvent: PointerEvent) => {
       let currPagePt = pointerToPage(moveEvent.clientX, moveEvent.clientY);
       if (isAnimatedScale) {
-        // Keyframe scaling stays factor-based; snapping the pointer keeps the
-        // resize handle on the same guide/grid candidates as static resize.
+        // Keyframe scaling stays factor-based; snap the true handle position
+        // on active axes only so irrelevant guide lines never flash.
+        let handlePt = { x: currPagePt.x + handleOffset.x, y: currPagePt.y + handleOffset.y };
         if (snapEnabled && !moveEvent.altKey) {
-          const snapped = solvePointSnap(currPagePt, snapTargets, thresholdPage);
-          currPagePt = snapped.point;
+          const axisTargets = {
+            vertical: handle === 'n' || handle === 's' ? [] : snapTargets.vertical,
+            horizontal: handle === 'e' || handle === 'w' ? [] : snapTargets.horizontal,
+          };
+          const snapped = solvePointSnap(handlePt, axisTargets, thresholdPage);
+          handlePt = snapped.point;
           setGuides(snapped.guides);
         } else {
           setGuides([]);
@@ -1166,8 +1211,8 @@ export function PageCanvas({
           startLayer,
           playback.time,
           handle,
-          startPagePt,
-          currPagePt,
+          startHandlePt,
+          handlePt,
         );
         latestPatch = patch;
         setDrafts([{ id: startLayer.id, patch }]);
@@ -1321,6 +1366,7 @@ export function PageCanvas({
   ) {
     if (event.button !== 0) return;
     event.preventDefault();
+    event.preventDefault();
     event.stopPropagation();
     viewportRef.current?.focus({ preventScroll: true });
     const track = page.objectTracks.find((item) => item.id === targetLayer.trackId);
@@ -1381,10 +1427,11 @@ export function PageCanvas({
     const keySampled = sampleLayerEffects(startLayer, keyPageAt);
     const baseAbsX = startLayer.x + keySampled.x;
     const baseAbsY = startLayer.y + keySampled.y;
-    const snapTargets = canvasSnapTargetsFor(
-      startLayer.id,
-      selectionIds.filter((id) => id !== startLayer.id),
-    );
+    // Motion path nodes render at the layer's pivot, so snap that visual pivot
+    // point rather than the un-offset top-left origin.
+    const pivotOffsetX = startLayer.pivot.x * startLayer.width;
+    const pivotOffsetY = startLayer.pivot.y * startLayer.height;
+    const snapTargets = canvasSnapTargetsFor(startLayer.id);
     const thresholdPage = snapThresholdPage(view.effectiveScale);
     let moved = false;
     let latestPatch: Partial<Layer> | null = null;
@@ -1397,19 +1444,19 @@ export function PageCanvas({
         return;
       moved = true;
       const currPagePt = pointerToPage(moveEvent.clientX, moveEvent.clientY);
-      let position = {
-        x: baseAbsX + (currPagePt.x - startPagePt.x),
-        y: baseAbsY + (currPagePt.y - startPagePt.y),
+      let nodePoint = {
+        x: baseAbsX + pivotOffsetX + (currPagePt.x - startPagePt.x),
+        y: baseAbsY + pivotOffsetY + (currPagePt.y - startPagePt.y),
       };
       if (snapEnabled && !moveEvent.altKey) {
-        const snapped = solvePointSnap(position, snapTargets, thresholdPage);
-        position = snapped.point;
+        const snapped = solvePointSnap(nodePoint, snapTargets, thresholdPage);
+        nodePoint = snapped.point;
         setGuides(snapped.guides);
       } else {
         setGuides([]);
       }
-      const nextX = Math.round(position.x * 100) / 100;
-      const nextY = Math.round(position.y * 100) / 100;
+      const nextX = Math.round((nodePoint.x - pivotOffsetX) * 100) / 100;
+      const nextY = Math.round((nodePoint.y - pivotOffsetY) * 100) / 100;
       const patch = setPropertyValueAt(startLayer, 'position', { x: nextX, y: nextY }, keyPageAt);
       latestPatch = patch;
       setDrafts([{ id: startLayer.id, patch }]);
@@ -1699,11 +1746,12 @@ export function PageCanvas({
     const left = -effectiveCrop.x * fullW;
     const top = -effectiveCrop.y * fullH;
     const s = selectedFrame.sampled;
+    const signed = signedLayerScale(selectedLayer, s);
     const parts: string[] = [];
     if (s.x !== 0 || s.y !== 0) parts.push(`translate(${s.x}px, ${s.y}px)`);
     if (s.angle !== 0) parts.push(`rotate(${s.angle}deg)`);
-    if (s.scaleX !== 1 || s.scaleY !== 1)
-      parts.push(s.scaleX === s.scaleY ? `scale(${s.scaleX})` : `scale(${s.scaleX}, ${s.scaleY})`);
+    if (signed.x !== 1 || signed.y !== 1)
+      parts.push(signed.x === signed.y ? `scale(${signed.x})` : `scale(${signed.x}, ${signed.y})`);
     return {
       src: assetURL(project, selectedLayer.assetId),
       layerStyle: {
@@ -1848,6 +1896,11 @@ export function PageCanvas({
             icon="╫"
             title="参考线显示、锁定与构图预设（仅编辑器可见）"
             menuLabel="参考线菜单"
+            triggerClassName={
+              guidePreferences.guidesLocked || (guidePreferences.guidesVisible && guideLines.length)
+                ? 'active-menu'
+                : undefined
+            }
             open={guidesMenuOpen}
             onOpenChange={setGuidesMenuOpen}
           >
@@ -1910,8 +1963,14 @@ export function PageCanvas({
             icon="▦"
             title="方格网格、间距吸附与构图辅助线"
             menuLabel="网格菜单"
+            triggerClassName={
+              guidePreferences.gridVisible || guidePreferences.compositionMode !== 'off'
+                ? 'active-menu'
+                : undefined
+            }
             open={gridMenuOpen}
             onOpenChange={setGridMenuOpen}
+            onBeforeClose={applyGridSizeDraft}
           >
             <CanvasMenuItem
               checked={guidePreferences.gridVisible}
@@ -2027,7 +2086,8 @@ export function PageCanvas({
             title="在画布叠加阅读框参考区域，避免立绘被对话框遮挡"
             onClick={() => setShowDialogueReference((value) => !value)}
           >
-            阅读框参考
+            <span aria-hidden="true">▭</span>
+            <span className="page-canvas-tool-label">阅读框参考</span>
           </button>
           <button
             type="button"
@@ -2053,7 +2113,8 @@ export function PageCanvas({
           (zoomTool ? ' zoom-tool-mode' : '') +
           (textTool ? ' text-tool-mode' : '') +
           (panning ? ' panning' : '') +
-          (assetDrop ? ' asset-drop-active' : '')
+          (assetDrop ? ' asset-drop-active' : '') +
+          (guidePreferences.rulerVisible ? ' ruler-visible' : '')
         }
         data-active-tool={tool}
         data-testid="page-canvas-viewport"
@@ -2135,7 +2196,8 @@ export function PageCanvas({
 
         {/* Editor-only rulers, guides and grid; never mounted in the player. */}
         <CanvasGuidesOverlay
-          pageKey={project.id + ':' + page.id}
+          pageKey={guidePageKey}
+          cancelToken={`${tool}:${playback.playing ? 1 : 0}`}
           pageWidth={project.width}
           pageHeight={project.height}
           view={view}
@@ -2155,6 +2217,15 @@ export function PageCanvas({
               open={arrangementMenuOpen}
               onOpenChange={setArrangementMenuOpen}
             >
+              <CanvasMenuItem
+                checked={arrangementTarget === 'canvas'}
+                onSelect={() =>
+                  setArrangementTarget((current) => (current === 'canvas' ? 'selection' : 'canvas'))
+                }
+              >
+                对齐到画板
+              </CanvasMenuItem>
+              <div className="canvas-menu-separator" role="none" />
               {CANVAS_ALIGNMENTS.map(([direction, label]) => (
                 <CanvasMenuItem
                   key={direction}
@@ -2165,7 +2236,7 @@ export function PageCanvas({
                         direction,
                         arrangementBounds(
                           layers,
-                          'selection',
+                          arrangementTarget,
                           project.width,
                           project.height,
                           playback.time,
@@ -2402,7 +2473,12 @@ export function PageCanvas({
                   style={{
                     left: pt.x,
                     top: pt.y,
-                    cursor: cursorForHandle(id, selectedFrame.sampled.angle),
+                    cursor: cursorForHandle(
+                      id,
+                      selectedFrame.sampled.angle,
+                      selectedLayer?.flipX,
+                      selectedLayer?.flipY,
+                    ),
                   }}
                   onPointerDown={(event) => {
                     if (cropMode && selectedOriginal) {

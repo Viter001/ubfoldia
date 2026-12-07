@@ -50,6 +50,9 @@ export function ScrubInput({
   );
   const dirtyRef = useRef(false);
   const cancelBlurRef = useRef(false);
+  const scrubCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => scrubCleanupRef.current?.(), []);
 
   useEffect(() => {
     if (!editing) {
@@ -73,14 +76,19 @@ export function ScrubInput({
   );
 
   function commitText(raw: string) {
-    const parsed = Number(raw.trim());
+    const trimmed = raw.trim();
+    const parsed = trimmed === '' ? Number.NaN : Number(trimmed);
     if (validateOnCommit) {
-      // Keep rejected text in this input while the editor's save barrier reports the error.
-      setSubmittedDraft(parsed === value ? null : { previous: value, text: raw });
-      onCommit(parsed);
-    } else if (Number.isFinite(parsed)) {
+      if (trimmed !== '' && parsed === value) {
+        setSubmittedDraft(null);
+      } else {
+        // Keep rejected text in this input while the editor's save barrier reports the error.
+        setSubmittedDraft({ previous: value, text: raw });
+        onCommit(parsed);
+      }
+    } else if (trimmed !== '' && Number.isFinite(parsed)) {
       const clamped = clampValue(parsed);
-      if (Math.abs(clamped - value) > 1e-6 || dirtyRef.current) onCommit(clamped);
+      if (Math.abs(clamped - value) > 1e-6) onCommit(clamped);
     }
     setEditing(false);
     dirtyRef.current = false;
@@ -105,10 +113,15 @@ export function ScrubInput({
       setScrubValue(latest);
     };
 
-    const end = () => {
+    const detach = () => {
       win.removeEventListener('pointermove', move);
       win.removeEventListener('pointerup', end);
       win.removeEventListener('pointercancel', end);
+      if (scrubCleanupRef.current === detach) scrubCleanupRef.current = null;
+    };
+
+    const end = () => {
+      detach();
       setScrubValue(null);
       if (scrubbed) {
         if (Math.abs(latest - origin) > 1e-6) onCommit(latest);
@@ -119,6 +132,7 @@ export function ScrubInput({
       }
     };
 
+    scrubCleanupRef.current = detach;
     win.addEventListener('pointermove', move);
     win.addEventListener('pointerup', end);
     win.addEventListener('pointercancel', end);

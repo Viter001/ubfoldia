@@ -880,7 +880,7 @@
 }
 
 /* Narrow container fallbacks */
-@container (max-width: 520px) {
+@container (max-width: 640px) {
   .editor-canvas[data-page-canvas='true'] .canvas-caption-size,
   .page-canvas-tool-label,
   .page-canvas-controls-left {
@@ -1081,8 +1081,20 @@
 }
 
 .canvas-guide.locked,
-.page-canvas-viewport.text-tool-mode .canvas-guide {
+.page-canvas-viewport.text-tool-mode .canvas-guide,
+.page-canvas-viewport.hand-mode .canvas-guide,
+.page-canvas-viewport.zoom-tool-mode .canvas-guide {
   pointer-events: none;
+}
+
+.page-canvas-viewport.ruler-visible .page-canvas-badge {
+  top: 28px;
+}
+
+.page-canvas-tool-btn.active-menu {
+  border-color: var(--accent-border, color-mix(in srgb, var(--accent) 45%, transparent));
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 14%, transparent));
+  color: var(--accent);
 }
 
 .canvas-guide.locked::before {
@@ -1319,7 +1331,7 @@
 }
 
 /* Narrow canvas: keep the extra controls from overflowing the 32px top bar. */
-@container (max-width: 520px) {
+@container (max-width: 640px) {
   .page-canvas-tools {
     gap: 2px;
   }

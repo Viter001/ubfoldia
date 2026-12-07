@@ -347,3 +347,93 @@ test('LayersPanel exposes the add-text entry only when the host wires it', () =>
   const html = renderPanel(value, { onAddText: noop, selectedLayerIds: [value.imageId] });
   assert.match(html, /aria-label="添加文字图层"/);
 });
+
+test('LayersPanel static area preserves decimal scale, guards bypassed motion, and reflects flip/lock states', () => {
+  const value = fixture();
+  value.service.execute({
+    type: 'layer.patch',
+    pageId: value.pageId,
+    layerId: value.imageId,
+    patch: {
+      flipX: true,
+      motion: {
+        enabled: true,
+        delay: 0,
+        duration: 1,
+        staticScale: 1.255,
+        translate: [],
+        scale: [],
+        rotation: [],
+      },
+    },
+  });
+  const html = renderToStaticMarkup(
+    React.createElement(LayersPanel, {
+      project: value.service.project,
+      page: value.service.project.pages[0],
+      layer: value.service.project.pages[0].layers.find((l) => l.id === value.imageId)!,
+      selectedLayerId: value.imageId,
+      missing: [],
+      onSelectLayer: noop,
+      onCommand: noop,
+      time: 0,
+    } as never),
+  );
+  assert.match(html, /class="ps-layer-size-row"/);
+  assert.match(html, /data-testid="ps-layer-scale"[^>]*value="125\.5"/);
+  assert.match(html, /data-testid="arrange-flip-x"[^>]*aria-pressed="true"/);
+  assert.match(html, /data-testid="arrange-flip-y"[^>]*aria-pressed="false"/);
+
+  // Bypassed motion disables scale/rotation scrubbers, and 1 locked + 1 unlocked disables canvas-align toggle.
+  value.service.execute({
+    type: 'layer.patch',
+    pageId: value.pageId,
+    layerId: value.textId,
+    patch: { locked: true },
+  });
+  value.service.execute({
+    type: 'layer.patch',
+    pageId: value.pageId,
+    layerId: value.imageId,
+    patch: {
+      motion: {
+        enabled: false,
+        delay: 0,
+        duration: 1,
+        staticScale: 1.255,
+        translate: [],
+        scale: [],
+        rotation: [],
+      },
+    },
+  });
+  const bypassedHtml = renderToStaticMarkup(
+    React.createElement(LayersPanel, {
+      project: value.service.project,
+      page: value.service.project.pages[0],
+      layer: value.service.project.pages[0].layers.find((l) => l.id === value.imageId)!,
+      selectedLayerId: value.imageId,
+      selectedLayerIds: [value.textId, value.imageId],
+      missing: [],
+      onSelectLayer: noop,
+      onSelectLayers: noop,
+      onCommand: noop,
+      time: 0,
+    } as never),
+  );
+  assert.match(bypassedHtml, /data-testid="arrange-align-to-canvas"[^>]*disabled=""/);
+  const singleBypassed = renderToStaticMarkup(
+    React.createElement(LayersPanel, {
+      project: value.service.project,
+      page: value.service.project.pages[0],
+      layer: value.service.project.pages[0].layers.find((l) => l.id === value.imageId)!,
+      selectedLayerId: value.imageId,
+      missing: [],
+      onSelectLayer: noop,
+      onCommand: noop,
+      time: 0,
+    } as never),
+  );
+  assert.match(singleBypassed, /data-testid="ps-layer-scale"[^>]*disabled=""/);
+  assert.match(singleBypassed, /data-testid="ps-layer-rotation"[^>]*disabled=""/);
+});

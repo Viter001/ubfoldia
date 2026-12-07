@@ -154,20 +154,46 @@ export function distributeLayerPatches(
   const key = axis === 'horizontal' ? 'x' : 'y';
   const sizeKey = axis === 'horizontal' ? 'width' : 'height';
   const items = layers
-    .map((layer) => ({ layer, aabb: layerVisualAabb(layer, pageTime) }))
-    .sort((left, right) => left.aabb[key] - right.aabb[key]);
+    .map((layer, index) => {
+      const aabb = layerVisualAabb(layer, pageTime);
+      return {
+        layer,
+        index,
+        aabb,
+        center: aabb[key] + aabb[sizeKey] / 2,
+      };
+    })
+    .sort(
+      (left, right) =>
+        left.center - right.center || left.aabb[key] - right.aabb[key] || left.index - right.index,
+    );
   const first = items[0];
   const last = items[items.length - 1];
   const span = last.aabb[key] + last.aabb[sizeKey] - first.aabb[key];
   const total = items.reduce((sum, item) => sum + item.aabb[sizeKey], 0);
-  const gap = (span - total) / (items.length - 1);
   const updates: LayerArrangementUpdate[] = [];
-  let cursor = first.aabb[key] + first.aabb[sizeKey];
+  if (span >= total - EPSILON) {
+    // Standard equal-gap distribution keeping first and last layers fixed.
+    const gap = (span - total) / (items.length - 1);
+    let cursor = first.aabb[key] + first.aabb[sizeKey];
+    for (let index = 1; index < items.length - 1; index += 1) {
+      const item = items[index];
+      const target = cursor + gap;
+      pushAxis(updates, item.layer, key, item.layer[key] + (target - item.aabb[key]), pageTime);
+      cursor = target + item.aabb[sizeKey];
+    }
+    return updates;
+  }
+  // When overlapping layers exceed the outer span, distribute centers evenly
+  // between first and last while clamping each item inside the union bounds.
+  const minEdge = Math.min(...items.map((item) => item.aabb[key]));
+  const maxEdge = Math.max(...items.map((item) => item.aabb[key] + item.aabb[sizeKey]));
+  const step = (last.center - first.center) / (items.length - 1);
   for (let index = 1; index < items.length - 1; index += 1) {
     const item = items[index];
-    const target = cursor + gap;
-    pushAxis(updates, item.layer, key, item.layer[key] + (target - item.aabb[key]), pageTime);
-    cursor = target + item.aabb[sizeKey];
+    const desiredStart = first.center + step * index - item.aabb[sizeKey] / 2;
+    const clampedStart = Math.max(minEdge, Math.min(maxEdge - item.aabb[sizeKey], desiredStart));
+    pushAxis(updates, item.layer, key, item.layer[key] + (clampedStart - item.aabb[key]), pageTime);
   }
   return updates;
 }
@@ -181,7 +207,9 @@ function resizedPatch(
   centerY: number,
   pageTime: number,
 ): Partial<Layer> {
-  const candidate = { ...layer, x: 0, y: 0, width, height };
+  const nextWidth = round2(width);
+  const nextHeight = round2(height);
+  const candidate = { ...layer, x: 0, y: 0, width: nextWidth, height: nextHeight };
   const frame = computeLayerFrame(candidate, pageTime);
   const x = round2(centerX - (frame.aabb.x + frame.aabb.width / 2) + frame.sampled.x);
   const y = round2(centerY - (frame.aabb.y + frame.aabb.height / 2) + frame.sampled.y);
@@ -189,9 +217,9 @@ function resizedPatch(
     Math.abs(x - (layer.x + frame.sampled.x)) > EPSILON ||
     Math.abs(y - (layer.y + frame.sampled.y)) > EPSILON;
   const position = moved ? setPropertyValueAt(layer, 'position', { x, y }, pageTime) : {};
-  return width === layer.width && height === layer.height
-    ? position
-    : { width, height, ...position };
+  const sizeSame =
+    Math.abs(nextWidth - layer.width) <= EPSILON && Math.abs(nextHeight - layer.height) <= EPSILON;
+  return sizeSame ? position : { width: nextWidth, height: nextHeight, ...position };
 }
 
 function containFactor(bounds: Rect2D, pageWidth: number, pageHeight: number): number {
@@ -256,8 +284,8 @@ export function fitLayerPatches(
   const updates: LayerArrangementUpdate[] = [];
   for (const layer of layers) {
     const aabb = layerVisualAabb(layer, pageTime);
-    const width = Math.min(MAX_SIZE, layer.width * factor);
-    const height = Math.min(MAX_SIZE, layer.height * factor);
+    const width = round2(Math.min(MAX_SIZE, Math.max(1, layer.width * factor)));
+    const height = round2(Math.min(MAX_SIZE, Math.max(1, layer.height * factor)));
     if (width <= 0 || height <= 0) return [];
     const targetX = centerX + factor * (aabb.x + aabb.width / 2 - unionCenterX);
     const targetY = centerY + factor * (aabb.y + aabb.height / 2 - unionCenterY);
