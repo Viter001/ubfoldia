@@ -37,11 +37,13 @@ import {
   type EffectGroupId,
   type KeyframeSelectionItem,
 } from '../core/effects';
+import { getLayerAnimation } from '../core/layer-animation';
 import { EffectCurveEditor } from './EffectCurveEditor';
+import { LayerAnimationQuick, quickPresetPatch } from './LayerAnimationControls';
 import { formatNumber, ScrubInput } from './ScrubInput';
 import { runShortcutSteps } from './shortcut-routing';
 import { layerClipEnd, roundMilliseconds, sameMillisecond } from '../core/timeline-model';
-import { DEFAULT_PIVOT } from '../core/timeline';
+import { DEFAULT_PIVOT, pagePlaybackDuration } from '../core/timeline';
 import { imageMissing } from './media';
 import {
   buildTimelineTicks,
@@ -503,10 +505,12 @@ export function EffectControlsPanel({
   const motionChecked = layer.motion ? layer.motion.enabled !== false : true;
   const opacityChecked = layer.opacity ? layer.opacity.enabled !== false : true;
   const cropChecked = layer.crop ? layer.crop.enabled !== false : false;
-  const fadeChecked = layer.effect.type === 'fade' && layer.effect.enabled !== false;
   const cropEdges: CropEdges = cropToEdges(layer.crop);
   const canAddCrop = layer.type === 'image' && !layer.crop;
-  const canAddFade = layer.effect.type !== 'fade';
+  // The legacy single fade is mapped by the core; only offer the shortcut when
+  // this layer has no effective enter animation yet.
+  const canAddEnterFade = getLayerAnimation(layer, 'enter') === null;
+  const pageDuration = pagePlaybackDuration(project, page);
   const playheadX = timeToX(time);
   const playheadVisible = !isNarrow && playheadX >= -1 && playheadX <= rightWidth + 1;
   const allKeyframeTimes = listLayerKeyframeTimes(layer);
@@ -1270,26 +1274,23 @@ export function EffectControlsPanel({
                   <small>四边非破坏裁剪</small>
                 </button>
               )}
-              {canAddFade && (
+              {canAddEnterFade && (
                 <button
                   type="button"
                   role="menuitem"
                   onClick={() => {
                     setAddMenuOpen(false);
-                    patchLayer({
-                      effect: {
-                        type: 'fade',
-                        enabled: true,
-                        duration: layer.effect.duration > 0 ? layer.effect.duration : 0.5,
-                      },
-                    });
+                    // Compatibility entry: the old fade shortcut now authors the
+                    // new enter preset and retires layer.effect in the same patch.
+                    const patch = quickPresetPatch(layer, 'enter', 'fade');
+                    if (patch) patchLayer(patch);
                   }}
                 >
                   <span>进场淡入</span>
-                  <small>片段起点渐变显现</small>
+                  <small>片段起点淡入（进场动画预设）</small>
                 </button>
               )}
-              {!canAddCrop && !canAddFade && (
+              {!canAddCrop && !canAddEnterFade && (
                 <div className="effects-add-empty">当前图层已添加全部可选效果</div>
               )}
               <div className="effects-add-divider" />
@@ -1354,6 +1355,18 @@ export function EffectControlsPanel({
 
       {/* Main Single-Scroll Two-Column Synchronized Body */}
       <div className="effects-body" ref={bodyRef}>
+        {/* PPT enter/exit quick presets + same-group deep tuning (§3.1 快捷层) */}
+        <LayerAnimationQuick
+          layer={layer}
+          pageDuration={pageDuration}
+          stage={{ width: project.width, height: project.height }}
+          timeToX={timeToX}
+          pxPerSecond={pxPerSecond}
+          isNarrow={isNarrow}
+          disabled={locked}
+          onPatch={patchLayer}
+        />
+
         {/* Clip Span Row */}
         <div className="effects-row effects-clip-row">
           <div className="effects-cell-left">
@@ -1858,116 +1871,6 @@ export function EffectControlsPanel({
               {renderLane('opacity')}
             </div>
             {renderCurveRow('opacity', !opacityChecked)}
-          </>
-        )}
-
-        {/* Group 4: fx 进场淡入 (Optional) */}
-        {layer.effect.type === 'fade' && (
-          <>
-            <div className="effects-row effects-group-row" data-effect-group="fade">
-              <div className="effects-cell-left">
-                <button
-                  type="button"
-                  className="effects-chevron"
-                  aria-label={collapsed.fade ? '展开进场淡入' : '折叠进场淡入'}
-                  aria-expanded={!collapsed.fade}
-                  onClick={() => toggleGroup('fade')}
-                >
-                  {collapsed.fade ? '▸' : '▾'}
-                </button>
-                <input
-                  type="checkbox"
-                  className="effects-bypass"
-                  aria-label="启用进场淡入"
-                  checked={fadeChecked}
-                  onChange={(event) =>
-                    patchLayer({
-                      effect: { ...layer.effect, enabled: event.target.checked },
-                    })
-                  }
-                />
-                <span className="effects-fx-tag">fx</span>
-                <strong className="effects-group-title">进场淡入</strong>
-                <div className="effects-group-actions">
-                  <button
-                    type="button"
-                    className="effects-icon-btn"
-                    aria-label="重置进场淡入"
-                    title="重置淡入时长为 0.5s"
-                    onClick={() => patchLayer(resetEffectGroup(layer, 'fade'))}
-                  >
-                    ↩
-                  </button>
-                  <button
-                    type="button"
-                    className="effects-icon-btn danger"
-                    aria-label="移除进场淡入"
-                    title="移除进场淡入效果"
-                    onClick={() => patchLayer({ effect: { ...layer.effect, type: 'none' } })}
-                  >
-                    ×
-                  </button>
-                </div>
-              </div>
-              {!isNarrow && <div className="effects-lane effects-group-lane" />}
-            </div>
-
-            {!collapsed.fade && (
-              <div
-                className={'effects-row effects-prop-row' + (!fadeChecked ? ' bypassed' : '')}
-                data-effect-prop="fade"
-              >
-                <div className="effects-cell-left">
-                  <span className="effects-prop-spacer" aria-hidden="true" />
-                  <span className="effects-prop-label">时长</span>
-                  <div className="effects-prop-values">
-                    <ScrubInput
-                      label="进场淡入时长"
-                      value={layer.effect.duration}
-                      unit="s"
-                      min={0.1}
-                      max={3}
-                      step={0.05}
-                      decimals={2}
-                      testId="effect-fade-duration"
-                      onCommit={(duration) =>
-                        patchLayer({
-                          effect: {
-                            ...layer.effect,
-                            duration: clamp(duration, 0.1, 3),
-                          },
-                        })
-                      }
-                    />
-                  </div>
-                  <div className="effects-row-actions">
-                    <button
-                      type="button"
-                      className="effects-icon-btn"
-                      aria-label="重置进场淡入时长"
-                      title="重置为 0.5s"
-                      onClick={() => patchLayer(resetEffectProperty(layer, 'fade'))}
-                    >
-                      ↩
-                    </button>
-                  </div>
-                </div>
-                {!isNarrow && (
-                  <div className="effects-lane effects-empty-lane">
-                    {fadeChecked && (
-                      <div
-                        className="effects-fade-bar"
-                        style={{
-                          left: timeToX(clipStart),
-                          width: Math.max(4, layer.effect.duration * pxPerSecond),
-                        }}
-                        title={`进场淡入：${formatSeconds(layer.effect.duration)}`}
-                      />
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
           </>
         )}
 

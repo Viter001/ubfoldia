@@ -45,6 +45,7 @@ import {
   PAGE_TEXT_DEFAULT_LINE_HEIGHT,
   pageTextStyleSchema,
 } from './text-style';
+import { isTextAnimationPreset } from './layer-animation';
 import {
   DEFAULT_CLIP_SECONDS,
   MILLISECOND,
@@ -167,6 +168,46 @@ const cubicBezier = z.tuple([
   number.min(0).max(1),
   number.min(-2).max(3),
 ]);
+/** PPT 进出场预设 id（含三种文字专属模式）。 */
+const layerAnimationPreset = z.enum([
+  'none',
+  'fade',
+  'float',
+  'fly',
+  'zoom',
+  'pop',
+  'wipe',
+  'typewriter',
+  'text-fade-char',
+  'text-line',
+]);
+/**
+ * PPT 进出场动画预设与深调参数（text-and-motion §3.2）。全部字段严格校验，
+ * 未写入的字段在存档里保持缺省形态，旧工程不会回填。
+ */
+const layerPresetAnimation = z
+  .object({
+    /** 旁路开关；缺省为启用。 */
+    enabled: z.boolean().optional(),
+    preset: layerAnimationPreset,
+    duration: number.min(0.05).max(30),
+    /** 适用于 float / fly / wipe。 */
+    direction: z.enum(['up', 'down', 'left', 'right']).optional(),
+    distance: number.min(0).max(10000).optional(),
+    scaleFrom: number.min(0.01).max(10).optional(),
+    easing: keyframeEasing.optional(),
+    bezier: cubicBezier.optional(),
+    /** 深调：进入时的视觉角度增量（度），±360。 */
+    angleFrom: number.min(-360).max(360).optional(),
+    /** 深调：弹性阻尼，0 = 最大过冲，1 = 无过冲。 */
+    damping: number.min(0).max(1).optional(),
+    /** 深调：文字逐字显现的柔滑过渡强度 0..1。 */
+    textSoftness: number.min(0).max(1).optional(),
+  })
+  .strict();
+/** 一个进出场预设的存档形态（schemaVersion 1 的可选增量）。 */
+export type LayerPresetAnimation = z.infer<typeof layerPresetAnimation>;
+export type LayerAnimationPresetId = LayerPresetAnimation['preset'];
 const rotationKeyframe = z
   .object({
     at: number.min(0).max(PAGE_TIME_LIMIT),
@@ -318,6 +359,10 @@ const layer = z
     color: z.string().regex(/^#[0-9a-f]{6}$/i),
     align: z.enum(['left', 'center', 'right']),
     effect,
+    /** PPT 进场预设；缺省读取旧 effect fade，显式 null 表示不进场。 */
+    enterAnimation: layerPresetAnimation.nullable().optional(),
+    /** PPT 出场预设；缺省表示不自动出场。 */
+    exitAnimation: layerPresetAnimation.nullable().optional(),
   })
   .strict();
 const track = z
@@ -695,6 +740,8 @@ const layerPatchSchema = z
     align: z.enum(['left', 'center', 'right']),
     textStyle: pageTextStyleSchema.nullable(),
     effect,
+    enterAnimation: layerPresetAnimation.nullable(),
+    exitAnimation: layerPresetAnimation.nullable(),
   })
   .partial()
   .strict();
@@ -1924,6 +1971,11 @@ export function validateProject(input: unknown): Project {
         if (l.crop.x + l.crop.width > 1 + 1e-9 || l.crop.y + l.crop.height > 1 + 1e-9)
           throw Error('INVALID_CROP');
       }
+      // Text-only presets never ride on an image layer; old projects cannot carry
+      // these new fields, so reopening legacy work is unaffected.
+      for (const animation of [l.enterAnimation, l.exitAnimation])
+        if (animation && l.type !== 'text' && isTextAnimationPreset(animation.preset))
+          throw Error('TEXT_ANIMATION_REQUIRES_TEXT');
     }
     for (const t of [page.music, page.voice])
       if (t && assets.get(t.assetId)?.kind !== 'audio') throw Error('INVALID_AUDIO');
@@ -2079,6 +2131,16 @@ function lockedLayerError(layer: { name: string }): Error {
   return Error('LOCKED_LAYER：' + layer.name);
 }
 
+/** Text-only presets are rejected on image layers by the command layer too. */
+function assertLayerAnimationKind(layer: Layer, patch: LayerPatch): void {
+  if (layer.type === 'text') return;
+  for (const key of ['enterAnimation', 'exitAnimation'] as const) {
+    const animation = patch[key];
+    if (animation && isTextAnimationPreset(animation.preset))
+      throw Error('TEXT_ANIMATION_REQUIRES_TEXT');
+  }
+}
+
 /** The only patch a locked layer accepts: exactly one field, locked: false. */
 function isStrictLayerUnlock(patch: LayerPatch): boolean {
   const keys = Object.keys(patch);
@@ -2154,6 +2216,11 @@ function applyLayerPatch(
   options: LayerPatchApplyOptions = {},
 ): boolean | null {
   const patch = { ...input };
+  // Writing enterAnimation retires the legacy single fade in the same
+  // transaction, even for null / none / disabled writes and even when an effect
+  // is supplied alongside; otherwise the canvas would fade twice.
+  if (patch.enterAnimation !== undefined) patch.effect = { type: 'none' as const, duration: 0.4 };
+  assertLayerAnimationKind(layer, patch);
   if (patch.appearAt !== undefined) patch.appearAt = roundMilliseconds(patch.appearAt);
   if (patch.duration !== undefined && patch.duration !== null)
     patch.duration = roundMilliseconds(patch.duration);

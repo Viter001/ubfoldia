@@ -11,6 +11,17 @@ import type {
 import type { AudioClip, Command, Layer, Page, Project } from '../core/project';
 import { PAGE_TIME_LIMIT } from '../core/project';
 import { listLayerKeyframeTimes } from '../core/effects';
+import {
+  clampLayerAnimationDuration,
+  getLayerAnimation,
+  getLayerAnimationWindows,
+  LAYER_ANIMATION_MAX_DURATION,
+  LAYER_ANIMATION_MIN_DURATION,
+  layerAnimationDuration,
+  type LayerAnimationPhase,
+  type LayerAnimationWindow,
+} from '../core/layer-animation';
+import { pagePlaybackDuration } from '../core/timeline';
 import type { ClipRef } from '../core/timeline-model';
 import {
   DEFAULT_CLIP_SECONDS,
@@ -135,6 +146,146 @@ export function fadeDurationFromDrag(
   );
 }
 
+/** One enter/exit animation segment drawn inside a timeline object clip. */
+export type LayerAnimationSegment = {
+  phase: LayerAnimationPhase;
+  /** Absolute page-local window shared with the scene through the core contract. */
+  window: LayerAnimationWindow;
+  /** Clip-local CSS pixel box of the striped block. */
+  left: number;
+  width: number;
+  /** Clip-local CSS pixel of the draggable inner boundary (enter end / exit start). */
+  handleLeft: number;
+  /** Largest duration the handle may commit, for the slider range. */
+  max: number;
+};
+
+/**
+ * M3.2-D: enter/exit segments of one object clip on the clip's own time axis.
+ *
+ * The windows come from the single core contract
+ * (`getLayerAnimationWindows` with the real `pagePlaybackDuration`), so a fixed
+ * clip, a proportionally compressed pair and an open tail all stay aligned with
+ * the scene, and a zoomed or scrolled timeline only changes `pxPerSecond`.
+ */
+export function layerAnimationSegments(input: {
+  layer: Layer;
+  /** `pagePlaybackDuration(project, page)`: the real page playback tail. */
+  pageDuration: number;
+  /** Page-local start of the drawn clip box (draft aware). */
+  clipStart: number;
+  /** Width of the drawn clip box in CSS pixels (minimum 12). */
+  clipWidth: number;
+  pxPerSecond: number;
+}): { enter: LayerAnimationSegment | null; exit: LayerAnimationSegment | null } {
+  const { layer, pageDuration, clipStart, clipWidth, pxPerSecond } = input;
+  const windows = getLayerAnimationWindows(layer, pageDuration);
+  const available = Math.max(0, windows.clipEnd - Math.max(0, layer.appearAt));
+  const max = Math.min(
+    LAYER_ANIMATION_MAX_DURATION,
+    Math.max(LAYER_ANIMATION_MIN_DURATION, available),
+  );
+  const segment = (phase: LayerAnimationPhase, window: LayerAnimationWindow | null) => {
+    if (!window) return null;
+    const left = clamp((window.start - clipStart) * pxPerSecond, 0, clipWidth);
+    const right = clamp((window.end - clipStart) * pxPerSecond, 0, clipWidth);
+    if (right - left <= 0.01) return null;
+    // The grip is 9px wide and centered on the boundary; keep it inside the
+    // clipped clip box so an edge-aligned segment stays grabbable.
+    const half = 4.5;
+    const boundary = phase === 'enter' ? right : left;
+    const handleLeft =
+      clipWidth > half * 2 ? clamp(boundary, half, clipWidth - half) : clipWidth / 2;
+    return {
+      phase,
+      window,
+      left,
+      width: right - left,
+      handleLeft,
+      max,
+    };
+  };
+  return { enter: segment('enter', windows.enter), exit: segment('exit', windows.exit) };
+}
+
+/**
+ * The layer as it would look while dragging one duration: used only for the
+ * live preview so the striped block follows the pointer without writing the
+ * project mid-gesture.
+ */
+export function layerWithAnimationDuration(
+  layer: Layer,
+  phase: LayerAnimationPhase,
+  duration: number,
+): Layer {
+  const current = getLayerAnimation(layer, phase);
+  const animation = { ...(current ?? { preset: 'fade' as const }), duration };
+  const next: Layer = { ...layer };
+  if (phase === 'enter') next.enterAnimation = animation;
+  else next.exitAnimation = animation;
+  return next;
+}
+
+/**
+ * Authored duration of one side after a pointer or keyboard delta, or null when
+ * the stored value would not change (a drag that ends where it started must not
+ * create an undo step, and it must not migrate a legacy fade by itself).
+ *
+ * The pointer delta applies to the *visible* (compressed) window; because the
+ * core splits an over-long pair proportionally, the authored duration is the
+ * inverse of that split while keeping the other side authored as-is. That keeps
+ * the dragged edge under the pointer and still lets a compressed pair be edited.
+ */
+export function layerAnimationDurationFromDrag(
+  layer: Layer,
+  pageDuration: number,
+  phase: LayerAnimationPhase,
+  deltaSeconds: number,
+): number | null {
+  const windows = getLayerAnimationWindows(layer, pageDuration);
+  const window = windows[phase];
+  if (!window) return null;
+  const available = Math.max(0, windows.clipEnd - Math.max(0, layer.appearAt));
+  if (available < LAYER_ANIMATION_MIN_DURATION) return null;
+  const other: LayerAnimationPhase = phase === 'enter' ? 'exit' : 'enter';
+  const otherAuthored = layerAnimationDuration(getLayerAnimation(layer, other));
+  const delta = roundMilliseconds(deltaSeconds);
+  if (delta === 0) return null;
+  const target = clamp(
+    roundMilliseconds(window.duration + delta),
+    LAYER_ANIMATION_MIN_DURATION,
+    available,
+  );
+  if (Math.abs(target - window.duration) < 0.0005) return null;
+  let next = target;
+  if (target + otherAuthored > available + 1e-9) {
+    const headroom = available - target;
+    next = headroom <= 1e-9 ? LAYER_ANIMATION_MAX_DURATION : (target * otherAuthored) / headroom;
+  }
+  next = clamp(roundMilliseconds(next), LAYER_ANIMATION_MIN_DURATION, LAYER_ANIMATION_MAX_DURATION);
+  const current = layerAnimationDuration(getLayerAnimation(layer, phase));
+  return Math.abs(next - current) < 0.0005 ? null : next;
+}
+
+/**
+ * The single `layer.patch` a released handle (or one arrow-key step) commits:
+ * only the dragged side's preset object with the new duration. The core retires
+ * the legacy `effect` fade in the same transaction, so undo restores both.
+ */
+export function layerAnimationPatch(
+  layer: Layer,
+  phase: LayerAnimationPhase,
+  duration: number,
+): LayerPatch | null {
+  const current = getLayerAnimation(layer, phase);
+  if (!current) return null;
+  const animation = { ...current, duration: clampLayerAnimationDuration(duration) };
+  const patch: LayerPatch = {};
+  if (phase === 'enter') patch.enterAnimation = animation;
+  else patch.exitAnimation = animation;
+  return patch;
+}
+
 /** Split eligibility for the toolbar, context menu and tests (single audio clip only). */
 export function timelineSplitState(
   page: Page,
@@ -179,6 +330,9 @@ export function PageTimeline({
   const playback = externalPlayback ?? fallbackPlayback;
   const duration = playback.duration;
   const playing = playback.playing;
+  // M3.2-D: exit windows must sit on the real playback tail, never on the
+  // authoring extent that only pads the visible timeline.
+  const pageDuration = useMemo(() => pagePlaybackDuration(project, page), [project, page]);
   const hints = useShortcutHints();
   const [view, setView] = useState({ start: 0, end: 300 });
   const [rangeExtent, setRangeExtent] = useState(0);
@@ -234,6 +388,13 @@ export function PageTimeline({
     side: 'in' | 'out';
     duration: number;
   } | null>(null);
+  // Transient authored duration of one enter/exit side while its handle drags.
+  const [animationDraft, setAnimationDraft] = useState<{
+    layerId: string;
+    phase: LayerAnimationPhase;
+    duration: number;
+  } | null>(null);
+  const cancelAnimationGesture = useRef<(() => void) | null>(null);
   const [razorHover, setRazorHover] = useState<{
     clipId: string;
     at: number;
@@ -367,6 +528,7 @@ export function PageTimeline({
     setObjectScroll(0);
     setAudioScroll(0);
     setFadeDraft(null);
+    setAnimationDraft(null);
   }, [page.id]);
 
   // Tool-only gestures and razor feedback must not survive a mode switch, a
@@ -379,6 +541,11 @@ export function PageTimeline({
       setRazorHover(null);
     },
     [activeTool, page.id, timelineWindow?.popupDocument],
+  );
+
+  useLayoutEffect(
+    () => () => cancelAnimationGesture.current?.(),
+    [activeTool, page.id, project.id, project.revision, timelineWindow?.popupDocument],
   );
 
   // When the page grows while the view is still fully zoomed out, follow it.
@@ -949,6 +1116,119 @@ export function PageTimeline({
     inputWindow.addEventListener('pointerup', end);
     inputWindow.addEventListener('pointercancel', end);
     inputWindow.addEventListener('blur', end);
+  }
+
+  function animationPhaseLabel(phase: LayerAnimationPhase) {
+    return phase === 'enter' ? '进场动画' : '出场动画';
+  }
+
+  function commitLayerAnimation(layer: Layer, phase: LayerAnimationPhase, duration: number) {
+    const patch = layerAnimationPatch(layer, phase, duration);
+    if (!patch) return;
+    onCommand({ type: 'layer.patch', pageId: page.id, layerId: layer.id, patch });
+    setNotice(animationPhaseLabel(phase) + ' ' + duration.toFixed(2) + ' 秒');
+  }
+
+  /** One arrow-key step; the same commit path as a released pointer. */
+  function adjustLayerAnimation(layer: Layer, phase: LayerAnimationPhase, delta: number) {
+    if (clipLocked(page, { kind: 'layer', id: layer.id })) {
+      setNotice('图层或所在轨道已锁定，先解锁再调整' + animationPhaseLabel(phase) + '时长');
+      return;
+    }
+    const next = layerAnimationDurationFromDrag(layer, pageDuration, phase, delta);
+    if (next === null) return;
+    commitLayerAnimation(layer, phase, next);
+  }
+
+  /**
+   * M3.2-D: the inner edge of an enter/exit segment drags like an audio fade
+   * corner. Only a local draft follows the pointer; one `layer.patch` carrying
+   * just that side's duration is committed on release so the whole adjustment
+   * is a single undo step. Escape, window blur, pointercancel and a lost capture
+   * drop the draft without writing.
+   */
+  function beginAnimationDurationDrag(
+    event: ReactPointerEvent<HTMLElement>,
+    layer: Layer,
+    phase: LayerAnimationPhase,
+  ) {
+    if (event.button !== 0) return;
+    if (forwardTool) {
+      onClipPointerDown(event, 'layer', layer.id, 'move');
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (!selectedRefs.some((ref) => ref.kind === 'layer' && ref.id === layer.id))
+      selectLayerClip(layer);
+    if (clipLocked(page, { kind: 'layer', id: layer.id })) {
+      setNotice('图层或所在轨道已锁定，先解锁再调整' + animationPhaseLabel(phase) + '时长');
+      return;
+    }
+    if (!getLayerAnimationWindows(layer, pageDuration)[phase]) return;
+    playback.pause();
+    cancelAnimationGesture.current?.();
+    const target = event.currentTarget;
+    const doc = target.ownerDocument;
+    const inputWindow = doc.defaultView ?? window;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    let moved = false;
+    let done = false;
+    target.focus?.({ preventScroll: true });
+    const durationAt = (clientX: number) => {
+      const delta = (phase === 'enter' ? clientX - startX : startX - clientX) / cssPx;
+      return layerAnimationDurationFromDrag(layer, pageDuration, phase, delta);
+    };
+    function cleanup() {
+      if (done) return;
+      done = true;
+      inputWindow.removeEventListener('pointermove', move);
+      inputWindow.removeEventListener('pointerup', end);
+      inputWindow.removeEventListener('pointercancel', cancel);
+      inputWindow.removeEventListener('blur', cancel);
+      doc.removeEventListener('keydown', keydown, true);
+      target.removeEventListener('lostpointercapture', cancel);
+      if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+      if (cancelAnimationGesture.current === cleanup) cancelAnimationGesture.current = null;
+      setAnimationDraft(null);
+    }
+    function cancel() {
+      cleanup();
+    }
+    function move(moveEvent: PointerEvent) {
+      if (moveEvent.pointerId !== pointerId) return;
+      if (!moved && Math.abs(moveEvent.clientX - startX) < 1) return;
+      moved = true;
+      const duration = durationAt(moveEvent.clientX);
+      setAnimationDraft(duration === null ? null : { layerId: layer.id, phase, duration });
+    }
+    function end(endEvent: PointerEvent) {
+      if (endEvent.pointerId !== pointerId) return;
+      const commit =
+        moved || Math.abs(endEvent.clientX - startX) >= 1 ? durationAt(endEvent.clientX) : null;
+      cleanup();
+      if (commit === null) return;
+      commitLayerAnimation(layer, phase, commit);
+    }
+    function keydown(keyEvent: KeyboardEvent) {
+      if (keyEvent.key !== 'Escape') return;
+      keyEvent.preventDefault();
+      keyEvent.stopPropagation();
+      cancel();
+    }
+    cancelAnimationGesture.current = cleanup;
+    inputWindow.addEventListener('pointermove', move);
+    inputWindow.addEventListener('pointerup', end);
+    inputWindow.addEventListener('pointercancel', cancel);
+    inputWindow.addEventListener('blur', cancel);
+    doc.addEventListener('keydown', keydown, true);
+    target.addEventListener('lostpointercapture', cancel);
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {
+      // Synthetic or detached pointer events still finish via window listeners.
+    }
   }
 
   function selectTrack(trackId: string) {
@@ -2108,6 +2388,22 @@ export function PageTimeline({
                         (ref) => ref.kind === 'layer' && ref.id === layer.id,
                       );
                       const keyframeTimes = listLayerKeyframeTimes(layer);
+                      const animationLayer =
+                        animationDraft?.layerId === layer.id
+                          ? layerWithAnimationDuration(
+                              layer,
+                              animationDraft.phase,
+                              animationDraft.duration,
+                            )
+                          : layer;
+                      const animationMarks = layerAnimationSegments({
+                        layer: animationLayer,
+                        pageDuration,
+                        clipStart: start,
+                        clipWidth,
+                        pxPerSecond: cssPx,
+                      });
+                      const animationLocked = clipLocked(page, { kind: 'layer', id: layer.id });
                       return (
                         <Fragment key={layer.id}>
                           <div
@@ -2155,6 +2451,116 @@ export function PageTimeline({
                                 onClipPointerDown(event, 'layer', layer.id, 'trim-end')
                               }
                             />
+                            {animationMarks.enter && (
+                              <span
+                                className="timeline-object-animation enter"
+                                data-testid="timeline-object-animation-enter"
+                                data-phase="enter"
+                                data-duration={animationMarks.enter.window.duration.toFixed(3)}
+                                data-start={animationMarks.enter.window.start.toFixed(3)}
+                                data-end={animationMarks.enter.window.end.toFixed(3)}
+                                style={{
+                                  left: animationMarks.enter.left,
+                                  width: animationMarks.enter.width,
+                                }}
+                                aria-hidden="true"
+                              />
+                            )}
+                            {animationMarks.exit && (
+                              <span
+                                className="timeline-object-animation exit"
+                                data-testid="timeline-object-animation-exit"
+                                data-phase="exit"
+                                data-duration={animationMarks.exit.window.duration.toFixed(3)}
+                                data-start={animationMarks.exit.window.start.toFixed(3)}
+                                data-end={animationMarks.exit.window.end.toFixed(3)}
+                                style={{
+                                  left: animationMarks.exit.left,
+                                  width: animationMarks.exit.width,
+                                }}
+                                aria-hidden="true"
+                              />
+                            )}
+                            {animationMarks.enter && (
+                              <span
+                                data-testid="timeline-object-animation-enter-handle"
+                                role="slider"
+                                tabIndex={0}
+                                className="timeline-object-animation-handle enter"
+                                data-animation-handle="enter"
+                                aria-label={
+                                  '进场动画时长 ' +
+                                  animationMarks.enter.window.duration.toFixed(2) +
+                                  ' 秒'
+                                }
+                                aria-valuemin={LAYER_ANIMATION_MIN_DURATION}
+                                aria-valuemax={Number(animationMarks.enter.max.toFixed(3))}
+                                aria-valuenow={Number(
+                                  animationMarks.enter.window.duration.toFixed(3),
+                                )}
+                                aria-valuetext={
+                                  animationMarks.enter.window.duration.toFixed(2) + ' 秒'
+                                }
+                                title="拖动调整进场动画时长"
+                                aria-disabled={animationLocked || undefined}
+                                style={{ left: animationMarks.enter.handleLeft }}
+                                onPointerDown={(event) =>
+                                  beginAnimationDurationDrag(event, layer, 'enter')
+                                }
+                                onKeyDown={(event) => {
+                                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')
+                                    return;
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  adjustLayerAnimation(
+                                    layer,
+                                    'enter',
+                                    (event.shiftKey ? 0.1 : 0.05) *
+                                      (event.key === 'ArrowRight' ? 1 : -1),
+                                  );
+                                }}
+                              />
+                            )}
+                            {animationMarks.exit && (
+                              <span
+                                data-testid="timeline-object-animation-exit-handle"
+                                role="slider"
+                                tabIndex={0}
+                                className="timeline-object-animation-handle exit"
+                                data-animation-handle="exit"
+                                aria-label={
+                                  '出场动画时长 ' +
+                                  animationMarks.exit.window.duration.toFixed(2) +
+                                  ' 秒'
+                                }
+                                aria-valuemin={LAYER_ANIMATION_MIN_DURATION}
+                                aria-valuemax={Number(animationMarks.exit.max.toFixed(3))}
+                                aria-valuenow={Number(
+                                  animationMarks.exit.window.duration.toFixed(3),
+                                )}
+                                aria-valuetext={
+                                  animationMarks.exit.window.duration.toFixed(2) + ' 秒'
+                                }
+                                title="拖动调整出场动画时长"
+                                aria-disabled={animationLocked || undefined}
+                                style={{ left: animationMarks.exit.handleLeft }}
+                                onPointerDown={(event) =>
+                                  beginAnimationDurationDrag(event, layer, 'exit')
+                                }
+                                onKeyDown={(event) => {
+                                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')
+                                    return;
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  adjustLayerAnimation(
+                                    layer,
+                                    'exit',
+                                    -(event.shiftKey ? 0.1 : 0.05) *
+                                      (event.key === 'ArrowRight' ? 1 : -1),
+                                  );
+                                }}
+                              />
+                            )}
                             {showThumbnails && layer.type === 'image' && layer.assetId && (
                               <img
                                 className="timeline-clip-thumbnail"

@@ -1434,6 +1434,101 @@
   pointer-events: none;
 }
 
+/* --- M3.2-D: object clip enter/exit animation segments --- */
+.timeline-object-animation {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.timeline-object-animation.enter {
+  background: repeating-linear-gradient(
+    45deg,
+    color-mix(in srgb, var(--accent) 30%, transparent) 0 4px,
+    color-mix(in srgb, var(--accent) 10%, transparent) 4px 8px
+  );
+  border-left: 1px solid color-mix(in srgb, var(--accent) 68%, transparent);
+}
+
+.timeline-object-animation.exit {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--accent) 30%, transparent) 0 4px,
+    color-mix(in srgb, var(--accent) 10%, transparent) 4px 8px
+  );
+  border-right: 1px solid color-mix(in srgb, var(--accent) 68%, transparent);
+}
+
+/* The inner edge is the boundary the handle edits. */
+.timeline-object-animation::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--accent) 85%, transparent);
+}
+
+.timeline-object-animation.enter::after {
+  right: 0;
+}
+
+.timeline-object-animation.exit::after {
+  left: 0;
+}
+
+/*
+ * The handle stays below .timeline-clip-handle (z-index 3): when a very short
+ * segment shares an edge with a trim handle, trimming keeps the press.
+ */
+.timeline-object-animation-handle {
+  position: absolute;
+  z-index: 2;
+  width: 9px;
+  height: 11px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 85%, var(--panel));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bg) 55%, transparent);
+  cursor: ew-resize;
+  opacity: 0.66;
+  transform: translateX(-50%);
+  touch-action: none;
+}
+
+.timeline-object-animation-handle.enter {
+  top: 1px;
+}
+
+.timeline-object-animation-handle.exit {
+  bottom: 1px;
+}
+
+.timeline-object-animation-handle::before {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  background: repeating-linear-gradient(90deg, var(--bg) 0 1px, transparent 1px 3px);
+  opacity: 0.6;
+}
+
+.timeline-clip:hover .timeline-object-animation-handle,
+.timeline-clip.selected .timeline-object-animation-handle,
+.timeline-object-animation-handle:focus-visible {
+  opacity: 1;
+}
+
+.timeline-object-animation-handle:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.timeline-object-animation-handle[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.35;
+}
+
 .timeline-lane-empty {
   position: absolute;
   top: 50%;

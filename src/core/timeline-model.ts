@@ -1,5 +1,6 @@
 import { uid } from './ids';
 import type { AudioClip, AudioTrack, Layer, Motion, ObjectTrack, Page } from './project';
+import { layerAnimationDuration } from './layer-animation';
 
 /** Default number of object and audio tracks on a fresh page. */
 export const DEFAULT_OBJECT_TRACKS = 3;
@@ -37,7 +38,10 @@ export function hasMotionKeyframes(motion: Motion | null | undefined): boolean {
  * only count effects that actually animate or fade.
  */
 export function layerEffectEnd(
-  layer: Pick<Layer, 'appearAt' | 'duration' | 'motion' | 'opacity' | 'effect'>,
+  layer: Pick<
+    Layer,
+    'appearAt' | 'duration' | 'motion' | 'opacity' | 'effect' | 'enterAnimation' | 'exitAnimation'
+  >,
 ): number {
   if (layer.duration !== null) return layer.appearAt + layer.duration;
   let end = layer.appearAt;
@@ -48,8 +52,19 @@ export function layerEffectEnd(
   const opacity = layer.opacity;
   const opacityKeys = opacity?.enabled !== false ? (opacity?.keyframes ?? []) : [];
   for (const key of opacityKeys) end = Math.max(end, layer.appearAt + key.at);
-  if (layer.effect.type === 'fade' && layer.effect.enabled !== false)
-    end = Math.max(end, layer.appearAt + layer.effect.duration);
+  // An open-ended clip must be long enough to finish its enter and exit presets.
+  // The legacy fade only counts while it is still the single source of truth
+  // (no explicit enterAnimation); an explicit preset suppresses it entirely so
+  // the fade can never run twice.
+  const enterDuration =
+    layer.enterAnimation === undefined
+      ? layer.effect.type === 'fade' && layer.effect.enabled !== false
+        ? layer.effect.duration
+        : 0
+      : layerAnimationDuration(layer.enterAnimation);
+  const exitDuration = layerAnimationDuration(layer.exitAnimation);
+  const animationTotal = enterDuration + exitDuration;
+  if (animationTotal > 0) end = Math.max(end, layer.appearAt + animationTotal);
   return roundMilliseconds(end);
 }
 

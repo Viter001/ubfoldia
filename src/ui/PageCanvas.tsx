@@ -2,7 +2,7 @@ import { useShortcutHints } from './useShortcutHints';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Command, Layer, Page, Project } from '../core/project';
 import { listLayerKeyframeTimes, sampleLayerEffects, setPropertyValueAt } from '../core/effects';
-import { layerVisibleOnTrack } from '../core/timeline';
+import { layerVisibleOnTrack, pagePlaybackDuration } from '../core/timeline';
 import {
   alignLayerPatches,
   arrangementBounds,
@@ -17,6 +17,7 @@ import {
   computeLayerFrame,
   computeRotationHandlePage,
   computeViewportTransform,
+  layerLocalToPage,
   pageToScreen,
   sampleMotionPath,
   screenToPage,
@@ -67,6 +68,7 @@ import {
   type TextBoxRect,
 } from './InlinePageText';
 import { withLiveTextHeight } from '../player/LiveTextRenderer';
+import { composeLayerEnterExit } from '../player/Playback';
 import type { PageTextWritingMode } from '../core/text-style';
 import { dialogueStyleFor } from '../core/dialogue';
 import { dialogueRectStyle } from '../player/DialogueOverlay';
@@ -550,6 +552,56 @@ export function PageCanvas({
       selectedLayer && selectedVisible ? computeLayerFrame(selectedLayer, playback.time) : null,
     [selectedLayer, selectedVisible, playback.time],
   );
+
+  // The real page length and stage drive the same enter/exit sampling as the
+  // rendered scene, so an open-ended exit window never disagrees with the body.
+  const pageDuration = useMemo(() => pagePlaybackDuration(project, page), [project, page]);
+  const stage = useMemo(
+    () => ({ width: project.width, height: project.height }),
+    [project.width, project.height],
+  );
+
+  /**
+   * Base-pose fallback for a selected layer whose enter/exit body is degenerate:
+   * the first enter frame, a fully wiped clip or a body flown out of the
+   * viewport. `dashed` keeps the visible frame; `hit` adds the drag target only
+   * when the body itself is truly unclickable, so an alpha-0 body never steals
+   * clicks from the layers above it. Ordinary layers keep their old hit zones.
+   */
+  const selectionBaseFrame = useMemo(() => {
+    if (!selectedLayer || !selectedVisible) return { dashed: false, hit: false };
+    const sampled = sampleLayerEffects(selectedLayer, playback.time, pageDuration, stage);
+    const enterExit = sampled.enterExit;
+    const animated =
+      enterExit.dx !== 0 ||
+      enterExit.dy !== 0 ||
+      enterExit.scale !== 1 ||
+      enterExit.angle !== 0 ||
+      enterExit.alpha !== 1 ||
+      enterExit.clipInset !== null;
+    if (!animated) return { dashed: false, hit: false };
+    const clip = enterExit.clipInset;
+    const fullyClipped = Boolean(clip && (clip[0] + clip[2] >= 100 || clip[1] + clip[3] >= 100));
+    let offViewport = false;
+    if (!fullyClipped) {
+      const visual = composeLayerEnterExit(selectedLayer, sampled);
+      const { width, height } = selectedLayer;
+      const corners = [
+        layerLocalToPage(selectedLayer, visual, { x: 0, y: 0 }),
+        layerLocalToPage(selectedLayer, visual, { x: width, y: 0 }),
+        layerLocalToPage(selectedLayer, visual, { x: width, y: height }),
+        layerLocalToPage(selectedLayer, visual, { x: 0, y: height }),
+      ].map((point) => pageToScreen(view, point));
+      const minX = Math.min(...corners.map((point) => point.x));
+      const maxX = Math.max(...corners.map((point) => point.x));
+      const minY = Math.min(...corners.map((point) => point.y));
+      const maxY = Math.max(...corners.map((point) => point.y));
+      offViewport = !(maxX > 0 && minX < vpSize.width && maxY > 0 && minY < vpSize.height);
+    }
+    const invisible = sampled.effectiveOpacity <= 0.01;
+    const blocking = fullyClipped || offViewport;
+    return { dashed: blocking || invisible, hit: blocking };
+  }, [selectedLayer, selectedVisible, playback.time, pageDuration, stage, view, vpSize]);
 
   const cropEligible = Boolean(
     selectedOriginal && selectedOriginal.type === 'image' && selectedVisible && !isSelectedLocked,
@@ -2685,17 +2737,32 @@ export function PageCanvas({
               const se = pageToScreen(view, frame.corners.se);
               const sw = pageToScreen(view, frame.corners.sw);
               const primary = id === selectedLayerId;
+              // Degenerate animated bodies (alpha 0, wiped, flown off-screen)
+              // keep a dashed base-pose frame that can start the normal layer
+              // drag instead of forcing the author into the layer list.
+              const baseFrame = primary && selectionBaseFrame.dashed && selectionOverlay;
+              const baseHit = primary && selectionBaseFrame.hit && selectionOverlay;
               return (
                 <polygon
                   key={id}
                   data-testid="canvas-layer-selection"
                   data-selection-id={id}
                   data-primary={primary ? 'true' : 'false'}
+                  data-base-hit={baseHit ? 'true' : undefined}
                   points={`${nw.x},${nw.y} ${ne.x},${ne.y} ${se.x},${se.y} ${sw.x},${sw.y}`}
                   className={
                     'page-canvas-selection-poly' +
                     (primary ? '' : ' secondary') +
-                    (primary && cropMode ? ' crop-mode' : '')
+                    (primary && cropMode ? ' crop-mode' : '') +
+                    (baseFrame ? ' base-frame' : '') +
+                    (baseHit ? ' base-hit' : '')
+                  }
+                  onPointerDown={
+                    baseHit
+                      ? (event) => {
+                          if (selectedOriginal) startLayerBodyDrag(event, selectedOriginal);
+                        }
+                      : undefined
                   }
                 />
               );

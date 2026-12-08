@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Project, Page, Layer } from '../core/project';
-import { sampleLayerEffects } from '../core/effects';
-import { layerPlaybackEnd, layerVisibleOnTrack, pagePlaybackDuration } from '../core/timeline';
+import { sampleLayerEffects, type SampledLayerEffects } from '../core/effects';
+import { layerVisibleOnTrack, pagePlaybackDuration } from '../core/timeline';
 import { AudioPlaybackEngine } from './audio-engine';
 import {
   applyMutations,
@@ -21,6 +21,74 @@ import { InteractionDebugger } from './InteractionDebugger';
 import { dialogueStyleFor } from '../core/dialogue';
 import { DialogueOverlay, dialogueChoiceStyle } from './DialogueOverlay';
 export type ResolveAsset = (project: Project, id: string) => string;
+
+/**
+ * Page-local second the reader clock must keep sampling. The shared real page
+ * length covers minimum duration, audio that outlives the layers and open-ended
+ * enter/exit presets; authored markers keep their old reach so none regress.
+ */
+export function sceneClockEnd(project: Project, page: Page): number {
+  const markerEnd = page.markers.reduce((end, marker) => Math.max(end, marker.at), 0);
+  return Math.max(pagePlaybackDuration(project, page), markerEnd);
+}
+
+/**
+ * Compose the sampled base pose with the enter/exit delta (page-space offset,
+ * additive angle and multiplied scale). The editor selection frame keeps using
+ * the raw base pose, so handles never drift with the animation.
+ */
+export function composeLayerEnterExit(
+  layer: Layer,
+  sampled: SampledLayerEffects,
+): SampledLayerEffects {
+  const enterExit = sampled.enterExit;
+  if (
+    !enterExit ||
+    (enterExit.dx === 0 && enterExit.dy === 0 && enterExit.scale === 1 && enterExit.angle === 0)
+  )
+    return sampled;
+  return {
+    ...sampled,
+    x: sampled.x + enterExit.dx,
+    y: sampled.y + enterExit.dy,
+    angle: sampled.angle + enterExit.angle,
+    scaleX: sampled.scaleX * enterExit.scale,
+    scaleY: sampled.scaleY * enterExit.scale,
+  };
+}
+
+/**
+ * The one CSS transform string shared by the scene layer and the layer-bound
+ * hotspot. Mirror switches stay a signed scale so the authored values keep
+ * their positive semantics.
+ */
+export function layerVisualTransform(
+  layer: Pick<Layer, 'flipX' | 'flipY'>,
+  sampled: Pick<SampledLayerEffects, 'x' | 'y' | 'angle' | 'scaleX' | 'scaleY'>,
+  allowTranslate = true,
+): string | undefined {
+  const scaleX = sampled.scaleX * (layer.flipX ? -1 : 1);
+  const scaleY = sampled.scaleY * (layer.flipY ? -1 : 1);
+  const parts: string[] = [];
+  if (allowTranslate && (sampled.x !== 0 || sampled.y !== 0))
+    parts.push('translate(' + sampled.x + 'px, ' + sampled.y + 'px)');
+  if (sampled.angle !== 0) parts.push('rotate(' + sampled.angle + 'deg)');
+  if (scaleX !== 1 || scaleY !== 1)
+    parts.push(
+      scaleX === scaleY ? 'scale(' + scaleX + ')' : 'scale(' + scaleX + ', ' + scaleY + ')',
+    );
+  return parts.length ? parts.join(' ') : undefined;
+}
+
+/** CSS clip-path: inset(top right bottom left) from the preset percentages. */
+export function layerClipPath(
+  clipInset: readonly [number, number, number, number] | null,
+): string | undefined {
+  if (!clipInset) return undefined;
+  const [top, right, bottom, left] = clipInset;
+  return 'inset(' + top + '% ' + right + '% ' + bottom + '% ' + left + '%)';
+}
+
 export function Scene({
   resolveAssetUrl,
   project,
@@ -142,6 +210,16 @@ export function Scene({
     target.addEventListener('pointercancel', cancel);
   }
   const playback = elapsed !== undefined;
+  // The real page length drives open-ended exit windows; compute it once per
+  // Scene render instead of once per layer so the layer loop stays O(n).
+  const pageDuration = useMemo(
+    () => (playback ? pagePlaybackDuration(project, page) : undefined),
+    [playback, project, page],
+  );
+  const stage = useMemo(
+    () => ({ width: project.width, height: project.height }),
+    [project.width, project.height],
+  );
   const sceneNode = (
     <div
       className={'scene' + (clipToPage ? '' : ' scene-unclipped')}
@@ -179,23 +257,20 @@ export function Scene({
             : drag?.id === original.id
               ? { ...original, ...drag }
               : original;
-        const sampled = sampleLayerEffects(l, playback ? elapsed : l.appearAt);
+        const editingThis = Boolean(editing && textEditor?.layerId === l.id);
+        // Frozen transition scenes keep the pose at their supplied elapsed
+        // time. The inline editor uses the base pose so it remains typeable.
+        const enterExitActive = playback && !editingThis;
+        const sampled = sampleLayerEffects(l, playback ? elapsed : l.appearAt, pageDuration, stage);
         // Same composition as the editor geometry: translate -> rotate ->
-        // signed scale. Mirror switches only flip the tensor sign here; the
-        // authored animation scale values stay positive.
-        const scaleX = sampled.scaleX * (l.flipX ? -1 : 1);
-        const scaleY = sampled.scaleY * (l.flipY ? -1 : 1);
-        const transformParts: string[] = [];
-        if (playback && (sampled.x !== 0 || sampled.y !== 0))
-          transformParts.push('translate(' + sampled.x + 'px, ' + sampled.y + 'px)');
-        if (sampled.angle !== 0) transformParts.push('rotate(' + sampled.angle + 'deg)');
-        if (scaleX !== 1 || scaleY !== 1)
-          transformParts.push(
-            scaleX === scaleY ? 'scale(' + scaleX + ')' : 'scale(' + scaleX + ', ' + scaleY + ')',
-          );
-        const transform = transformParts.length ? transformParts.join(' ') : undefined;
+        // signed scale. The enter/exit delta joins the same transform while the
+        // selection frame keeps reading the raw base pose.
+        const visual = enterExitActive ? composeLayerEnterExit(l, sampled) : sampled;
+        const transform = layerVisualTransform(l, visual, playback);
         const cropFrame = l.type === 'image' ? sampled.cropFrame : null;
-        const effectiveOpacity = playback ? sampled.effectiveOpacity : sampled.opacity;
+        const effectiveOpacity =
+          playback && enterExitActive ? sampled.effectiveOpacity : sampled.opacity;
+        const clipPath = enterExitActive ? layerClipPath(sampled.enterExit.clipInset) : undefined;
         return (
           <div
             key={l.id}
@@ -223,6 +298,7 @@ export function Scene({
               opacity: effectiveOpacity < 1 || l.opacity !== null ? effectiveOpacity : undefined,
               transformOrigin: l.pivot.x * 100 + '% ' + l.pivot.y * 100 + '%',
               transform,
+              clipPath,
             }}
           >
             {l.type === 'image' ? (
@@ -268,7 +344,10 @@ export function Scene({
             ) : editing && textEditor?.layerId === l.id ? (
               textEditor.element
             ) : (
-              <LiveTextRenderer layer={l} />
+              <LiveTextRenderer
+                layer={l}
+                textProgress={enterExitActive ? sampled.enterExit.textProgress : null}
+              />
             )}
             {editing && !managedOverlay && selected === l.id && (
               <button
@@ -400,9 +479,10 @@ export function Player({
     setElapsed(0);
     elapsedRef.current = 0;
     firedMarkersRef.current.clear();
-    const sceneEnd = page.layers.reduce((end, layer) => Math.max(end, layerPlaybackEnd(layer)), 0);
-    const markerEnd = page.markers.reduce((end, marker) => Math.max(end, marker.at), 0);
-    const clockEnd = Math.max(sceneEnd, markerEnd);
+    // Open-ended layers must keep sampling until the shared real page length
+    // (minimum duration, unfinished audio, enter + exit), not only until the
+    // last layer clip; authored markers keep their old reach.
+    const clockEnd = sceneClockEnd(snapshot, page);
     const checkMarkers = (seconds: number) => {
       for (const marker of page.markers) {
         if (marker.at <= seconds + 0.001 && !firedMarkersRef.current.has(marker.id)) {
@@ -428,7 +508,7 @@ export function Player({
     frame = requestAnimationFrame(tick);
     clock.current = frame;
     return () => cancelAnimationFrame(frame);
-  }, [pageId, entry, nextId, page]);
+  }, [pageId, entry, nextId, page, snapshot]);
 
   // The page stays on screen when playback finishes; only the status changes.
   useEffect(() => {
@@ -627,6 +707,11 @@ export function Player({
           hotspotIsActive(hotspot, session, (layerId) => layerBaseVisible(page, layerId, elapsed)),
         )
       : [];
+  // Layer-bound hotspots reuse the exact scene composition so the clickable
+  // rectangle stays glued to the animated body without changing the routing
+  // visibility rules.
+  const hotspotStage = { width: snapshot.width, height: snapshot.height };
+  const hotspotPageDuration = pagePlaybackDuration(snapshot, page);
   const stageOverlay = (
     <>
       {activeHotspots.length > 0 && (
@@ -656,19 +741,13 @@ export function Player({
             if (hotspot.kind === 'layer' && hotspot.targetLayerId) {
               const targetLayer = page.layers.find((item) => item.id === hotspot.targetLayerId);
               if (!targetLayer) return null;
-              const sampled = sampleLayerEffects(targetLayer, elapsed);
-              const hotspotScaleX = sampled.scaleX * (targetLayer.flipX ? -1 : 1);
-              const hotspotScaleY = sampled.scaleY * (targetLayer.flipY ? -1 : 1);
-              const parts: string[] = [];
-              if (sampled.x !== 0 || sampled.y !== 0)
-                parts.push('translate(' + sampled.x + 'px, ' + sampled.y + 'px)');
-              if (sampled.angle !== 0) parts.push('rotate(' + sampled.angle + 'deg)');
-              if (hotspotScaleX !== 1 || hotspotScaleY !== 1)
-                parts.push(
-                  hotspotScaleX === hotspotScaleY
-                    ? 'scale(' + hotspotScaleX + ')'
-                    : 'scale(' + hotspotScaleX + ', ' + hotspotScaleY + ')',
-                );
+              const hotspotTransform = layerVisualTransform(
+                targetLayer,
+                composeLayerEnterExit(
+                  targetLayer,
+                  sampleLayerEffects(targetLayer, elapsed, hotspotPageDuration, hotspotStage),
+                ),
+              );
               return (
                 <button
                   key={hotspot.id}
@@ -684,7 +763,7 @@ export function Player({
                     height: targetLayer.height,
                     transformOrigin:
                       targetLayer.pivot.x * 100 + '% ' + targetLayer.pivot.y * 100 + '%',
-                    transform: parts.length ? parts.join(' ') : undefined,
+                    transform: hotspotTransform,
                   }}
                   onClick={onHit}
                   onMouseEnter={onHover}
@@ -814,6 +893,7 @@ export function Player({
               project={snapshot}
               page={next}
               elapsed={0}
+              animate={false}
               missing={missing}
             />
           </div>

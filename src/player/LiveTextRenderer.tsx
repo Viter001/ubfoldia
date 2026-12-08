@@ -1,10 +1,12 @@
 import { useId, useMemo } from 'react';
 import type { ReactNode, SVGProps } from 'react';
 import type { Layer, LayerPatch } from '../core/project';
+import type { LayerAnimationTextProgress } from '../core/layer-animation';
 import {
   layoutPageText,
   resolvePageTextStyle,
   resolvedTextFont,
+  segmentTextGraphemes,
   type PageTextColumn,
   type PageTextGradient,
   type PageTextLayout,
@@ -299,13 +301,48 @@ export type LiveTextRendererProps = {
   draftText?: string | null;
   /** 测试/宿主注入的测量函数；缺省使用真实浏览器 Canvas。 */
   measure?: TextMeasure | null;
+  /**
+   * 时序采样器给出的逐字/逐行显现进度（M3.2）。缺省或进度为 1 时完全走
+   * M3.1 的原始艺术字路径，因此静态大文本不会凭空多出每字一个节点。
+   */
+  textProgress?: LayerAnimationTextProgress | null;
 };
+
+type RevealNode = {
+  /** 单元序号；字素模式下是本节点第一个字素，逐行模式是行序号。 */
+  start: number;
+  /** 逐行模式直接写在此 <text> 上；字素模式固定为 1。 */
+  opacity: number;
+  units: Array<{ text: string; opacity: number }>;
+};
+
+/**
+ * 把显现比例映射成每个单元的透明度。softness 是单元间的柔滑宽度（0 为
+ * 硬切），因此 typewriter 恒定硬切、text-fade-char/text-line 只软边界。
+ */
+function revealAlphas(total: number, progress: number, softness: number): number[] {
+  const clamped = Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 1;
+  const revealed = clamped * total;
+  const soft = Number.isFinite(softness) ? Math.max(0, softness) : 0;
+  const hardCount = Math.floor(revealed + 1e-9);
+  const alphas: number[] = [];
+  for (let index = 0; index < total; index += 1) {
+    if (soft <= 0) alphas.push(index < hardCount ? 1 : 0);
+    else alphas.push(Math.max(0, Math.min(1, (revealed - index) / soft)));
+  }
+  return alphas;
+}
 
 /**
  * 页面文字的唯一 SVG 渲染入口。保留 `.text-content` 容器与可访问正文，
  * 图层外层属性由 `Scene` 统一持有。
  */
-export function LiveTextRenderer({ layer, draftText = null, measure }: LiveTextRendererProps) {
+export function LiveTextRenderer({
+  layer,
+  draftText = null,
+  measure,
+  textProgress = null,
+}: LiveTextRendererProps) {
   const rawId = useId();
   const idBase = 'lt_' + rawId.replace(/[^a-zA-Z0-9_-]/g, '');
   const gradientId = idBase + '_gradient';
@@ -341,6 +378,44 @@ export function LiveTextRenderer({ layer, draftText = null, measure }: LiveTextR
   const bounds = gradient ? boundsOf(layout) : null;
   const vector = gradient && bounds ? gradientVector(bounds, gradient.angle) : null;
   const vertical = layout.writingMode === 'vertical';
+  // Reveal only while the preset is mid-flight; progress 1 is the ordinary
+  // M3.1 path (one <text> per line/column) so static text never explodes into
+  // one node per grapheme.
+  const reveal =
+    textProgress && Number.isFinite(textProgress.progress) && textProgress.progress < 1
+      ? textProgress
+      : null;
+  const revealNodes = new Map<number, RevealNode>();
+  if (reveal) {
+    const nodeTexts = vertical
+      ? measurement.visibleColumns.map((entry) => entry.text)
+      : measurement.visibleLines.filter((line) => line.text).map((line) => line.text);
+    const nodeKeys = vertical
+      ? measurement.visibleColumns.map((entry) => entry.column.index)
+      : measurement.visibleLines.filter((line) => line.text).map((line) => line.index);
+    const unitTexts = nodeTexts.map((text) =>
+      reveal.mode === 'text-line' ? [text] : segmentTextGraphemes(text),
+    );
+    const total = unitTexts.reduce((sum, units) => sum + units.length, 0);
+    const alphas = revealAlphas(
+      total,
+      reveal.progress,
+      reveal.mode === 'typewriter' ? 0 : reveal.softness,
+    );
+    let cursor = 0;
+    nodeKeys.forEach((key, nodeIndex) => {
+      const units = unitTexts[nodeIndex].map((text) => {
+        const opacity = alphas[cursor] ?? 0;
+        cursor += 1;
+        return { text, opacity };
+      });
+      revealNodes.set(key, {
+        start: cursor - units.length,
+        opacity: reveal.mode === 'text-line' ? (units[0]?.opacity ?? 0) : 1,
+        units,
+      });
+    });
+  }
   const boxStroke = box?.stroke
     ? Math.min(box.strokeWidth, measurement.width / 2, measurement.height / 2)
     : 0;
@@ -369,6 +444,7 @@ export function LiveTextRenderer({ layer, draftText = null, measure }: LiveTextR
         role="img"
         aria-label={textLabel || undefined}
         data-live-text-mode={mode}
+        data-text-reveal={reveal ? reveal.mode : undefined}
       >
         {(gradient || shadow) && (
           <defs>
@@ -427,35 +503,64 @@ export function LiveTextRenderer({ layer, draftText = null, measure }: LiveTextR
           />
         ) : null}
         {vertical
-          ? measurement.visibleColumns.map(({ column, text }) => (
-              <text
-                key={'col-' + column.index}
-                data-text-column={column.index}
-                x={num(column.x + column.width / 2)}
-                y={num(column.y)}
-                style={{ writingMode: 'vertical-rl' }}
-                textAnchor="start"
-                dominantBaseline="central"
-                xmlSpace="preserve"
-                {...paint}
-              >
-                {text}
-              </text>
-            ))
-          : measurement.visibleLines.map((line) =>
-              line.text ? (
+          ? measurement.visibleColumns.map(({ column, text }) => {
+              const node = revealNodes.get(column.index);
+              return (
+                <text
+                  key={'col-' + column.index}
+                  data-text-column={column.index}
+                  data-text-unit={node && reveal?.mode === 'text-line' ? node.start : undefined}
+                  opacity={node ? node.opacity : undefined}
+                  x={num(column.x + column.width / 2)}
+                  y={num(column.y)}
+                  style={{ writingMode: 'vertical-rl' }}
+                  textAnchor="start"
+                  dominantBaseline="central"
+                  xmlSpace="preserve"
+                  {...paint}
+                >
+                  {node && reveal?.mode !== 'text-line'
+                    ? node.units.map((unit, index) => (
+                        <tspan
+                          key={index}
+                          data-text-unit={node.start + index}
+                          opacity={unit.opacity}
+                        >
+                          {unit.text}
+                        </tspan>
+                      ))
+                    : text}
+                </text>
+              );
+            })
+          : measurement.visibleLines.map((line) => {
+              if (!line.text) return null;
+              const node = revealNodes.get(line.index);
+              return (
                 <text
                   key={'line-' + line.index}
                   data-text-line={line.index}
+                  data-text-unit={node && reveal?.mode === 'text-line' ? node.start : undefined}
+                  opacity={node ? node.opacity : undefined}
                   x={num(line.x)}
                   y={num(line.y + measurement.baseline)}
                   xmlSpace="preserve"
                   {...paint}
                 >
-                  {line.text}
+                  {node && reveal?.mode !== 'text-line'
+                    ? node.units.map((unit, index) => (
+                        <tspan
+                          key={index}
+                          data-text-unit={node.start + index}
+                          opacity={unit.opacity}
+                        >
+                          {unit.text}
+                        </tspan>
+                      ))
+                    : line.text}
                 </text>
-              ) : null,
-            )}
+              );
+            })}
       </svg>
     </div>
   );

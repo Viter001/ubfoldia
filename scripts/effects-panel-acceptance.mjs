@@ -281,9 +281,14 @@ try {
   await page.getByTestId('effects-add-effect').click();
   await page.getByRole('menuitem', { name: /进场淡入/ }).click();
   await waitForPredicate(page, () =>
-    window.studio
-      .invoke('state')
-      .then((reply) => reply.value.project.pages[0].layers[0].effect.type === 'fade'),
+    window.studio.invoke('state').then((reply) => {
+      const layer = reply.value.project.pages[0].layers[0];
+      return (
+        layer.enterAnimation?.preset === 'fade' &&
+        layer.effect.type === 'none' &&
+        layer.effect.duration === 0.4
+      );
+    }),
   );
 
   // Verify canvas renders scale(1.5, 0.8) and crop wrapper.
@@ -440,7 +445,8 @@ try {
   assert.ok(Array.isArray(diskImage.motion.translate[0].bezier));
   assert.equal(diskImage.opacity.keyframes[0].easing, 'ease-in-out');
   assert.ok(Math.abs(diskImage.crop.x - 0.1) < 0.002);
-  assert.equal(diskImage.effect.type, 'fade');
+  assert.equal(diskImage.enterAnimation.preset, 'fade');
+  assert.deepEqual(diskImage.effect, { type: 'none', duration: 0.4 });
 
   // Scenario 5: Legacy motion.delay > 0 detection + one-click normalize.
   await page.locator('[data-layer="' + text.id + '"]').click();

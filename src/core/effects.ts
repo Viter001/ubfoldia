@@ -10,7 +10,22 @@ import type {
   TranslationKeyframe,
 } from './project';
 import type { CropFrame } from './timeline';
+import {
+  getLayerAnimation,
+  getLayerAnimationWindows,
+  identityLayerAnimationDelta,
+  isLayerAnimationActive,
+  isTextAnimationPreset,
+  layerAnimationDelta,
+  layerAnimationEasing,
+  type LayerAnimationDelta,
+  type LayerAnimationPhase,
+  type LayerAnimationTextProgress,
+} from './layer-animation';
 import { MILLISECOND, PAGE_TIME_LIMIT, roundMilliseconds, sameMillisecond } from './timeline-model';
+
+/** Enter/exit overlay deltas, kept separate from the base motion pose. */
+export type LayerEnterExitSample = LayerAnimationDelta;
 
 /** Property rows exposed by the effects panel. */
 export type AnimatableProperty = 'position' | 'scale' | 'rotation' | 'opacity';
@@ -41,6 +56,8 @@ export type SampledLayerEffects = {
   hasRotationAnimation: boolean;
   hasOpacityAnimation: boolean;
   motionDelay: number;
+  /** Enter/exit overlay; multiplied/added onto the base pose by the renderer. */
+  enterExit: LayerEnterExitSample;
 };
 
 type AnyKeyframe = RotationKeyframe | TranslationKeyframe | ScaleKeyframe | OpacityKeyframe;
@@ -293,10 +310,90 @@ function cropFrameFor(layer: Layer): CropFrame | null {
 }
 
 /**
- * One-shot sampling used by the editor canvas, the player clock and the effects
- * panel. `elapsed` is the page-local second.
+ * Samples one phase of the enter/exit preset in page-local seconds.
+ *
+ * An unchanged legacy fade keeps its original ramp. When an authored exit
+ * shares the clip, both animations use the visible, possibly compressed
+ * windows. The exit reverses time so the same curve plays backwards.
  */
-export function sampleLayerEffects(layer: Layer, elapsed: number): SampledLayerEffects {
+export function sampleLayerAnimation(
+  layer: Layer,
+  phase: LayerAnimationPhase,
+  elapsed: number,
+  pageDuration?: number,
+  stage?: { width: number; height: number },
+): LayerAnimationDelta {
+  const animation = getLayerAnimation(layer, phase);
+  if (!isLayerAnimationActive(animation)) return identityLayerAnimationDelta();
+  if (isTextAnimationPreset(animation.preset) && layer.type !== 'text')
+    return identityLayerAnimationDelta();
+  const legacyFade =
+    phase === 'enter' &&
+    layer.enterAnimation === undefined &&
+    layer.effect.type === 'fade' &&
+    layer.effect.enabled !== false;
+  const windows = getLayerAnimationWindows(layer, pageDuration);
+  if (legacyFade && !windows.exit) {
+    const duration = layer.effect.duration > 0 ? layer.effect.duration : 1;
+    const alpha = clamp((finiteNumber(elapsed) - layer.appearAt) / duration, 0, 1);
+    return { ...identityLayerAnimationDelta(), alpha };
+  }
+  const window = windows[phase];
+  if (!window || window.duration <= 0) return identityLayerAnimationDelta();
+  const at = finiteNumber(elapsed, window.start);
+  // Outside its own window a phase is a strict identity: an exit that has not
+  // started must not claim the textProgress/alpha slot before the enter runs.
+  if (phase === 'exit' ? at < window.start : at > window.end) return identityLayerAnimationDelta();
+  const progress = clamp((at - window.start) / window.duration, 0, 1);
+  // Exit reverses time within the same curve: present = ease(1 - exitProgress).
+  const eased = evaluateEasing(
+    layerAnimationEasing(animation),
+    phase === 'enter' ? progress : 1 - progress,
+    animation.bezier,
+  );
+  return layerAnimationDelta(animation, phase, eased, layer, stage);
+}
+
+function combineClipInsets(
+  left: [number, number, number, number] | null,
+  right: [number, number, number, number] | null,
+): [number, number, number, number] | null {
+  if (!left) return right;
+  if (!right) return left;
+  return [
+    Math.max(left[0], right[0]),
+    Math.max(left[1], right[1]),
+    Math.max(left[2], right[2]),
+    Math.max(left[3], right[3]),
+  ];
+}
+
+function composeEnterExit(
+  enter: LayerAnimationDelta,
+  exit: LayerAnimationDelta,
+): LayerEnterExitSample {
+  return {
+    dx: enter.dx + exit.dx,
+    dy: enter.dy + exit.dy,
+    scale: clamp(enter.scale * exit.scale, SCALE_MIN, SCALE_MAX),
+    angle: clamp(enter.angle + exit.angle, -ANGLE_LIMIT, ANGLE_LIMIT),
+    alpha: clamp(enter.alpha * exit.alpha, 0, 1),
+    clipInset: combineClipInsets(enter.clipInset, exit.clipInset),
+    textProgress: (exit.textProgress ?? enter.textProgress) as LayerAnimationTextProgress | null,
+  };
+}
+
+/**
+ * One-shot sampling used by the editor canvas, the player clock and the effects
+ * panel. `elapsed` is the page-local second; `pageDuration` is the real
+ * pagePlaybackDuration used to place an open-ended clip's exit animation.
+ */
+export function sampleLayerEffects(
+  layer: Layer,
+  elapsed: number,
+  pageDuration?: number,
+  stage?: { width: number; height: number },
+): SampledLayerEffects {
   const clipLocal = finiteNumber(elapsed) - layer.appearAt;
   const motion = layer.motion;
   const motionEnabled = !!motion && motion.enabled !== false;
@@ -367,8 +464,12 @@ export function sampleLayerEffects(layer: Layer, elapsed: number): SampledLayerE
     }
   }
 
-  const fadeEnabled = layer.effect.type === 'fade' && layer.effect.enabled !== false;
-  const fadeAlpha = fadeEnabled ? clamp(clipLocal / layer.effect.duration, 0, 1) : 1;
+  // The legacy fade is a single source of truth: it only runs while no
+  // enterAnimation was ever authored (explicit null counts as authored).
+  const fadeEnabled =
+    layer.enterAnimation === undefined &&
+    layer.effect.type === 'fade' &&
+    layer.effect.enabled !== false;
   const cropEnabled = layer.type === 'image' && !!layer.crop && layer.crop.enabled !== false;
 
   // Overshooting handles may push a sampled value outside its legal domain. The
@@ -379,6 +480,12 @@ export function sampleLayerEffects(layer: Layer, elapsed: number): SampledLayerE
   angle = clamp(angle, -ANGLE_LIMIT, ANGLE_LIMIT);
   opacity = clamp(opacity, 0, 1);
 
+  const enter = sampleLayerAnimation(layer, 'enter', elapsed, pageDuration, stage);
+  const enterExit = composeEnterExit(
+    enter,
+    sampleLayerAnimation(layer, 'exit', elapsed, pageDuration, stage),
+  );
+
   return {
     x,
     y,
@@ -386,8 +493,9 @@ export function sampleLayerEffects(layer: Layer, elapsed: number): SampledLayerE
     scaleY,
     angle,
     opacity,
-    fadeAlpha,
-    effectiveOpacity: opacity * fadeAlpha,
+    fadeAlpha: fadeEnabled ? enter.alpha : 1,
+    // One opacity multiply: the legacy fade is already folded into enterExit.alpha.
+    effectiveOpacity: opacity * enterExit.alpha,
     cropFrame: cropEnabled ? cropFrameFor(layer) : null,
     motionEnabled,
     opacityEnabled,
@@ -398,6 +506,7 @@ export function sampleLayerEffects(layer: Layer, elapsed: number): SampledLayerE
     hasRotationAnimation: motionEnabled && motion!.rotation.length > 0,
     hasOpacityAnimation: opacityEnabled && (opacityEffect?.keyframes?.length ?? 0) > 0,
     motionDelay,
+    enterExit,
   };
 }
 

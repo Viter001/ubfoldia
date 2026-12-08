@@ -264,32 +264,26 @@ try {
   await layerRow.click();
   await page.getByRole('tab', { name: '效果控件', exact: true }).click();
   await page.getByTestId('effects-panel').waitFor();
-  const fadeGroup = page.locator('[data-effect-group="fade"]');
-  if ((await fadeGroup.count()) === 0) {
-    await page.getByTestId('effects-add-effect').click();
-    await page.getByRole('menuitem', { name: /进场淡入/ }).click();
-  } else {
-    const fadeToggle = page.getByRole('checkbox', { name: '启用进场淡入', exact: true });
-    if (!(await fadeToggle.isChecked())) await fadeToggle.check();
-  }
+  const enterGroup = page.getByTestId('effect-animation-enter');
+  await enterGroup.getByRole('button', { name: '淡入', exact: true }).click();
+  const fadeToggle = enterGroup.getByTestId('effect-animation-enter-bypass');
+  if (!(await fadeToggle.isChecked())) await fadeToggle.check();
   const layerName = '森林插画 1';
-  await waitForPage(
-    (current) =>
-      current.layers.some(
-        (layerItem) => layerItem.name === layerName && layerItem.effect.type === 'fade',
-      ),
-    'layer effect fade',
-  );
   const animated = await waitForPage(
     (current) =>
       current.layers.some(
-        (layerItem) => layerItem.name === layerName && layerItem.effect.type === 'fade',
+        (layerItem) =>
+          layerItem.name === layerName &&
+          layerItem.enterAnimation?.preset === 'fade' &&
+          layerItem.enterAnimation.enabled !== false &&
+          layerItem.effect.type === 'none' &&
+          layerItem.effect.duration === 0.4,
       ),
-    'layer effect fade confirmed',
+    'enter animation fade replaces the legacy layer effect',
   );
   console.log(
     'Layer animation patched',
-    JSON.stringify(animated.layers.find((l) => l.name === layerName).effect),
+    JSON.stringify(animated.layers.find((l) => l.name === layerName).enterAnimation),
   );
   await page.screenshot({ path: resolve(evidence, 'editor-ribbon.png') });
 

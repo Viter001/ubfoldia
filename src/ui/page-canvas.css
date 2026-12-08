@@ -352,6 +352,21 @@
   stroke-width: 1.75;
 }
 
+/*
+ * Base-pose fallback frame (M3.2-B). When the animated body is invisible,
+ * fully wiped or flown out of the viewport, the dashed base frame stays
+ * clickable so the author drags it exactly like the body.
+ */
+.page-canvas-selection-poly.base-frame {
+  stroke-dasharray: 5 3;
+}
+
+.page-canvas-selection-poly.base-hit {
+  fill: transparent;
+  pointer-events: all;
+  cursor: move;
+}
+
 /* Layer marquee dragged from empty canvas or pasteboard space. */
 .page-canvas-layer-marquee {
   position: absolute;

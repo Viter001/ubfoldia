@@ -91,6 +91,8 @@ export type ExportLayer = Pick<
   | 'color'
   | 'align'
   | 'effect'
+  | 'enterAnimation'
+  | 'exitAnimation'
 >;
 
 export type ExportObjectTrack = Pick<ObjectTrack, 'id' | 'name' | 'visible'>;
@@ -237,6 +239,7 @@ const VALIDATION_MESSAGES: Record<string, string> = {
   INVALID_DIALOGUE: '页面阅读框配置无效，无法导出',
   INVALID_HOTSPOT: '画面热区配置无效，无法导出',
   INVALID_GRAPH: '交互逻辑图包含无效引用或连线，无法导出',
+  TEXT_ANIMATION_REQUIRES_TEXT: '文字专属的进出场预设只能用于文字图层，无法导出',
 };
 
 function describeInvalidProject(error: unknown): string {
@@ -285,6 +288,10 @@ function toExportLayer(layer: Layer): ExportLayer {
     color: layer.color,
     align: layer.align,
     effect: layer.effect,
+    // Preset animations travel only when authored; an explicit null is kept so
+    // the runtime can tell "no enter animation" from a legacy never-written layer.
+    ...(layer.enterAnimation === undefined ? {} : { enterAnimation: layer.enterAnimation }),
+    ...(layer.exitAnimation === undefined ? {} : { exitAnimation: layer.exitAnimation }),
   };
 }
 

@@ -699,7 +699,7 @@
   pointer-events: none;
 }
 
-.effects-fade-bar {
+.effects-animation-window {
   position: absolute;
   top: 6px;
   bottom: 6px;
@@ -768,6 +768,160 @@
 
 .effects-kf.dragging {
   z-index: 5;
+}
+
+/* PPT Enter/Exit Quick Presets + Same-Group Deep Tuning (text-and-motion §3) */
+.effects-animation-quick {
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.effects-animation-phase {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-bottom: 1px solid var(--hairline, var(--border));
+}
+
+.effects-animation-phase:last-child {
+  border-bottom: 0;
+}
+
+.effects-animation-cards {
+  position: relative;
+  /* These rows span both columns, including the column divider. */
+  z-index: 13;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--raised) 22%, var(--panel));
+}
+
+.effects-panel.is-narrow .effects-animation-cards {
+  padding: 6px 8px;
+}
+
+.effects-animation-card {
+  flex: 0 0 auto;
+  height: 22px;
+  min-width: 52px;
+  max-width: 96px;
+  padding: 0 6px;
+  border: 1px solid var(--hairline, var(--border));
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.effects-animation-card:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.effects-animation-card:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.effects-animation-card.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  font-weight: 600;
+}
+
+.effects-animation-card.none {
+  color: var(--muted);
+  background: transparent;
+}
+
+.effects-animation-card.none.active {
+  color: var(--text);
+  background: var(--raised);
+}
+
+.effects-animation-card:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.effects-animation-state {
+  flex: none;
+  margin-left: auto;
+  padding-left: 6px;
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.effects-animation-state.bypassed {
+  color: var(--warning);
+}
+
+.effects-animation-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  min-width: 0;
+}
+
+.effects-animation-phase .effects-prop-label {
+  flex-basis: 62px;
+}
+
+.effects-animation-field .effects-prop-label {
+  flex-basis: auto;
+}
+
+.effects-animation-select {
+  height: 20px;
+  max-width: 148px;
+  min-width: 44px;
+  padding: 0 2px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--input-bg) 65%, transparent);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11px;
+  outline: none;
+}
+
+.effects-animation-select:hover:not(:disabled) {
+  border-color: var(--border);
+}
+
+.effects-animation-select:focus {
+  border-color: var(--accent);
+  background: var(--input-bg);
+}
+
+.effects-animation-select:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.effects-animation-hint {
+  padding: 4px 10px 6px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--raised) 12%, var(--panel));
 }
 
 /* Overlays */
