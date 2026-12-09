@@ -259,7 +259,11 @@ function trackPlaybackEnd(project: Project, track: Track | null | undefined): nu
  */
 export function pagePlaybackDuration(project: Project, page: Page): number {
   let end = page.minimumDuration ?? 0;
-  for (const layer of page.layers) end = Math.max(end, layerPlaybackEnd(layer));
+  for (const layer of page.layers) {
+    const track = page.objectTracks.find((item) => item.id === layer.trackId);
+    if (track && !track.visible) continue;
+    end = Math.max(end, layerPlaybackEnd(layer));
+  }
   for (const clip of page.audioClips) {
     if (clip.loop || !audioClipPlayable(page, clip)) continue;
     end = Math.max(end, clip.startAt + clip.duration);

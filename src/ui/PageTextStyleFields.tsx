@@ -61,6 +61,17 @@ export function presetTextPatch(
   return withLiveTextHeight(layer, patch, measure ?? null);
 }
 
+/** 预设卡面外框样式（底框背景与边框，避免与文字 background-clip: text 冲突）。 */
+function presetPreviewBoxStyle(preset: PageTextPreset): CSSProperties {
+  const box = preset.textStyle.box;
+  const surface: CSSProperties = {};
+  if (box?.fill) surface.backgroundColor = box.fill;
+  if (box?.stroke && (box.strokeWidth ?? 0) > 0) {
+    surface.border = Math.min(2, box.strokeWidth ?? 0) + 'px solid ' + box.stroke;
+  }
+  return surface;
+}
+
 /** 预设卡面预览：直接由同一份样式数据推导，不改动任何工程字段。 */
 export function presetPreviewStyle(preset: PageTextPreset): CSSProperties {
   const style = preset.textStyle;
@@ -75,21 +86,19 @@ export function presetPreviewStyle(preset: PageTextPreset): CSSProperties {
   if (style.fontWeight) preview.fontWeight = style.fontWeight;
   if (style.fontStyle) preview.fontStyle = style.fontStyle;
   if (style.strokeColor && (style.strokeWidth ?? 0) > 0) {
-    preview.WebkitTextStroke = Math.min(2, style.strokeWidth ?? 0) + 'px ' + style.strokeColor;
+    preview.WebkitTextStroke = Math.min(1.5, style.strokeWidth ?? 0) + 'px ' + style.strokeColor;
   }
   if (style.shadow) {
-    preview.textShadow =
-      style.shadow.offsetX +
-      'px ' +
-      style.shadow.offsetY +
-      'px ' +
-      style.shadow.blur +
-      'px ' +
-      style.shadow.color;
-  }
-  if (style.box?.fill) preview.backgroundColor = style.box.fill;
-  if (style.box?.stroke && (style.box.strokeWidth ?? 0) > 0) {
-    preview.border = (style.box.strokeWidth ?? 0) + 'px solid ' + style.box.stroke;
+    const dx = Math.max(-4, Math.min(4, style.shadow.offsetX));
+    const dy = Math.max(-4, Math.min(4, style.shadow.offsetY));
+    const blur = Math.max(0, Math.min(8, style.shadow.blur));
+    if (style.gradient) {
+      // Chromium paints text-shadow on top of background-clip:text transparent fills;
+      // drop-shadow preserves the gold/neon gradient cleanly behind the glyph.
+      preview.filter = `drop-shadow(${dx}px ${dy}px ${blur}px ${style.shadow.color})`;
+    } else {
+      preview.textShadow = `${dx}px ${dy}px ${blur}px ${style.shadow.color}`;
+    }
   }
   return preview;
 }
@@ -125,7 +134,7 @@ function ColorInput({
       }}
       onBlur={(event) => {
         const next = event.currentTarget.value;
-        if (next !== value) onCommit(next);
+        if (next.toLowerCase() !== value.toLowerCase()) onCommit(next);
       }}
     />
   );
@@ -164,9 +173,10 @@ export function PageTextStyleFields({
   const shadow = style.shadow ?? null;
   const box = style.box ?? null;
   const strokeActive = Boolean(style.strokeColor && (style.strokeWidth ?? 0) > 0);
-  const familyValue =
-    PAGE_FONT_FAMILIES.find((item) => item.stack === style.fontFamily)?.id ??
-    (style.fontFamily ? 'custom' : 'default');
+  const familyValue = customFamily
+    ? 'custom'
+    : (PAGE_FONT_FAMILIES.find((item) => item.stack === style.fontFamily)?.id ??
+      (style.fontFamily ? 'custom' : 'default'));
   const updateGradient = (next: PageTextGradient) => write({ gradient: normalizeGradient(next) });
   const updateStop = (index: number, changes: { offset?: number; color?: string }) => {
     if (!gradient) return;
@@ -197,15 +207,26 @@ export function PageTextStyleFields({
               disabled={readOnly}
               onClick={() => {
                 const patch = presetTextPatch(layer, preset.id, measure ?? null);
-                if (patch) onPatch(patch);
+                if (!patch) return;
+                if (
+                  patch.color?.toLowerCase() === layer.color?.toLowerCase() &&
+                  patch.height === undefined &&
+                  patch.width === undefined &&
+                  JSON.stringify(patch.textStyle) === JSON.stringify(layer.textStyle)
+                ) {
+                  return;
+                }
+                onPatch(patch);
               }}
             >
               <span
                 className="ps-text-preset-preview"
                 aria-hidden="true"
-                style={presetPreviewStyle(preset)}
+                style={presetPreviewBoxStyle(preset)}
               >
-                字
+                <span className="ps-text-preset-glyph" style={presetPreviewStyle(preset)}>
+                  字
+                </span>
               </span>
               <span className="ps-text-preset-label">{preset.name}</span>
             </button>
@@ -256,8 +277,9 @@ export function PageTextStyleFields({
             disabled={readOnly}
             onChange={(value: string) => {
               const stack = safeFontFamilyStack(value);
-              if (stack === style.fontFamily) return;
-              write({ fontFamily: stack });
+              const nextFamily = stack || undefined;
+              if (nextFamily === style.fontFamily) return;
+              write({ fontFamily: nextFamily });
             }}
           />
         ) : null}
@@ -474,7 +496,11 @@ export function PageTextStyleFields({
                 max={24}
                 step={0.5}
                 disabled={readOnly}
-                onCommit={(strokeWidth) => write({ strokeWidth })}
+                onCommit={(strokeWidth) =>
+                  strokeWidth <= 0
+                    ? write({ strokeColor: null, strokeWidth: 0 })
+                    : write({ strokeWidth })
+                }
               />
             </label>
           </>

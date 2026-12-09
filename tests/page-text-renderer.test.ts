@@ -10,7 +10,13 @@ import {
   measureLiveText,
   withLiveTextHeight,
 } from '../src/player/LiveTextRenderer.tsx';
-import { presetTextPatch, textStylePatch } from '../src/ui/PageTextStyleFields.tsx';
+import { PAGE_TEXT_PRESETS } from '../src/core/text-style.ts';
+import {
+  presetPreviewStyle,
+  presetTextPatch,
+  textStylePatch,
+} from '../src/ui/PageTextStyleFields.tsx';
+import { inlineTextareaStyle } from '../src/ui/InlinePageText.tsx';
 import { LayersPanel } from '../src/ui/LayersPanel.tsx';
 
 const noop = () => {};
@@ -505,4 +511,80 @@ test('locked layer patches still refuse preset and style writes', () => {
     }),
   );
   assert.equal(layerOf(service, id).textStyle, undefined);
+});
+
+test('LiveTextRenderer avoids clipping non-overflowing strokes/glows and hides box at textProgress=0', () => {
+  const { service, pageId } = fixture();
+  const id = addText(service, pageId, { writingMode: 'horizontal' });
+  const preset = presetTextPatch(layerOf(service, id), 'gilt-title')!;
+  service.execute({
+    type: 'layer.patch',
+    pageId,
+    layerId: id,
+    patch: { ...preset, text: '标题' },
+  });
+  const pointHtml = renderText(layerOf(service, id));
+  assert.equal(pointHtml.includes('<clipPath'), false);
+
+  const boxId = addText(service, pageId, { writingMode: 'horizontal' });
+  const boxedPreset = presetTextPatch(layerOf(service, boxId), 'handbook-tape')!;
+  service.execute({
+    type: 'layer.patch',
+    pageId,
+    layerId: boxId,
+    patch: { ...boxedPreset, text: '标题' },
+  });
+  const hiddenBox = renderText(layerOf(service, boxId), {
+    textProgress: { mode: 'typewriter', progress: 0, softness: 0, phase: 'exit' },
+  });
+  assert.match(hiddenBox, /data-text-box="true"[^>]*opacity="0"/);
+
+  // Gradient preset preview uses filter drop-shadow instead of text-shadow so
+  // background-clip:text never gets covered by dark shadows in Chromium.
+  const gilt = PAGE_TEXT_PRESETS.find((item) => item.id === 'gilt-title')!;
+  const preview = presetPreviewStyle(gilt);
+  assert.equal(preview.textShadow, undefined);
+  assert.match(String(preview.filter ?? ''), /drop-shadow\(/);
+});
+
+test('inline editing stays un-mirrored, visible at opacity 0, and preserves box/overflow', () => {
+  const { service, pageId } = fixture();
+  const id = addText(service, pageId, { frame: { x: 40, y: 40, width: 240, height: 120 } });
+  service.execute({
+    type: 'layer.patch',
+    pageId,
+    layerId: id,
+    patch: {
+      text: '镜像文字',
+      flipX: true,
+      opacity: { value: 0 },
+      textStyle: {
+        frameMode: 'area',
+        box: {
+          fill: '#f4e3a5',
+          stroke: '#6a472a',
+          strokeWidth: 2,
+          radius: 8,
+          paddingX: 8,
+          paddingY: 6,
+        },
+      },
+    },
+  });
+  const layer = layerOf(service, id);
+  const style = inlineTextareaStyle(layer, layer.text ?? '');
+  assert.equal(style.background, '#f4e3a5');
+  assert.equal(style.overflow, 'auto');
+
+  const html = renderScene(service, {
+    editing: true,
+    elapsed: 0,
+    textEditor: {
+      layerId: id,
+      element: React.createElement('textarea', { 'data-testid': 'inline-editor' }),
+    },
+  });
+  // Un-mirrored while editing (no negative scaleX) and minimum legible opacity.
+  assert.equal(html.includes('scale(-1'), false);
+  assert.match(html, /opacity:0\.35/);
 });

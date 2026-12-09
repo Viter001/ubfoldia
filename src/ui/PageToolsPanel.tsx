@@ -161,8 +161,10 @@ const GROUPS: readonly ToolGroup[] = [
     actionId: 'page.tool.path-shape',
     icon: (
       <ToolIcon>
-        <ellipse {...stroke} cx="10" cy="10" rx="7" ry="4.4" />
-        <circle {...stroke} cx="10" cy="10" r="1.4" />
+        <ellipse {...stroke} cx="10" cy="10" rx="6.5" ry="4.5" strokeDasharray="2.5 2" />
+        <rect x="2.2" y="8.6" width="2.8" height="2.8" rx="0.5" fill="currentColor" />
+        <rect x="15" y="8.6" width="2.8" height="2.8" rx="0.5" fill="currentColor" />
+        <rect x="8.6" y="4.1" width="2.8" height="2.8" rx="0.5" fill="currentColor" />
       </ToolIcon>
     ),
     children: [

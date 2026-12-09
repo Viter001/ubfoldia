@@ -48,6 +48,7 @@
  */
 .live-text-content {
   position: relative;
+  overflow: visible;
 }
 
 .live-text-content.live-text-auto {
@@ -57,7 +58,7 @@
 
 .live-text-svg {
   display: block;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .incoming {

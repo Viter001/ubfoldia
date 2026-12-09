@@ -328,18 +328,16 @@ export function PageCanvas({
   }, [guidePreferences.gridSize]);
 
   // D-102/M1.2B: a tool change or page switch releases whatever pointer gesture
-  // was in flight without committing it.
+  // was in flight without committing it. An active inline text draft commits
+  // cleanly instead of being silently dropped.
   useLayoutEffect(() => {
     cancelActiveGesture();
     setZoomMarquee(null);
     setTextBoxDraft(null);
     setMotionShapeDraft(null);
     setMotionInsert(null);
-    // A page/tool switch must never keep an editor bound to a hidden layer.
-    // Ordinary blur already committed; this drops only an orphaned draft.
     if (inlineEditRef.current) {
-      inlineEditRef.current = null;
-      setInlineEdit(null);
+      endInlineEditRef.current?.(true);
     }
   }, [tool, page.id, project.id]);
 
@@ -353,7 +351,8 @@ export function PageCanvas({
   useEffect(() => {
     if (!playback.playing) return;
     // Playback keeps the old behaviour: crop/pivot modes leave instead of
-    // editing a moving stage. Hand and the other tools can stay.
+    // editing a moving stage, and an open inline text draft commits first.
+    if (inlineEditRef.current) endInlineEditRef.current?.(true);
     cancelActiveGesture();
     if (tool === 'crop' || tool === 'pivot') setTool('select');
     setDrafts(null);
@@ -501,7 +500,29 @@ export function PageCanvas({
     inlineEdit && inlineEdit.projectId === project.id && inlineEdit.pageId === page.id
       ? page.layers.find((item) => item.id === inlineEdit.layerId)
       : undefined;
-  const inlineEditing = Boolean(inlineEdit);
+  const editingLayerTrack = editingLayer
+    ? page.objectTracks.find((item) => item.id === editingLayer.trackId)
+    : undefined;
+  const editingLayerUsable = Boolean(
+    editingLayer &&
+    editingLayer.type === 'text' &&
+    !editingLayer.locked &&
+    !editingLayerTrack?.locked &&
+    editingLayer.visible &&
+    editingLayerTrack?.visible !== false &&
+    layerVisibleOnTrack(page, editingLayer, playback.time),
+  );
+  const inlineEditing = Boolean(inlineEdit && editingLayerUsable);
+
+  // If the editing layer is deleted, hidden, locked or moved off-window externally,
+  // clear the stale inline edit state so canvas overlays are never left stuck.
+  useEffect(() => {
+    if (!inlineEdit) return;
+    if (!editingLayerUsable) {
+      inlineEditRef.current = null;
+      setInlineEdit(null);
+    }
+  }, [inlineEdit, editingLayerUsable]);
 
   function startInlineEdit(layer: Layer, ids?: { projectId: string; pageId: string }) {
     if (layer.type !== 'text') return;
@@ -521,6 +542,10 @@ export function PageCanvas({
     setInlineEdit(edit);
   }
 
+  const endInlineEditRef = useRef<((commit: boolean, restoreCanvasFocus?: boolean) => void) | null>(
+    null,
+  );
+
   /**
    * Single commit latch: keyboard handlers and the following blur both call
    * here, but the second call sees the cleared ref and does nothing. Point text
@@ -537,13 +562,18 @@ export function PageCanvas({
     setInlineEdit(null);
     if (restoreCanvasFocus) viewportRef.current?.focus({ preventScroll: true });
     if (!commit) return;
-    if (edit.projectId !== project.id || edit.pageId !== page.id) return;
-    const layer = page.layers.find((item) => item.id === edit.layerId);
+    if (edit.projectId !== project.id) return;
+    const targetPage =
+      edit.pageId === page.id ? page : project.pages.find((item) => item.id === edit.pageId);
+    if (!targetPage) return;
+    const layer = targetPage.layers.find((item) => item.id === edit.layerId);
     if (!layer || layer.type !== 'text') return;
-    if (layer.locked || trackLocked(layer)) return;
+    const targetTrack = targetPage.objectTracks.find((item) => item.id === layer.trackId);
+    if (layer.locked || targetTrack?.locked) return;
     const patch = inlineTextPatch(layer, value);
-    if (patch) onCommand({ type: 'layer.patch', pageId: page.id, layerId: layer.id, patch });
+    if (patch) onCommand({ type: 'layer.patch', pageId: targetPage.id, layerId: layer.id, patch });
   }
+  endInlineEditRef.current = endInlineEdit;
 
   const selectedTrack = useMemo(
     () =>
@@ -606,14 +636,22 @@ export function PageCanvas({
       enterExit.scale !== 1 ||
       enterExit.angle !== 0 ||
       enterExit.alpha !== 1 ||
-      enterExit.clipInset !== null;
+      enterExit.clipInset !== null ||
+      enterExit.textProgress !== null;
     if (!animated) return { dashed: false, hit: false };
     const clip = enterExit.clipInset;
     const fullyClipped = Boolean(clip && (clip[0] + clip[2] >= 100 || clip[1] + clip[3] >= 100));
     let offViewport = false;
+    let displacedFromBase = false;
     if (!fullyClipped) {
       const visual = composeLayerEnterExit(selectedLayer, sampled);
       const { width, height } = selectedLayer;
+      const baseCorners = [
+        layerLocalToPage(selectedLayer, sampled, { x: 0, y: 0 }),
+        layerLocalToPage(selectedLayer, sampled, { x: width, y: 0 }),
+        layerLocalToPage(selectedLayer, sampled, { x: width, y: height }),
+        layerLocalToPage(selectedLayer, sampled, { x: 0, y: height }),
+      ].map((point) => pageToScreen(view, point));
       const corners = [
         layerLocalToPage(selectedLayer, visual, { x: 0, y: 0 }),
         layerLocalToPage(selectedLayer, visual, { x: width, y: 0 }),
@@ -625,9 +663,20 @@ export function PageCanvas({
       const minY = Math.min(...corners.map((point) => point.y));
       const maxY = Math.max(...corners.map((point) => point.y));
       offViewport = !(maxX > 0 && minX < vpSize.width && maxY > 0 && minY < vpSize.height);
+      const baseMinX = Math.min(...baseCorners.map((point) => point.x));
+      const baseMaxX = Math.max(...baseCorners.map((point) => point.x));
+      const baseMinY = Math.min(...baseCorners.map((point) => point.y));
+      const baseMaxY = Math.max(...baseCorners.map((point) => point.y));
+      displacedFromBase = !(
+        maxX > baseMinX &&
+        minX < baseMaxX &&
+        maxY > baseMinY &&
+        minY < baseMaxY
+      );
     }
-    const invisible = sampled.effectiveOpacity <= 0.01;
-    const blocking = fullyClipped || offViewport;
+    const textHidden = Boolean(enterExit.textProgress && enterExit.textProgress.progress <= 0.001);
+    const invisible = sampled.effectiveOpacity <= 0.01 || textHidden;
+    const blocking = fullyClipped || offViewport || displacedFromBase;
     return { dashed: blocking || invisible, hit: blocking };
   }, [selectedLayer, selectedVisible, playback.time, pageDuration, stage, view, vpSize]);
 
@@ -642,7 +691,7 @@ export function PageCanvas({
   // M3.3-C: the pen/shape tools read the single PageWorkspace tool state. P and
   // U temporarily force the path overlay on (the per-page toggle stays the V
   // preference and is never rewritten); editing controls additionally need one
-  // visible, unlocked, track-unlocked layer.
+  // visible, unlocked, track-unlocked layer whose motion is not bypassed.
   const motionToolMode = isMotionPathTool(tool);
   const motionShapeKind = pathShapeKindForTool(tool);
   const motionEditEnabled = Boolean(
@@ -650,7 +699,8 @@ export function PageCanvas({
     selectionIds.length === 1 &&
     selectedOriginal &&
     selectedVisible &&
-    !isSelectedLocked,
+    !isSelectedLocked &&
+    selectedOriginal.motion?.enabled !== false,
   );
 
   useLayoutEffect(() => {
@@ -1241,6 +1291,14 @@ export function PageCanvas({
     const startClientY = event.clientY;
     const snapTargets = canvasSnapTargetsFor('');
     const thresholdPage = snapThresholdPage(view.effectiveScale);
+    const originPoint =
+      snapEnabled && !event.altKey
+        ? clampTextPoint(
+            solvePointSnap(startPage, snapTargets, thresholdPage).point,
+            project.width,
+            project.height,
+          )
+        : startPage;
     let moved = false;
     let latestFrame: TextBoxRect | null = null;
 
@@ -1272,7 +1330,12 @@ export function PageCanvas({
       } else {
         setGuides([]);
       }
-      const frame = normalizeTextBoxFrame(startPage, current, project.width, project.height);
+      const frame = normalizeTextBoxFrame(
+        moveEvent.altKey ? startPage : originPoint,
+        current,
+        project.width,
+        project.height,
+      );
       latestFrame = frame;
       setTextBoxDraft(frame);
     };
@@ -1365,9 +1428,14 @@ export function PageCanvas({
     }
     if (event.button !== 0) return;
 
-    // U draws its track from anywhere on the stage; the template still targets
-    // the selected single layer and writes only on pointer up.
+    // U draws its track from anywhere on the stage; P appends points when
+    // clicking over other layers (such as full-canvas backgrounds) without
+    // stealing selection, while keeping direct taps on the selected body inert.
     if (motionShapeKind && startMotionShapeGesture(event)) return;
+    if (tool === 'pen' && targetLayer.id !== selectedLayerId) {
+      startPenAppendGesture(event);
+      return;
+    }
 
     // A self-locked layer lets the pointer fall through to the first editable
     // layer underneath, or to the empty page when there is none. Track locks
@@ -1573,8 +1641,17 @@ export function PageCanvas({
         });
         // Point text keeps its measured natural height when a side/corner
         // handle changes the wrap width; area text keeps the authored frame.
-        const patch =
+        let patch =
           startLayer.type === 'text' ? withLiveTextHeight(startLayer, result.patch) : result.patch;
+        if (
+          startLayer.type === 'text' &&
+          startLayer.textStyle?.frameMode === 'point' &&
+          (handle === 'n' || handle === 'nw' || handle === 'ne') &&
+          patch.height !== undefined
+        ) {
+          const bottom = startLayer.y + startLayer.height;
+          patch = { ...patch, y: Math.round((bottom - patch.height) * 100) / 100 };
+        }
         latestPatch = patch;
         setDrafts([{ id: startLayer.id, patch }]);
         setGuides(result.guides);
@@ -1846,6 +1923,7 @@ export function PageCanvas({
 
   function motionEditableLayer(): Layer | null {
     if (selectionIds.length !== 1 || !selectedOriginal) return null;
+    if (selectedOriginal.motion?.enabled === false) return null;
     return layerIsEditable(selectedOriginal) ? selectedOriginal : null;
   }
 
@@ -1853,6 +1931,8 @@ export function PageCanvas({
     if (selectionIds.length > 1) showFloatingNotice('多选时无法编辑运动路径', clientX, clientY);
     else if (selectedOriginal && isSelectedLocked)
       showFloatingNotice(selectedLockMessage, clientX, clientY);
+    else if (selectedOriginal?.motion?.enabled === false)
+      showFloatingNotice('位置动画已旁路，请先在效果控件开启运动', clientX, clientY);
     else showFloatingNotice('请先选择一个可编辑图层', clientX, clientY);
   }
 
@@ -1877,7 +1957,8 @@ export function PageCanvas({
     const pointerId = event.pointerId;
     const startClientX = event.clientX;
     const startClientY = event.clientY;
-    const anchor = pointerToPage(startClientX, startClientY);
+    const rawAnchor = pointerToPage(startClientX, startClientY);
+    const anchor = event.altKey ? rawAnchor : snapTextOrigin(rawAnchor);
     let moved = false;
     let latest: Motion | null = null;
 
@@ -1904,6 +1985,7 @@ export function PageCanvas({
       window.removeEventListener('pointercancel', onCancel);
       if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
       setDrafts(null);
+      setGuides([]);
     };
     const onUp = (upEvent: PointerEvent) => {
       if (upEvent.pointerId !== pointerId) return;
@@ -1917,7 +1999,9 @@ export function PageCanvas({
       if (!motionLayerWritable(layer.id)) return;
       commitLayerPatch(layer.id, { motion: finalMotion });
     };
-    const onCancel = () => cleanup();
+    const onCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId === pointerId) cleanup();
+    };
 
     gestureCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
@@ -1958,6 +2042,8 @@ export function PageCanvas({
     const startClientX = event.clientX;
     const startClientY = event.clientY;
     const start = pointerToPage(startClientX, startClientY);
+    const snapTargets = canvasSnapTargetsFor(layer.id);
+    const thresholdPage = snapThresholdPage(view.effectiveScale);
     let moved = false;
     let latest: Motion | null = null;
 
@@ -1970,10 +2056,18 @@ export function PageCanvas({
       if (!moved && distance < 3) return;
       moved = true;
       const point = pointerToPage(moveEvent.clientX, moveEvent.clientY);
-      const draft = moveMotionPathPoint(layer, index, {
+      let target = {
         x: keyframe.point.x + (point.x - start.x),
         y: keyframe.point.y + (point.y - start.y),
-      });
+      };
+      if (snapEnabled && !moveEvent.altKey && (visibleGuideLines.length || gridSnapForCanvas)) {
+        const snapped = solvePointSnap(target, snapTargets, thresholdPage);
+        target = snapped.point;
+        setGuides(snapped.guides);
+      } else {
+        setGuides([]);
+      }
+      const draft = moveMotionPathPoint(layer, index, target);
       latest = draft;
       setDrafts(draft ? [{ id: layer.id, patch: { motion: draft } }] : null);
     };
@@ -1984,6 +2078,7 @@ export function PageCanvas({
       window.removeEventListener('pointercancel', onCancel);
       if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
       setDrafts(null);
+      setGuides([]);
     };
     const onUp = (upEvent: PointerEvent) => {
       if (upEvent.pointerId !== pointerId) return;
@@ -2000,7 +2095,9 @@ export function PageCanvas({
       if (patchToCommit && motionLayerWritable(layer.id))
         commitLayerPatch(layer.id, { motion: patchToCommit });
     };
-    const onCancel = () => cleanup();
+    const onCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId === pointerId) cleanup();
+    };
 
     gestureCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
@@ -2112,6 +2209,8 @@ export function PageCanvas({
     if (!layer) return;
     event.preventDefault();
     event.stopPropagation();
+    viewportRef.current?.focus({ preventScroll: true });
+    if (playback.playing) playback.pause();
     if (motionPathInsertBlocker(layer, segmentIndex)) return;
     const hit = nearestMotionPathInsertion(
       layer,
@@ -2206,7 +2305,9 @@ export function PageCanvas({
       }
       commitLayerPatch(current.id, { motion });
     };
-    const onCancel = () => cleanup();
+    const onCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId === pointerId) cleanup();
+    };
 
     gestureCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);

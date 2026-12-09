@@ -364,6 +364,13 @@ try {
   const editorPixels = await readLayerPixels(page, editorArtwork);
   expectArtwork(editorPixels);
   await page.screenshot({ path: join(run, 'editor.png') });
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = 'porcelain-cyan';
+  });
+  await page.screenshot({ path: join(run, 'editor-light.png') });
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = 'tui-lime';
+  });
 
   await page.getByRole('button', { name: '从头预览', exact: true }).click();
   const preview = page.locator('.app.player-shell');

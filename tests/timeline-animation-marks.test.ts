@@ -414,3 +414,21 @@ test('static clips keep the old markup and locked clips refuse the handles', () 
     /data-testid="timeline-object-animation-enter-handle"[^>]*aria-disabled="true"/,
   );
 });
+
+test('open-ended clips lengthen cleanly on drag without stalling or exploding to 30s', () => {
+  const single = fixture({
+    duration: null,
+    enter: { preset: 'fade', duration: 2 },
+  });
+  const singleLayer = layerOf(single.page, single.layerId);
+  assert.equal(layerAnimationDurationFromDrag(singleLayer, 2, 'enter', 1.5), 3.5);
+
+  const pair = fixture({
+    duration: null,
+    enter: { preset: 'fade', duration: 1 },
+    exit: { preset: 'fly', duration: 1 },
+  });
+  const pairLayer = layerOf(pair.page, pair.layerId);
+  assert.equal(layerAnimationDurationFromDrag(pairLayer, 2, 'enter', 0.5), 1.5);
+  assert.equal(layerAnimationDurationFromDrag(pairLayer, 2, 'enter', 0.99), 1.99);
+});

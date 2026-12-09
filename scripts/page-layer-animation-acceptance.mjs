@@ -306,6 +306,18 @@ try {
   const both = dataLayer(await state(), imageLayer.id);
   assert.equal(both.exitAnimation.preset, 'wipe');
   assert.equal(both.duration, null);
+  // Verify custom bezier 2x2 inputs stay inside the effects left column without clipping.
+  const easingSelect = group('enter').getByTestId('effect-animation-enter-easing');
+  await easingSelect.selectOption('bezier');
+  await waitRevision(legacy.project.revision + 11);
+  const bezierY2 = group('enter').getByTestId('effect-animation-enter-bezier-y2');
+  await bezierY2.waitFor();
+  const colBox = await effects.locator('.effects-subhead-left').boundingBox();
+  const y2Box = await bezierY2.boundingBox();
+  assert.ok(colBox && y2Box && y2Box.x + y2Box.width <= colBox.x + colBox.width + 2);
+  await page.screenshot({ path: join(run, 'effects-animation-bezier.png') });
+  await undo.click();
+  await waitRevision(legacy.project.revision + 12);
   await patch(imageLayer.id, {
     exitAnimation: { ...both.exitAnimation, duration: 2, direction: 'right', easing: 'linear' },
   });

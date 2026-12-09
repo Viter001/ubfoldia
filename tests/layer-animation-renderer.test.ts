@@ -299,7 +299,8 @@ test('a wipe preset clips the layer container without dropping the base pose', (
   });
   const html = renderScene(service, { elapsed: 0 });
   const layerMarkup = dataLayerMarkup(html, id);
-  assert.match(layerMarkup, /clip-path:inset\(0% 0% 0% 100%\)/);
+  // Enter 'right' clips the right side at t=0 so the layer reveals left-to-right.
+  assert.match(layerMarkup, /clip-path:inset\(0% 100% 0% 0%\)/);
   assert.match(layerMarkup, /left:\d+px/);
 });
 

@@ -405,14 +405,19 @@ export function EffectControlsPanel({
     [view.start, pxPerSecond],
   );
 
+  const layerTrackLocked = useMemo(
+    () => Boolean(layer && page.objectTracks.find((item) => item.id === layer.trackId)?.locked),
+    [layer, page.objectTracks],
+  );
+
   const patchLayer = useCallback(
     (patch: Partial<Layer>) => {
-      // A layer-level lock is strict in the command service (LOCKED_LAYER), so
-      // the panel never asks for a write it knows will be rejected.
-      if (!layer || layer.locked || Object.keys(patch).length === 0) return;
+      // Respect both layer-level lock and object-track lock so menu actions
+      // never bypass the locked state shown in the header and controls.
+      if (!layer || layer.locked || layerTrackLocked || Object.keys(patch).length === 0) return;
       onCommand({ type: 'layer.patch', pageId: page.id, layerId: layer.id, patch });
     },
-    [layer, onCommand, page.id],
+    [layer, layerTrackLocked, onCommand, page.id],
   );
 
   const seek = useCallback(
@@ -1254,12 +1259,13 @@ export function EffectControlsPanel({
             className="effects-add-btn"
             aria-label="添加效果"
             aria-expanded={addMenuOpen}
+            disabled={locked}
             data-testid="effects-add-effect"
             onClick={() => setAddMenuOpen((open) => !open)}
           >
             ＋ 添加效果
           </button>
-          {addMenuOpen && (
+          {addMenuOpen && !locked && (
             <div className="effects-add-menu" role="menu" aria-label="添加可选效果">
               {canAddCrop && (
                 <button

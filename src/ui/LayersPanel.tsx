@@ -190,9 +190,16 @@ function LayerProperties({
     onCommand({ type: 'layer.patch', pageId: page.id, layerId: layer.id, patch: value });
   const setPosition = (x: number, y: number) =>
     patch(setPropertyValueAt(layer, 'position', { x, y }, time));
-  // 点文字改框宽 = 改折行宽度，自然高度必须在同一条 layer.patch 里重算。
-  const applySize = (value: LayerPatch) =>
-    patch(withLiveTextHeight({ ...layer, ...value } as Layer, value));
+  // 点文字改框宽 = 改折行宽度，自然高度必须在同一条 layer.patch 里重算；
+  // 若点文字仅修改高度且重算后与现值一致，跳过空提交避免污染脏标与撤销栈。
+  const applySize = (value: LayerPatch) => {
+    const resolved = withLiveTextHeight(layer, value);
+    const changed =
+      (resolved.width !== undefined && Math.abs(resolved.width - layer.width) >= 0.005) ||
+      (resolved.height !== undefined && Math.abs(resolved.height - layer.height) >= 0.005);
+    if (!changed) return;
+    patch(resolved);
+  };
   const setSize = (key: 'width' | 'height', raw: number) => {
     if (
       !aspectLocked ||

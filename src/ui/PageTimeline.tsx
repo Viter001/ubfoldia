@@ -21,7 +21,7 @@ import {
   type LayerAnimationPhase,
   type LayerAnimationWindow,
 } from '../core/layer-animation';
-import { pagePlaybackDuration } from '../core/timeline';
+import { layerPlaybackEnd, pagePlaybackDuration } from '../core/timeline';
 import type { ClipRef } from '../core/timeline-model';
 import {
   DEFAULT_CLIP_SECONDS,
@@ -245,12 +245,24 @@ export function layerAnimationDurationFromDrag(
   const windows = getLayerAnimationWindows(layer, pageDuration);
   const window = windows[phase];
   if (!window) return null;
+  const delta = roundMilliseconds(deltaSeconds);
+  if (delta === 0) return null;
+  const current = layerAnimationDuration(getLayerAnimation(layer, phase));
+  // Open-ended layers expand the page tail rather than squeezing against a fixed
+  // clip end: adjust the authored duration directly so dragging longer never
+  // stalls at `available` or explodes via inverse fixed-window compression.
+  if (layer.duration === null) {
+    const next = clamp(
+      roundMilliseconds(current + delta),
+      LAYER_ANIMATION_MIN_DURATION,
+      LAYER_ANIMATION_MAX_DURATION,
+    );
+    return Math.abs(next - current) < 0.0005 ? null : next;
+  }
   const available = Math.max(0, windows.clipEnd - Math.max(0, layer.appearAt));
   if (available < LAYER_ANIMATION_MIN_DURATION) return null;
   const other: LayerAnimationPhase = phase === 'enter' ? 'exit' : 'enter';
   const otherAuthored = layerAnimationDuration(getLayerAnimation(layer, other));
-  const delta = roundMilliseconds(deltaSeconds);
-  if (delta === 0) return null;
   const target = clamp(
     roundMilliseconds(window.duration + delta),
     LAYER_ANIMATION_MIN_DURATION,
@@ -263,7 +275,6 @@ export function layerAnimationDurationFromDrag(
     next = headroom <= 1e-9 ? LAYER_ANIMATION_MAX_DURATION : (target * otherAuthored) / headroom;
   }
   next = clamp(roundMilliseconds(next), LAYER_ANIMATION_MIN_DURATION, LAYER_ANIMATION_MAX_DURATION);
-  const current = layerAnimationDuration(getLayerAnimation(layer, phase));
   return Math.abs(next - current) < 0.0005 ? null : next;
 }
 
@@ -2388,17 +2399,28 @@ export function PageTimeline({
                         (ref) => ref.kind === 'layer' && ref.id === layer.id,
                       );
                       const keyframeTimes = listLayerKeyframeTimes(layer);
+                      const baseAnimationLayer = active
+                        ? {
+                            ...layer,
+                            appearAt: start,
+                            duration: layer.duration === null ? null : Math.max(0.05, end - start),
+                          }
+                        : layer;
                       const animationLayer =
                         animationDraft?.layerId === layer.id
                           ? layerWithAnimationDuration(
-                              layer,
+                              baseAnimationLayer,
                               animationDraft.phase,
                               animationDraft.duration,
                             )
-                          : layer;
+                          : baseAnimationLayer;
+                      const effectivePageDuration =
+                        animationDraft?.layerId === layer.id && layer.duration === null
+                          ? Math.max(pageDuration, layerPlaybackEnd(animationLayer))
+                          : pageDuration;
                       const animationMarks = layerAnimationSegments({
                         layer: animationLayer,
-                        pageDuration,
+                        pageDuration: effectivePageDuration,
                         clipStart: start,
                         clipWidth,
                         pxPerSecond: cssPx,

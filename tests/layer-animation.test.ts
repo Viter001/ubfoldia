@@ -392,8 +392,9 @@ test('wipe reports top/right/bottom/left percent insets and clamps them', () => 
     duration: 2,
     enterAnimation: animation('wipe', { duration: 1, direction: 'right', easing: 'linear' }),
   });
-  assert.deepEqual(sampleLayerEffects(layer, 0).enterExit.clipInset, [0, 0, 0, 100]);
-  assert.deepEqual(sampleLayerEffects(layer, 0.5).enterExit.clipInset, [0, 0, 0, 50]);
+  // Enter 'right' reveals left-to-right by shrinking the right inset from 100% -> 0%.
+  assert.deepEqual(sampleLayerEffects(layer, 0).enterExit.clipInset, [0, 100, 0, 0]);
+  assert.deepEqual(sampleLayerEffects(layer, 0.5).enterExit.clipInset, [0, 50, 0, 0]);
   assert.deepEqual(sampleLayerEffects(layer, 1).enterExit.clipInset, [0, 0, 0, 0]);
   const down = textLayer({
     appearAt: 0,
@@ -893,4 +894,49 @@ test('sampleLayerAnimation mirrors the phase window and returns identity outside
   assert.equal(sampleLayerAnimation(layer, 'enter', 10).alpha, 1);
   assert.equal(sampleLayerAnimation(layer, 'exit', 10).alpha, 0);
   assert.equal(sampleLayerAnimation(makeLayer(), 'enter', 2).alpha, 1);
+});
+
+test('fly default distance clears the stage for rotated and scaled layers', () => {
+  const rotated = makeLayer({
+    appearAt: 0,
+    duration: 3,
+    width: 1000,
+    height: 100,
+    motion: {
+      enabled: true,
+      delay: 0,
+      duration: 3,
+      translate: [],
+      scale: [{ at: 0, value: 2 }],
+      rotation: [{ at: 0, angle: 90 }],
+    },
+    enterAnimation: animation('fly', { direction: 'up', easing: 'linear' }),
+  });
+  const start = sampleLayerEffects(rotated, 0, undefined, { width: 1280, height: 720 });
+  // 1000*2 rotated 90deg => vertical extent 2000 + stage height 720 = 2720.
+  assert.ok(start.enterExit.dy >= 2720, `expected dy >= 2720, got ${start.enterExit.dy}`);
+});
+
+test('pagePlaybackDuration excludes layers on hidden object tracks to match offline export', () => {
+  const project = projectWith([
+    makeLayer({
+      id: 'layer-visible',
+      appearAt: 0,
+      duration: 2,
+      trackId: 'track-visible',
+    }),
+    makeLayer({
+      id: 'layer-hidden',
+      appearAt: 0,
+      duration: 15,
+      trackId: 'track-hidden',
+    }),
+  ]);
+  project.pages[0].objectTracks = [
+    { id: 'track-visible', name: '对象 1', visible: true, locked: false },
+    { id: 'track-hidden', name: '对象 2', visible: false, locked: false },
+  ];
+  project.pages[0].layers.find((item) => item.id === 'layer-visible')!.trackId = 'track-visible';
+  project.pages[0].layers.find((item) => item.id === 'layer-hidden')!.trackId = 'track-hidden';
+  assert.equal(pagePlaybackDuration(project, project.pages[0]), 2);
 });

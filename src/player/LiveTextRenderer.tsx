@@ -81,6 +81,8 @@ function advancesByEm(token: string): boolean {
 }
 
 const advanceCaches = new Map<string, Map<string, number>>();
+const MAX_FONT_CACHES = 64;
+const MAX_GLYPH_ENTRIES = 2048;
 
 /**
  * 真实浏览器测量：返回沿书写方向的自然推进量。排版内核只按字素调用，
@@ -92,6 +94,10 @@ function browserMeasure(font: string, vertical: boolean, fontSize: number): Text
   const key = (vertical ? 'v|' : 'h|') + fontSize + '|' + font;
   let widths = advanceCaches.get(key);
   if (!widths) {
+    if (advanceCaches.size >= MAX_FONT_CACHES) {
+      const oldest = advanceCaches.keys().next().value;
+      if (oldest !== undefined) advanceCaches.delete(oldest);
+    }
     widths = new Map<string, number>();
     advanceCaches.set(key, widths);
   }
@@ -106,12 +112,14 @@ function browserMeasure(font: string, vertical: boolean, fontSize: number): Text
       advance = context.measureText(value).width;
     }
     if (!Number.isFinite(advance) || advance < 0) advance = 0;
+    if (widths.size >= MAX_GLYPH_ENTRIES) widths.clear();
     widths.set(value, advance);
     return advance;
   };
 }
 
 const baselineOffsets = new Map<string, number>();
+const MAX_BASELINE_ENTRIES = 128;
 
 /** 字体上沿（CSS 行盒的半行距以 font ascent/descent 计）。 */
 function fontBaselineOffset(font: string, fontSize: number): number {
@@ -130,6 +138,7 @@ function fontBaselineOffset(font: string, fontSize: number): number {
       // Use the same proportional fallback as server-side rendering.
     }
   }
+  if (baselineOffsets.size >= MAX_BASELINE_ENTRIES) baselineOffsets.clear();
   baselineOffsets.set(font, offset);
   return offset;
 }
@@ -169,7 +178,7 @@ export function measureLiveText(
   });
   const mode: LiveTextMode =
     style.frameMode === 'point' ? 'point' : style.frameMode === 'area' ? 'area' : 'legacy';
-  const width = clampFrame(layer.width, 1);
+  const frameWidth = clampFrame(layer.width, 1);
   const frameHeight = clampFrame(layer.height, 1);
   const vertical = style.writingMode === 'vertical';
   const font = resolvedTextFont(style);
@@ -178,12 +187,16 @@ export function measureLiveText(
     text,
     fontSize: layer.fontSize,
     style: layer.textStyle,
-    width,
+    width: frameWidth,
     // 点文字的初始高度只是创建占位：横排不限高，竖排单列不限列长。
     height: mode === 'point' ? undefined : frameHeight,
     align: layer.align,
     measure,
   });
+  const width =
+    mode === 'point' && vertical
+      ? Math.min(MAX_FRAME_EXTENT, Math.max(frameWidth, layout.contentWidth))
+      : frameWidth;
   const height =
     mode === 'point' ? Math.min(MAX_FRAME_EXTENT, Math.max(1, layout.minHeight)) : frameHeight;
   const lineHeight = layout.lineHeight;
@@ -221,11 +234,29 @@ export function withLiveTextHeight(
   if (merged.textStyle?.frameMode !== 'point') return patch;
   const measured = measureLiveText(merged, null, measureOverride ?? null);
   const height = Math.min(MAX_FRAME_EXTENT, Math.max(1, Math.round(measured.height * 100) / 100));
-  if (Math.abs(height - merged.height) < 0.005) return patch;
-  return { ...patch, height };
+  const next: LayerPatch = { ...patch };
+  let changed = false;
+  if (Math.abs(height - merged.height) >= 0.005) {
+    next.height = height;
+    changed = true;
+  }
+  if (merged.textStyle?.writingMode === 'vertical') {
+    const width = Math.min(MAX_FRAME_EXTENT, Math.max(1, Math.round(measured.width * 100) / 100));
+    if (width > merged.width + 0.005) {
+      next.width = width;
+      changed = true;
+    }
+  }
+  return changed ? next : patch;
 }
 
-function boundsOf(layout: PageTextLayout): { x: number; y: number; width: number; height: number } {
+function boundsOf(measurement: LiveTextMeasurement): {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+} {
+  const { layout, visibleLines, visibleColumns } = measurement;
   let minX = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
@@ -237,12 +268,12 @@ function boundsOf(layout: PageTextLayout): { x: number; y: number; width: number
     maxY = Math.max(maxY, y + h);
   };
   if (layout.writingMode === 'vertical') {
-    for (const column of layout.columns) {
+    for (const { column } of visibleColumns) {
       if (!column.lines.length) continue;
       extend(column.x, column.y, column.width, column.height);
     }
   } else {
-    for (const line of layout.lines) {
+    for (const line of visibleLines) {
       if (!line.text) continue;
       extend(line.x, line.y, line.width, layout.lineHeight);
     }
@@ -320,11 +351,16 @@ type RevealNode = {
  * 把显现比例映射成每个单元的透明度。softness 是单元间的柔滑宽度（0 为
  * 硬切），因此 typewriter 恒定硬切、text-fade-char/text-line 只软边界。
  */
-function revealAlphas(total: number, progress: number, softness: number): number[] {
+function revealAlphas(
+  total: number,
+  progress: number,
+  softness: number,
+  phase: 'enter' | 'exit' = 'enter',
+): number[] {
   const clamped = Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 1;
   const revealed = clamped * total;
   const soft = Number.isFinite(softness) ? Math.max(0, softness) : 0;
-  const hardCount = Math.floor(revealed + 1e-9);
+  const hardCount = phase === 'exit' ? Math.ceil(revealed - 1e-9) : Math.floor(revealed + 1e-9);
   const alphas: number[] = [];
   for (let index = 0; index < total; index += 1) {
     if (soft <= 0) alphas.push(index < hardCount ? 1 : 0);
@@ -347,6 +383,7 @@ export function LiveTextRenderer({
   const idBase = 'lt_' + rawId.replace(/[^a-zA-Z0-9_-]/g, '');
   const gradientId = idBase + '_gradient';
   const shadowId = idBase + '_shadow';
+  const clipId = idBase + '_clip';
   const measurement = useMemo(
     () => (layer.type === 'text' ? measureLiveText(layer, draftText, measure ?? null) : null),
     [layer, draftText, measure],
@@ -375,7 +412,7 @@ export function LiveTextRenderer({
     fill,
   };
   const textLabel = draftText ?? layer.text ?? '';
-  const bounds = gradient ? boundsOf(layout) : null;
+  const bounds = gradient ? boundsOf(measurement) : null;
   const vector = gradient && bounds ? gradientVector(bounds, gradient.angle) : null;
   const vertical = layout.writingMode === 'vertical';
   // Reveal only while the preset is mid-flight; progress 1 is the ordinary
@@ -401,6 +438,7 @@ export function LiveTextRenderer({
       total,
       reveal.progress,
       reveal.mode === 'typewriter' ? 0 : reveal.softness,
+      reveal.phase,
     );
     let cursor = 0;
     nodeKeys.forEach((key, nodeIndex) => {
@@ -416,6 +454,12 @@ export function LiveTextRenderer({
       });
     });
   }
+  const boxOpacity =
+    reveal && reveal.progress <= 0.001
+      ? 0
+      : reveal && reveal.progress < 0.15
+        ? reveal.progress / 0.15
+        : undefined;
   const boxStroke = box?.stroke
     ? Math.min(box.strokeWidth, measurement.width / 2, measurement.height / 2)
     : 0;
@@ -431,6 +475,63 @@ export function LiveTextRenderer({
           (stroke?.width ?? 0),
       )
     : 0;
+  const outerPad = Math.max(shadowPadding, Math.ceil(stroke?.width ?? 0) + 2);
+  const clipAreaOverflow =
+    mode !== 'point' &&
+    (layout.truncated ||
+      layout.minHeight > measurement.height + 0.5 ||
+      layout.contentWidth > measurement.width + 0.5);
+  const textNodes = vertical
+    ? measurement.visibleColumns.map(({ column, text }) => {
+        const node = revealNodes.get(column.index);
+        return (
+          <text
+            key={'col-' + column.index}
+            data-text-column={column.index}
+            data-text-unit={node && reveal?.mode === 'text-line' ? node.start : undefined}
+            opacity={node ? node.opacity : undefined}
+            x={num(column.x + column.width / 2)}
+            y={num(column.y)}
+            style={{ writingMode: 'vertical-rl' }}
+            textAnchor="start"
+            dominantBaseline="central"
+            xmlSpace="preserve"
+            {...paint}
+          >
+            {node && reveal?.mode !== 'text-line'
+              ? node.units.map((unit, index) => (
+                  <tspan key={index} data-text-unit={node.start + index} opacity={unit.opacity}>
+                    {unit.text}
+                  </tspan>
+                ))
+              : text}
+          </text>
+        );
+      })
+    : measurement.visibleLines.map((line) => {
+        if (!line.text) return null;
+        const node = revealNodes.get(line.index);
+        return (
+          <text
+            key={'line-' + line.index}
+            data-text-line={line.index}
+            data-text-unit={node && reveal?.mode === 'text-line' ? node.start : undefined}
+            opacity={node ? node.opacity : undefined}
+            x={num(line.x)}
+            y={num(line.y + measurement.baseline)}
+            xmlSpace="preserve"
+            {...paint}
+          >
+            {node && reveal?.mode !== 'text-line'
+              ? node.units.map((unit, index) => (
+                  <tspan key={index} data-text-unit={node.start + index} opacity={unit.opacity}>
+                    {unit.text}
+                  </tspan>
+                ))
+              : line.text}
+          </text>
+        );
+      });
   return (
     <div
       className={'text-content live-text-content' + (mode === 'point' ? ' live-text-auto' : '')}
@@ -446,7 +547,7 @@ export function LiveTextRenderer({
         data-live-text-mode={mode}
         data-text-reveal={reveal ? reveal.mode : undefined}
       >
-        {(gradient || shadow) && (
+        {(gradient || shadow || clipAreaOverflow) && (
           <defs>
             {gradient && vector ? (
               <linearGradient
@@ -486,11 +587,22 @@ export function LiveTextRenderer({
                 />
               </filter>
             ) : null}
+            {clipAreaOverflow ? (
+              <clipPath id={clipId}>
+                <rect
+                  x={-outerPad}
+                  y={-outerPad}
+                  width={measurement.width + outerPad * 2}
+                  height={measurement.height + outerPad}
+                />
+              </clipPath>
+            ) : null}
           </defs>
         )}
         {box ? (
           <rect
             data-text-box="true"
+            opacity={boxOpacity}
             x={inset}
             y={inset}
             width={measurement.width - boxStroke}
@@ -502,65 +614,7 @@ export function LiveTextRenderer({
             strokeWidth={boxStroke}
           />
         ) : null}
-        {vertical
-          ? measurement.visibleColumns.map(({ column, text }) => {
-              const node = revealNodes.get(column.index);
-              return (
-                <text
-                  key={'col-' + column.index}
-                  data-text-column={column.index}
-                  data-text-unit={node && reveal?.mode === 'text-line' ? node.start : undefined}
-                  opacity={node ? node.opacity : undefined}
-                  x={num(column.x + column.width / 2)}
-                  y={num(column.y)}
-                  style={{ writingMode: 'vertical-rl' }}
-                  textAnchor="start"
-                  dominantBaseline="central"
-                  xmlSpace="preserve"
-                  {...paint}
-                >
-                  {node && reveal?.mode !== 'text-line'
-                    ? node.units.map((unit, index) => (
-                        <tspan
-                          key={index}
-                          data-text-unit={node.start + index}
-                          opacity={unit.opacity}
-                        >
-                          {unit.text}
-                        </tspan>
-                      ))
-                    : text}
-                </text>
-              );
-            })
-          : measurement.visibleLines.map((line) => {
-              if (!line.text) return null;
-              const node = revealNodes.get(line.index);
-              return (
-                <text
-                  key={'line-' + line.index}
-                  data-text-line={line.index}
-                  data-text-unit={node && reveal?.mode === 'text-line' ? node.start : undefined}
-                  opacity={node ? node.opacity : undefined}
-                  x={num(line.x)}
-                  y={num(line.y + measurement.baseline)}
-                  xmlSpace="preserve"
-                  {...paint}
-                >
-                  {node && reveal?.mode !== 'text-line'
-                    ? node.units.map((unit, index) => (
-                        <tspan
-                          key={index}
-                          data-text-unit={node.start + index}
-                          opacity={unit.opacity}
-                        >
-                          {unit.text}
-                        </tspan>
-                      ))
-                    : line.text}
-                </text>
-              );
-            })}
+        {clipAreaOverflow ? <g clipPath={'url(#' + clipId + ')'}>{textNodes}</g> : textNodes}
       </svg>
     </div>
   );

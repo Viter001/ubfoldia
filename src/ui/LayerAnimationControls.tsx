@@ -355,7 +355,7 @@ export function LayerAnimationQuick({
 
         <div className="effects-animation-cards" role="group" aria-label={label + '预设'}>
           {cards.map((card) => {
-            const selected = active && preset === card.preset;
+            const selected = card.preset === 'none' ? !active : active && preset === card.preset;
             return (
               <button
                 key={card.preset}
@@ -592,11 +592,11 @@ export function LayerAnimationQuick({
             </div>
 
             {layerAnimationEasing(current) === 'bezier' && (
-              <div className="effects-row effects-prop-row">
+              <div className="effects-row effects-prop-row effects-bezier-row">
                 <div className="effects-cell-left">
                   <span className="effects-prop-spacer" aria-hidden="true" />
                   <span className="effects-prop-label">贝塞尔</span>
-                  <div className="effects-prop-values">
+                  <div className="effects-prop-values effects-bezier-values">
                     {(['x1', 'y1', 'x2', 'y2'] as const).map((handleName, index) => {
                       const bezier = current.bezier ?? PRESET_BEZIER['ease-in-out'];
                       return (
@@ -661,22 +661,24 @@ export function LayerAnimationQuick({
                           </option>
                         ))}
                     </select>
-                    <ScrubInput
-                      label={label + '柔滑过渡'}
-                      value={current.textSoftness ?? defaults!.textSoftness}
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      decimals={2}
-                      disabled={disabled}
-                      testId={'effect-animation-' + phase + '-softness'}
-                      onCommit={(softness) =>
-                        applyChange(phase, (animation) => ({
-                          ...animation,
-                          textSoftness: softness,
-                        }))
-                      }
-                    />
+                    {preset !== 'typewriter' && (
+                      <ScrubInput
+                        label={label + '柔滑过渡'}
+                        value={current.textSoftness ?? defaults!.textSoftness}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        decimals={2}
+                        disabled={disabled}
+                        testId={'effect-animation-' + phase + '-softness'}
+                        onCommit={(softness) =>
+                          applyChange(phase, (animation) => ({
+                            ...animation,
+                            textSoftness: softness,
+                          }))
+                        }
+                      />
+                    )}
                   </div>
                 </div>
                 {!isNarrow && <div className="effects-lane effects-empty-lane" />}

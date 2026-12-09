@@ -404,7 +404,8 @@ test('layoutPageText reuses wrapTextLines rules and preserves Chinese and latin 
     measure: (value) => Array.from(value).length * 10,
     style: { letterSpacing: 5 },
   });
-  assert.equal(spaced.lines[0].width, 30);
+  // Two 10px glyphs with one 5px gap between them (no trailing spacing).
+  assert.equal(spaced.lines[0].width, 25);
 });
 
 test('visible text alignment ignores trimmed spaces and CRLF and spacing counts composed glyphs once', () => {
@@ -419,8 +420,8 @@ test('visible text alignment ignores trimmed spaces and CRLF and spacing counts 
   assert.deepEqual(
     result.lines.map(({ text, x, width }) => ({ text, x, width })),
     [
-      { text: 'ab', x: 66, width: 34 },
-      { text: 'e\u0301', x: 83, width: 17 },
+      { text: 'ab', x: 73, width: 27 },
+      { text: 'e\u0301', x: 90, width: 10 },
     ],
   );
 });
@@ -817,4 +818,55 @@ test('page text style and layout coexist with legacy styleVersion 1 validation',
   assert.equal(layer.textStyle?.frameMode, 'area');
   assert.equal(layer.textStyle?.presetId, null);
   assert.equal(layer.textStyle?.fontStyle, 'italic');
+});
+
+test('mixed CJK + Latin wrapping breaks between CJK glyphs instead of kicking the whole sentence', () => {
+  const layout = layoutPageText({
+    text: 'Hello 世界这是一段很长的中文',
+    fontSize: 20,
+    width: 160,
+    measure: (ch) => (ch.codePointAt(0)! > 0x2e80 ? 20 : ch === ' ' ? 6 : 10),
+  });
+  assert.ok(layout.lines.length >= 2);
+  // Line 1 keeps "Hello " plus as many Chinese characters as fit, never just "Hello".
+  assert.match(layout.lines[0].text, /^Hello 世界/);
+  assert.equal(layout.lines.map((line) => line.text).join(''), 'Hello 世界这是一段很长的中文');
+});
+
+test('vertical alignment shifts column y and vertical point text never drops columns beyond width', () => {
+  const measure = () => 20;
+  const centered = layoutPageText({
+    text: '清风',
+    fontSize: 20,
+    width: 120,
+    height: 120,
+    align: 'center',
+    style: { writingMode: 'vertical', frameMode: 'area' },
+    measure,
+  });
+  const bottom = layoutPageText({
+    text: '清风',
+    fontSize: 20,
+    width: 120,
+    height: 120,
+    align: 'right',
+    style: { writingMode: 'vertical', frameMode: 'area' },
+    measure,
+  });
+  assert.equal(centered.columns[0].y, 40);
+  assert.equal(bottom.columns[0].y, 80);
+
+  // 12 explicit columns in vertical point mode must all survive without negative X.
+  const manyCols = Array.from({ length: 12 }, (_, idx) => `第${idx}`).join('\n');
+  const point = layoutPageText({
+    text: manyCols,
+    fontSize: 40,
+    width: 480,
+    style: { writingMode: 'vertical', frameMode: 'point' },
+    measure,
+  });
+  assert.equal(point.columns.length, 12);
+  assert.equal(point.truncated, false);
+  for (const col of point.columns)
+    assert.ok(col.x >= 0, `column x must stay non-negative: ${col.x}`);
 });

@@ -91,6 +91,11 @@ export function inlineTextareaStyle(
     mode === 'point'
       ? Math.max(1, style.fontSize, measured.height)
       : Math.max(1, measured.frameHeight);
+  const box = style.box;
+  const strokeContrast =
+    !box?.fill && style.strokeColor && style.strokeWidth > 0
+      ? '0 0 2px ' + style.strokeColor + ', 0 0 4px ' + style.strokeColor
+      : undefined;
   return {
     position: 'absolute',
     top: 0,
@@ -100,10 +105,12 @@ export function inlineTextareaStyle(
     boxSizing: 'border-box',
     margin: 0,
     padding: layout.padding.y + 'px ' + layout.padding.x + 'px',
-    border: 0,
-    background: 'transparent',
+    border: box?.stroke && box.strokeWidth > 0 ? box.strokeWidth + 'px solid ' + box.stroke : 0,
+    borderRadius: box ? box.radius + 'px' : undefined,
+    background: box?.fill ?? 'transparent',
     color,
     caretColor: color,
+    textShadow: strokeContrast,
     fontFamily: style.fontFamily,
     fontSize: style.fontSize,
     fontStyle: style.fontStyle,
@@ -115,7 +122,7 @@ export function inlineTextareaStyle(
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
     wordBreak: 'break-word',
-    overflow: 'hidden',
+    overflow: mode === 'area' ? 'auto' : 'hidden',
     resize: 'none',
     display: 'block',
     zIndex: 2,
@@ -147,6 +154,7 @@ export function InlinePageText({
 }: InlinePageTextProps) {
   const localRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
+  const justEndedCompositionRef = useRef(false);
   const style = useMemo(() => inlineTextareaStyle(layer, value, measure), [layer, value, measure]);
 
   const assignRef = useCallback(
@@ -173,7 +181,10 @@ export function InlinePageText({
 
   function composing(event: ReactKeyboardEvent<HTMLTextAreaElement>): boolean {
     const native = event.nativeEvent;
-    return composingRef.current || native.isComposing || native.keyCode === 229;
+    if (composingRef.current || native.isComposing || native.keyCode === 229) return true;
+    // Some IMEs fire compositionend in the exact same turn right before the Escape keydown.
+    if (event.key === 'Escape' && justEndedCompositionRef.current) return true;
+    return false;
   }
 
   return (
@@ -188,15 +199,23 @@ export function InlinePageText({
       autoCorrect="off"
       autoCapitalize="off"
       style={style}
-      onChange={(event) => onChange(event.currentTarget.value)}
+      onChange={(event) => {
+        justEndedCompositionRef.current = false;
+        onChange(event.currentTarget.value);
+      }}
       onPointerDown={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onCompositionStart={() => {
         composingRef.current = true;
+        justEndedCompositionRef.current = false;
       }}
       onCompositionEnd={() => {
         composingRef.current = false;
+        justEndedCompositionRef.current = true;
+        setTimeout(() => {
+          justEndedCompositionRef.current = false;
+        }, 0);
       }}
       onKeyDown={(event) => {
         // Let the IME own keys while a candidate window is open, including the

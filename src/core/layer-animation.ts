@@ -58,7 +58,7 @@ export const LAYER_ANIMATION_MIN_DURATION = 0.05;
 export const LAYER_ANIMATION_MAX_DURATION = 30;
 export const LAYER_ANIMATION_DISTANCE_LIMIT = 10000;
 export const LAYER_ANIMATION_SCALE_MIN = 0.01;
-export const LAYER_ANIMATION_SCALE_MAX = 100;
+export const LAYER_ANIMATION_SCALE_MAX = 10;
 export const LAYER_ANIMATION_ANGLE_LIMIT = 360;
 /** 无画布尺寸时的可测回退：横屏 / 竖屏各自的保守画布边长。 */
 export const LAYER_ANIMATION_FALLBACK_HEIGHT = 1080;
@@ -311,16 +311,67 @@ function defaultFlyDistance(
 ): number {
   const horizontal = direction === 'left' || direction === 'right';
   const fallback = horizontal ? LAYER_ANIMATION_FALLBACK_WIDTH : LAYER_ANIMATION_FALLBACK_HEIGHT;
-  const stageExtent = stage ? (horizontal ? stage.width : stage.height) : fallback;
-  const layerExtent = horizontal ? layer.width : layer.height;
-  return finiteNumber(stageExtent, fallback) + Math.max(0, finiteNumber(layerExtent));
+  const stageExtent = finiteNumber(
+    stage ? (horizontal ? stage.width : stage.height) : fallback,
+    fallback,
+  );
+  let maxScaleX = 1;
+  let maxScaleY = 1;
+  const scales = layer.motion?.scale;
+  if (scales?.length) {
+    for (const key of scales) {
+      const sx = Math.abs(finiteNumber(key.value, 1));
+      const sy = Math.abs(finiteNumber(key.valueY ?? key.value, sx));
+      maxScaleX = Math.max(maxScaleX, sx);
+      maxScaleY = Math.max(maxScaleY, sy);
+    }
+  }
+  const scaledW = Math.max(0, finiteNumber(layer.width)) * maxScaleX;
+  const scaledH = Math.max(0, finiteNumber(layer.height)) * maxScaleY;
+  const angles = [0];
+  if (layer.motion?.rotation?.length) {
+    for (const key of layer.motion.rotation) {
+      angles.push(finiteNumber(key.angle, 0));
+    }
+  }
+  let rotatedExtent = horizontal ? scaledW : scaledH;
+  for (const deg of angles) {
+    const rad = (deg * Math.PI) / 180;
+    const cos = Math.abs(Math.cos(rad));
+    const sin = Math.abs(Math.sin(rad));
+    const ext = horizontal ? scaledW * cos + scaledH * sin : scaledW * sin + scaledH * cos;
+    rotatedExtent = Math.max(rotatedExtent, ext);
+  }
+  const pos = horizontal ? finiteNumber(layer.x, 0) : finiteNumber(layer.y, 0);
+  const offStageMargin = Math.max(0, -pos, pos - stageExtent);
+  return Math.min(
+    LAYER_ANIMATION_DISTANCE_LIMIT,
+    stageExtent + Math.max(0, rotatedExtent) + offStageMargin,
+  );
 }
 
 function wipeInset(
   direction: LayerAnimationDirection,
   present: number,
+  phase: LayerAnimationPhase,
 ): [number, number, number, number] {
   const hidden = roundSeconds(clamp((1 - present) * 100, 0, 100));
+  if (phase === 'enter') {
+    // Enter reveals along `direction` (e.g. 'right' reveals left -> right by
+    // shrinking the right inset from 100% to 0%).
+    switch (direction) {
+      case 'down':
+        return [0, 0, hidden, 0];
+      case 'up':
+        return [hidden, 0, 0, 0];
+      case 'left':
+        return [0, 0, 0, hidden];
+      default:
+        return [0, hidden, 0, 0];
+    }
+  }
+  // Exit wipes away along `direction` (e.g. 'right' sweeps left -> right by
+  // growing the left inset from 0% to 100%).
   switch (direction) {
     case 'down':
       return [hidden, 0, 0, 0];
@@ -352,8 +403,9 @@ export function layerAnimationDelta(
     return identityLayerAnimationDelta();
   }
   const defaults = LAYER_ANIMATION_PRESET_DEFAULTS[preset];
-  const t = clamp(finiteNumber(present, 1), 0, 1);
-  const away = 1 - t;
+  const rawT = finiteNumber(present, 1);
+  const t = clamp(rawT, 0, 1);
+  const rawAway = 1 - rawT;
   const delta = identityLayerAnimationDelta();
   const direction = animation.direction ?? defaults.direction;
   switch (preset) {
@@ -373,8 +425,8 @@ export function layerAnimationDelta(
       // leaves towards it (both read the same reversed-time present value).
       const sign = phase === 'exit' ? 1 : -1;
       delta.alpha = t;
-      delta.dx = sign * vector.x * distance * away;
-      delta.dy = sign * vector.y * distance * away;
+      delta.dx = sign * vector.x * distance * rawAway;
+      delta.dy = sign * vector.y * distance * rawAway;
       break;
     }
     case 'fly': {
@@ -389,8 +441,8 @@ export function layerAnimationDelta(
       );
       const vector = directionVector(direction);
       const sign = phase === 'exit' ? 1 : -1;
-      delta.dx = sign * vector.x * distance * away;
-      delta.dy = sign * vector.y * distance * away;
+      delta.dx = sign * vector.x * distance * rawAway;
+      delta.dy = sign * vector.y * distance * rawAway;
       break;
     }
     case 'zoom': {
@@ -400,7 +452,11 @@ export function layerAnimationDelta(
         LAYER_ANIMATION_SCALE_MAX,
       );
       delta.alpha = t;
-      delta.scale = scaleFrom + (1 - scaleFrom) * t;
+      delta.scale = clamp(
+        scaleFrom + (1 - scaleFrom) * rawT,
+        LAYER_ANIMATION_SCALE_MIN,
+        LAYER_ANIMATION_SCALE_MAX,
+      );
       break;
     }
     case 'pop': {
@@ -422,7 +478,7 @@ export function layerAnimationDelta(
       break;
     }
     case 'wipe':
-      delta.clipInset = wipeInset(direction, t);
+      delta.clipInset = wipeInset(direction, t, phase);
       break;
     case 'typewriter':
     case 'text-fade-char':
@@ -444,6 +500,6 @@ export function layerAnimationDelta(
     -LAYER_ANIMATION_ANGLE_LIMIT,
     LAYER_ANIMATION_ANGLE_LIMIT,
   );
-  if (angleFrom !== 0) delta.angle = angleFrom * away;
+  if (angleFrom !== 0) delta.angle = angleFrom * rawAway;
   return delta;
 }

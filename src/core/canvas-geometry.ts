@@ -1522,6 +1522,12 @@ export function sampleMotionPathForEditing(
   keys.forEach((key, index) => {
     const anchor = keyframes[index].point;
     for (const side of ['in', 'out'] as const) {
+      // Terminal handles have no adjacent curve segment; hiding them prevents
+      // closed-loop seam handles (e.g. out-4) from covering active out-0.
+      if (keys.length > 1) {
+        if (side === 'in' && index === 0) continue;
+        if (side === 'out' && index === keys.length - 1) continue;
+      }
       const handle = side === 'in' ? key.inHandle : key.outHandle;
       if (!handle || (handle.dx === 0 && handle.dy === 0)) continue;
       handles.push({

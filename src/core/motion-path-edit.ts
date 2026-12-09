@@ -412,7 +412,8 @@ export function insertMotionPathPoint(
     arcFraction = parameter;
   }
   if (left.easing) inserted.easing = left.easing;
-  if (left.bezier) inserted.bezier = { ...left.bezier };
+  if (left.bezier)
+    inserted.bezier = [left.bezier[0], left.bezier[1], left.bezier[2], left.bezier[3]];
   const { first, last } = insertionWindow(left, right);
   const at = left.at + (right.at - left.at) * arcFraction;
   inserted.at = clamp(Math.round(at * 1000), first, last) / 1000;
@@ -453,7 +454,6 @@ function ellipseShape(center: SpatialPoint, rx: number, ry: number): ShapePoint[
     {
       point: { x: center.x + rx, y: center.y },
       inHandle: { dx: 0, dy: -hy },
-      outHandle: { dx: 0, dy: hy },
     },
   ];
 }
@@ -474,7 +474,6 @@ function arcShape(center: SpatialPoint, rx: number, ry: number): ShapePoint[] {
   return [
     {
       point: { x: center.x - rx, y: center.y },
-      inHandle: { dx: 0, dy: hy },
       outHandle: { dx: 0, dy: -hy },
     },
     {
@@ -485,7 +484,6 @@ function arcShape(center: SpatialPoint, rx: number, ry: number): ShapePoint[] {
     {
       point: { x: center.x + rx, y: center.y },
       inHandle: { dx: 0, dy: -hy },
-      outHandle: { dx: 0, dy: hy },
     },
   ];
 }

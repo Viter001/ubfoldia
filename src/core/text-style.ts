@@ -643,14 +643,15 @@ export function segmentTextGraphemes(text: string): string[] {
  */
 export function approximateTextAdvance(value: string, fontSize: number, vertical = false): number {
   const size = Math.max(1, fontSize);
-  if (vertical) return Array.from(value).length * size;
+  const graphemes = segmentTextGraphemes(value);
+  if (vertical) return graphemes.length * size;
   let width = 0;
-  for (const char of value) {
-    const code = char.codePointAt(0) ?? 0;
-    if (char === ' ' || char === '\t') width += size * 0.3;
-    else if (code >= 0x2e80 || code >= 0x1f300) width += size;
-    else if (/[iIl1.,'!|]/.test(char)) width += size * 0.34;
-    else if (/[A-Z0-9]/.test(char)) width += size * 0.66;
+  for (const grapheme of graphemes) {
+    const code = grapheme.codePointAt(0) ?? 0;
+    if (grapheme === ' ' || grapheme === '\t') width += size * 0.3;
+    else if (grapheme.length > 2 || code >= 0x2e80 || code >= 0x1f300) width += size;
+    else if (/[iIl1.,'!|]/.test(grapheme)) width += size * 0.34;
+    else if (/[A-Z0-9]/.test(grapheme)) width += size * 0.66;
     else width += size * 0.56;
   }
   return width;
@@ -722,19 +723,40 @@ function clampTextForLayout(text: string): { text: string; clipped: boolean } {
 
 type WrapPiece = { text: string; width: number; paragraph: number };
 
+function isBreakableWideToken(token: string): boolean {
+  const code = token.codePointAt(0) ?? 0;
+  return (
+    token.length > 2 ||
+    (code >= 0x2e80 && code <= 0x9fff) ||
+    (code >= 0xac00 && code <= 0xd7af) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe30 && code <= 0xfe4f) ||
+    (code >= 0xff00 && code <= 0xffef) ||
+    (code >= 0x1f300 && code <= 0x1faff) ||
+    (code >= 0x20000 && code <= 0x3fffd)
+  );
+}
+
 /**
  * 字素贪心换行；与 wrapTextLines 的断行规则逐条对齐，但用前缀宽度 O(n)
- * 判断溢出，可安全处理超长段落。
+ * 判断溢出，可安全处理超长段落。CJK/全角/表情允许字间折行，拉丁词优先
+ * 在空格/连字符处折行，且行宽不把行尾多余的一次字距计入视觉宽。
  */
 function wrapGraphemePieces(
   text: string,
   limit: number,
-  advance: (token: string) => number,
+  naturalAdvance: (token: string) => number,
+  letterSpacing: number,
   maxPieces: number,
 ): { pieces: WrapPiece[]; truncated: boolean } {
   const pieces: WrapPiece[] = [];
   let truncated = false;
   let paragraphIndex = -1;
+  const spanWidth = (prefix: Float64Array, from: number, to: number): number => {
+    const count = to - from;
+    if (count <= 0) return 0;
+    return Math.max(0, prefix[to] - prefix[from] + (count - 1) * letterSpacing);
+  };
   for (const paragraph of text.split('\n')) {
     paragraphIndex += 1;
     if (pieces.length >= maxPieces) {
@@ -748,7 +770,7 @@ function wrapGraphemePieces(
     }
     const prefix = new Float64Array(tokens.length + 1);
     for (let index = 0; index < tokens.length; index += 1)
-      prefix[index + 1] = prefix[index] + advance(tokens[index]);
+      prefix[index + 1] = prefix[index] + Math.max(0, naturalAdvance(tokens[index]));
     let start = 0;
     while (start < tokens.length) {
       if (pieces.length >= maxPieces) {
@@ -759,11 +781,13 @@ function wrapGraphemePieces(
       let lastBreak = -1;
       while (end < tokens.length) {
         const token = tokens[end];
-        if (token === ' ' || token === '\t') lastBreak = end + 1;
-        const candidate = prefix[end + 1] - prefix[start];
+        const candidate = spanWidth(prefix, start, end + 1);
         if (candidate > limit && end > start) {
           if (lastBreak > start && lastBreak < end) end = lastBreak;
           break;
+        }
+        if (token === ' ' || token === '\t' || token === '-' || isBreakableWideToken(token)) {
+          lastBreak = end + 1;
         }
         end += 1;
       }
@@ -776,7 +800,7 @@ function wrapGraphemePieces(
         visibleEnd -= 1;
       pieces.push({
         text: tokens.slice(start, visibleEnd).join(''),
-        width: prefix[visibleEnd] - prefix[start],
+        width: spanWidth(prefix, start, visibleEnd),
         paragraph: paragraphIndex,
       });
       start = end;
@@ -807,10 +831,8 @@ export function layoutPageText(input: PageTextLayoutInput): PageTextLayout {
   const innerHeight = height === null ? null : Math.max(1, height - padding.y * 2);
   const injected = input.measure;
   const vertical = writingMode === 'vertical';
-  const advanceOf = (value: string): number => {
-    const natural = injected ? injected(value) : approximateTextAdvance(value, fontSize, vertical);
-    return Math.max(0, natural + letterSpacing);
-  };
+  const naturalAdvanceOf = (value: string): number =>
+    Math.max(0, injected ? injected(value) : approximateTextAdvance(value, fontSize, vertical));
   const clamped = clampTextForLayout(input.text.replace(/\r\n?/g, '\n'));
   const limit = vertical
     ? style?.frameMode === 'point'
@@ -820,7 +842,8 @@ export function layoutPageText(input: PageTextLayoutInput): PageTextLayout {
   const { pieces, truncated } = wrapGraphemePieces(
     clamped.text,
     limit,
-    advanceOf,
+    naturalAdvanceOf,
+    letterSpacing,
     MAX_PAGE_TEXT_LINES,
   );
   const clipped = clamped.clipped || truncated;
@@ -858,34 +881,56 @@ export function layoutPageText(input: PageTextLayoutInput): PageTextLayout {
   }
 
   const columnAdvance = lineHeight;
-  const maxColumns = Math.max(1, Math.floor(innerWidth / columnAdvance));
+  const isPointVertical = style?.frameMode === 'point';
+  const maxColumns = isPointVertical
+    ? pieces.length
+    : Math.max(1, Math.floor(innerWidth / columnAdvance));
   const visible = pieces.slice(0, maxColumns);
-  const columns: PageTextColumn[] = visible.map((piece, index) => {
-    const x = padding.x + innerWidth - (index + 1) * columnAdvance;
-    let y = padding.y;
-    const lines: PageTextLine[] = segmentTextGraphemes(piece.text).map((token, lineIndex) => {
+  const layoutInnerWidth = isPointVertical
+    ? Math.max(innerWidth, visible.length * columnAdvance)
+    : Math.max(innerWidth, columnAdvance);
+  const rawColumns = visible.map((piece, index) => {
+    const x = Math.max(padding.x, padding.x + layoutInnerWidth - (index + 1) * columnAdvance);
+    const tokens = segmentTextGraphemes(piece.text);
+    let offset = 0;
+    const tokenLines: PageTextLine[] = tokens.map((token, lineIndex) => {
+      const advance = naturalAdvanceOf(token);
+      const step = lineIndex + 1 < tokens.length ? Math.max(0, advance + letterSpacing) : advance;
       const line: PageTextLine = {
         text: token,
-        width: advanceOf(token),
+        width: step,
         x,
-        y,
+        y: padding.y + offset,
         index: lineIndex,
         paragraph: piece.paragraph,
       };
-      y += line.width;
+      offset += step;
       return line;
     });
+    return { index, x, height: Math.max(0, offset), lines: tokenLines };
+  });
+  const longest = rawColumns.reduce((max, column) => Math.max(max, column.height), 0);
+  const alignHeight = innerHeight ?? longest;
+  const columns: PageTextColumn[] = rawColumns.map((column) => {
+    const slack = Math.max(0, alignHeight - column.height);
+    const colY =
+      align === 'center'
+        ? padding.y + slack / 2
+        : align === 'right'
+          ? padding.y + slack
+          : padding.y;
+    const deltaY = colY - padding.y;
     return {
-      index,
-      x,
-      y: padding.y,
+      index: column.index,
+      x: column.x,
+      y: colY,
       width: columnAdvance,
-      height: Math.max(0, y - padding.y),
-      lines,
+      height: column.height,
+      lines:
+        deltaY === 0 ? column.lines : column.lines.map((line) => ({ ...line, y: line.y + deltaY })),
     };
   });
   const flattened = columns.flatMap((column) => column.lines);
-  const longest = columns.reduce((max, column) => Math.max(max, column.height), 0);
   return {
     writingMode,
     fontSize,
@@ -898,6 +943,6 @@ export function layoutPageText(input: PageTextLayoutInput): PageTextLayout {
     contentWidth: columns.length * columnAdvance + padding.x * 2,
     contentHeight: longest + padding.y * 2,
     minHeight: longest + padding.y * 2,
-    truncated: clipped || pieces.length > maxColumns,
+    truncated: clipped || (!isPointVertical && pieces.length > maxColumns),
   };
 }

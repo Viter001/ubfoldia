@@ -28,6 +28,12 @@ import {
   toggleMotionPathPoint,
 } from '../src/core/motion-path-edit.ts';
 import { isMotionPathTool, isPageTool, pathShapeKindForTool } from '../src/ui/page-tools.ts';
+import { sampleMotionPathForEditing } from '../src/core/canvas-geometry.ts';
+import {
+  sampleLayerEffects,
+  samplePropertyCurve,
+  samplePropertyReadoutAt,
+} from '../src/core/effects.ts';
 
 const KAPPA = (4 * (Math.sqrt(2) - 1)) / 3;
 
@@ -647,4 +653,64 @@ test('motion path tool ids and shape kinds stay explicit for the canvas consumer
   assert.equal(pathShapeKindForTool('path-arc'), 'arc');
   assert.equal(pathShapeKindForTool('pen'), null);
   assert.equal(pathShapeKindForTool('select'), null);
+});
+
+test('insertMotionPathPoint preserves cubic bezier easing as a real 4-tuple and passes Zod', () => {
+  const service = new CommandService(createProject('贝塞尔插点', 1280, 720));
+  const pageId = service.execute({ type: 'page.add', name: '第一页' }).id!;
+  const layerId = service.execute({ type: 'layer.add', pageId, kind: 'text' }).id!;
+  const bezier: [number, number, number, number] = [0.25, 0.1, 0.25, 1];
+  const initial: Motion = {
+    enabled: true,
+    delay: 0,
+    duration: 2,
+    translate: [
+      { at: 0, x: 0, y: 0, easing: 'bezier', bezier, outHandle: { dx: 0, dy: 120 } },
+      { at: 2, x: 200, y: 0, inHandle: { dx: 0, dy: 120 } },
+    ],
+    scale: [],
+    rotation: [],
+  };
+  service.execute({ type: 'layer.patch', pageId, layerId, patch: { motion: initial } });
+  const layer = service.project.pages[0].layers.find((item) => item.id === layerId)!;
+  const inserted = insertMotionPathPoint(layer, 0, 0.5);
+  assert.ok(inserted);
+  assert.equal(Array.isArray(inserted.translate[1].bezier), true);
+  assert.deepEqual(inserted.translate[1].bezier, bezier);
+  assert.doesNotThrow(() =>
+    service.execute({ type: 'layer.patch', pageId, layerId, patch: { motion: inserted } }),
+  );
+});
+
+test('closed ellipse omits dead seam out-4 handle and curve readout follows spatial bezier', () => {
+  const layer = makeLayer({ duration: 4 });
+  const ellipse = createMotionShape(layer, 'ellipse', { x: 300, y: 350, width: 200, height: 100 })!;
+  assert.equal(Object.hasOwn(ellipse.translate[4], 'outHandle'), false);
+
+  const animatedLayer: Layer = { ...layer, motion: ellipse };
+  const path = sampleMotionPathForEditing(animatedLayer, 0);
+  assert.ok(path);
+  assert.equal(
+    path.handles.some((h) => h.side === 'out' && h.index === 4),
+    false,
+    'dead terminal out-4 handle must not render over active out-0',
+  );
+  assert.equal(
+    path.handles.some((h) => h.side === 'in' && h.index === 0),
+    false,
+    'dead terminal in-0 handle must not render',
+  );
+  assert.equal(
+    path.handles.some((h) => h.side === 'out' && h.index === 0),
+    true,
+  );
+
+  // Position readout and speed curve follow the spatial curve instead of linear chords.
+  const sampled = sampleLayerEffects(animatedLayer, 0.5);
+  const readout = samplePropertyReadoutAt(animatedLayer, 'position', 0.5, 'value');
+  assert.ok(Math.abs(readout.value - (animatedLayer.x + sampled.x)) < 1e-4);
+  assert.ok(Math.abs((readout.secondaryValue ?? 0) - (animatedLayer.y + sampled.y)) < 1e-4);
+
+  const speedCurve = samplePropertyCurve(animatedLayer, 'position', 'speed', 8);
+  assert.ok(speedCurve.segments[0].averageSpeed > 100);
 });

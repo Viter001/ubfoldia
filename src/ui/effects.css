@@ -884,6 +884,34 @@
   flex-basis: 62px;
 }
 
+.effects-bezier-row {
+  height: auto;
+  min-height: 26px;
+}
+
+.effects-bezier-row .effects-cell-left {
+  align-items: flex-start;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+.effects-bezier-values {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.effects-bezier-values .effects-scrub {
+  min-width: 0;
+}
+
+.effects-bezier-values .effects-scrub-input {
+  width: 38px;
+  min-width: 24px;
+}
+
 .effects-animation-field .effects-prop-label {
   flex-basis: auto;
 }

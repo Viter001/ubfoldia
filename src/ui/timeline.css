@@ -171,12 +171,12 @@
   width: max-content;
   max-width: min(32em, calc(100vw - 8px));
   box-sizing: border-box;
-  padding: 3px 7px;
-  background: #fff;
-  color: #151515;
-  border: 1px solid #777;
-  border-radius: 2px;
-  box-shadow: 0 2px 5px #0003;
+  padding: 4px 8px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
   font-size: 12px;
   line-height: 1.4;
   overflow-wrap: anywhere;
@@ -1415,22 +1415,37 @@
 .timeline-clip-time {
   position: absolute;
   right: 8px;
-  bottom: 1px;
+  bottom: 2px;
   z-index: 2;
+  max-width: calc(100% - 16px);
+  padding: 0 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--panel) 84%, transparent);
   color: var(--muted);
   font:
-    9px/1 Consolas,
+    9px/1.2 Consolas,
     monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   pointer-events: none;
 }
 
 .timeline-clip-badge {
   position: absolute;
   right: 8px;
-  top: 1px;
+  top: 2px;
   z-index: 2;
+  max-width: calc(100% - 16px);
+  padding: 0 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--panel) 84%, transparent);
   color: var(--warning);
   font-size: 8px;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   pointer-events: none;
 }
 
@@ -1480,12 +1495,13 @@
 }
 
 /*
- * The handle stays below .timeline-clip-handle (z-index 3): when a very short
- * segment shares an edge with a trim handle, trimming keeps the press.
+ * The animation handle sits above .timeline-clip-handle (z-index 3) in a compact
+ * 11px band at the top (enter) or bottom (exit) corner, leaving the rest of the
+ * clip edge clear for trimming while keeping short/full animation marks grabbable.
  */
 .timeline-object-animation-handle {
   position: absolute;
-  z-index: 2;
+  z-index: 4;
   width: 9px;
   height: 11px;
   border-radius: 2px;

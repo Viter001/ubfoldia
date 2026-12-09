@@ -266,10 +266,17 @@ export function Scene({
         // signed scale. The enter/exit delta joins the same transform while the
         // selection frame keeps reading the raw base pose.
         const visual = enterExitActive ? composeLayerEnterExit(l, sampled) : sampled;
-        const transform = layerVisualTransform(l, visual, playback);
+        // Keep the inline textarea un-mirrored and legible even when the layer
+        // is flipped or fully transparent.
+        const transform = layerVisualTransform(
+          editingThis ? { ...l, flipX: false, flipY: false } : l,
+          visual,
+          playback,
+        );
         const cropFrame = l.type === 'image' ? sampled.cropFrame : null;
-        const effectiveOpacity =
+        const baseOpacity =
           playback && enterExitActive ? sampled.effectiveOpacity : sampled.opacity;
+        const effectiveOpacity = editingThis ? Math.max(0.35, baseOpacity) : baseOpacity;
         const clipPath = enterExitActive ? layerClipPath(sampled.enterExit.clipInset) : undefined;
         return (
           <div

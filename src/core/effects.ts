@@ -23,7 +23,13 @@ import {
   type LayerAnimationTextProgress,
 } from './layer-animation';
 import { MILLISECOND, PAGE_TIME_LIMIT, roundMilliseconds, sameMillisecond } from './timeline-model';
-import { hasSpatialHandle, sampleSpatialSegment, type SpatialPoint } from './spatial-motion';
+import {
+  hasSpatialHandle,
+  sampleSpatialSegment,
+  spatialCurveFor,
+  spatialCurveLength,
+  type SpatialPoint,
+} from './spatial-motion';
 
 /** Enter/exit overlay deltas, kept separate from the base motion pose. */
 export type LayerEnterExitSample = LayerAnimationDelta;
@@ -1512,19 +1518,37 @@ function curveSegmentReadout(
   const eased = evaluateEasing(easing, progress, bezier ?? undefined);
   const deltaPrimary = to.primary - from.primary;
   const rawPrimary = from.primary + deltaPrimary * eased;
+  const spatialCurve =
+    property === 'position'
+      ? spatialCurveFor(left as TranslationKeyframe, right as TranslationKeyframe)
+      : null;
   const readout: PropertyReadout = { value: 0, unit };
   if (mode === 'speed') {
     const deltaSecondary =
       from.secondary === undefined || to.secondary === undefined
         ? null
         : to.secondary - from.secondary;
-    const distance = curveSegmentDistance(property, deltaPrimary, deltaSecondary);
+    const distance = spatialCurve
+      ? spatialCurveLength(spatialCurve)
+      : curveSegmentDistance(property, deltaPrimary, deltaSecondary);
     const derivative = Math.abs(evaluateEasingDerivative(easing, progress, bezier ?? undefined));
     let speed = span > 0 ? (Math.abs(distance) / span) * derivative : 0;
     // An overshooting opacity curve sits on a clamped plateau there: no motion.
     if (property === 'opacity' && (rawPrimary < 0 || rawPrimary > 100)) speed = 0;
     readout.value = speed;
     return readout;
+  }
+  if (spatialCurve) {
+    const pt = sampleSpatialSegment(
+      left as TranslationKeyframe,
+      right as TranslationKeyframe,
+      eased,
+    );
+    if (pt) {
+      readout.value = layer.x + pt.x;
+      readout.secondaryValue = layer.y + pt.y;
+      return readout;
+    }
   }
   readout.value = clampCurveChannel(property, rawPrimary);
   if (from.secondary !== undefined && to.secondary !== undefined) {
@@ -1600,9 +1624,15 @@ export function samplePropertyCurve(
       from.secondary === undefined || to.secondary === undefined
         ? null
         : to.secondary - from.secondary;
+    const spatialCurve =
+      property === 'position'
+        ? spatialCurveFor(left as TranslationKeyframe, right as TranslationKeyframe)
+        : null;
     const span = Math.max(0, right.at - left.at);
-    const averageSpeed =
-      span > 0 ? Math.abs(curveSegmentDistance(property, deltaPrimary, deltaSecondary)) / span : 0;
+    const segmentDistance = spatialCurve
+      ? spatialCurveLength(spatialCurve)
+      : Math.abs(curveSegmentDistance(property, deltaPrimary, deltaSecondary));
+    const averageSpeed = span > 0 ? segmentDistance / span : 0;
     const startPageAt = propertyKeyframePageTime(layer, property, left.at);
     const endPageAt = propertyKeyframePageTime(layer, property, right.at);
     let startSpeed = 0;
@@ -1612,7 +1642,12 @@ export function samplePropertyCurve(
       const progress = step / steps;
       const eased = evaluateEasing(easing, progress, bezier ?? undefined);
       const derivative = Math.abs(evaluateEasingDerivative(easing, progress, bezier ?? undefined));
-      const rawPrimary = from.primary + deltaPrimary * eased;
+      const spatialPoint = spatialCurve
+        ? sampleSpatialSegment(left as TranslationKeyframe, right as TranslationKeyframe, eased)
+        : null;
+      const rawPrimary = spatialPoint
+        ? layer.x + spatialPoint.x
+        : from.primary + deltaPrimary * eased;
       let speed = averageSpeed * derivative;
       if (property === 'opacity' && (rawPrimary < 0 || rawPrimary > 100)) speed = 0;
       if (step === 0) startSpeed = speed;
@@ -1624,7 +1659,7 @@ export function samplePropertyCurve(
       if (mode === 'value' && deltaSecondary !== null) {
         point.secondaryValue = clampCurveChannel(
           property,
-          (from.secondary ?? 0) + deltaSecondary * eased,
+          spatialPoint ? layer.y + spatialPoint.y : (from.secondary ?? 0) + deltaSecondary * eased,
         );
       }
       points.push(point);
