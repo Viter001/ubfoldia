@@ -1,8 +1,22 @@
-import type { Layer, Page } from './project';
+import type { Layer, Page, TranslationKeyframe } from './project';
 import { gridLinePositions, type CanvasGuide } from './canvas-guides';
-import { sampleLayerEffects, setPropertyValueAt, type SampledLayerEffects } from './effects';
+import {
+  evaluateEasing,
+  sampleLayerEffects,
+  setPropertyValueAt,
+  type SampledLayerEffects,
+} from './effects';
 import { layerVisibleOnTrack } from './timeline';
 import { roundMilliseconds } from './timeline-model';
+import { motionPathOrigin } from './motion-path-edit';
+import {
+  nearestSpatialParameter,
+  sampleSpatialCubic,
+  sampleSpatialSegment,
+  spatialCurveFor,
+  type SpatialCubic,
+  type SpatialPoint,
+} from './spatial-motion';
 
 export type Point2D = { x: number; y: number };
 export type Rect2D = { x: number; y: number; width: number; height: number };
@@ -1397,4 +1411,264 @@ export function sampleMotionPath(layer: Layer, currentPageTime: number): MotionP
     segments.push({ hold: false, points, ticks });
   }
   return { keyframes, segments };
+}
+/* ------------------------------------------------------------------------- */
+/* M3.3 pen / shape motion-path editing geometry (canvas overlay)            */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * One visible tangent handle of a keyframe. Handles are only returned when a
+ * side is non-zero, so sharp corners stay uncluttered; a zero handle means the
+ * same as "no handle" throughout M3.3.
+ */
+export type MotionPathHandleNode = {
+  index: number;
+  side: 'in' | 'out';
+  /** Keyframe point the stem grows from (absolute page pixels). */
+  anchor: Point2D;
+  /** Handle tip (absolute page pixels): anchor + the stored relative offset. */
+  point: Point2D;
+};
+
+/**
+ * Exact page-space cubic of one segment, used for hit-testing the curve. The
+ * polyline in MotionPathSegment stays the primary visual; this cubic keeps
+ * insertion identical to the drawn shape (de Casteljau).
+ */
+export type MotionPathCurveSegment = {
+  index: number;
+  hold: boolean;
+  start: Point2D;
+  end: Point2D;
+  cubic: [Point2D, Point2D, Point2D, Point2D] | null;
+};
+
+/**
+ * Pen-mode sampling. Unlike the legacy sampleMotionPath it keeps a base marker
+ * for a layer with zero or one translation frames, exposes the tangent handles
+ * and the exact per-segment cubic. The curve is built from the track itself
+ * (not sampleLayerEffects), so it stays editable even when the motion switch is
+ * temporarily off; playback and the canvas still read the track.
+ */
+export type MotionPathEditingSample = {
+  keyframes: MotionPathKeyframeNode[];
+  segments: MotionPathSegment[];
+  handles: MotionPathHandleNode[];
+  curves: MotionPathCurveSegment[];
+  /** No translation frames yet: the sample only carries the base pose marker. */
+  empty: boolean;
+};
+
+/** A nearest-point hit on a traversable segment, in page pixels. */
+export type MotionPathInsertion = {
+  segmentIndex: number;
+  /** Spatial parameter along the cubic (or line), resolved inside [0, 1]. */
+  parameter: number;
+  point: Point2D;
+  distance: number;
+};
+
+/** A click/drag smaller than this logical size never creates a shape track. */
+export const MOTION_SHAPE_MIN_EXTENT = 8;
+
+function editingSegmentPoint(
+  left: TranslationKeyframe,
+  right: TranslationKeyframe,
+  fraction: number,
+  curve: SpatialCubic | null,
+  origin: Point2D,
+): Point2D {
+  const eased = evaluateEasing(left.easing, fraction, left.bezier);
+  const local: SpatialPoint = (curve ? sampleSpatialSegment(left, right, eased) : null) ?? {
+    x: left.x + (right.x - left.x) * eased,
+    y: left.y + (right.y - left.y) * eased,
+  };
+  return { x: origin.x + local.x, y: origin.y + local.y };
+}
+
+/**
+ * Pen-editing sample for the selected layer. Every frame is placed at
+ * appearAt + delay + at (the same page time as the rest of the editor), the
+ * polyline/ticks follow the eased, arc-length-matched spatial curve, and hold
+ * segments stay dashed straight jumps.
+ */
+export function sampleMotionPathForEditing(
+  layer: Layer,
+  currentPageTime: number,
+): MotionPathEditingSample {
+  const motion = layer.motion;
+  const keys = motion?.translate ?? [];
+  const delay = roundMilliseconds(motion?.delay ?? 0);
+  const origin = motionPathOrigin(layer);
+  const keyframes: MotionPathKeyframeNode[] = [];
+  if (keys.length === 0) {
+    keyframes.push({
+      pageAt: roundMilliseconds(layer.appearAt + delay),
+      point: { x: origin.x, y: origin.y },
+      active: false,
+    });
+  } else {
+    for (const key of keys) {
+      const pageAt = roundMilliseconds(layer.appearAt + delay + key.at);
+      keyframes.push({
+        pageAt,
+        point: { x: origin.x + key.x, y: origin.y + key.y },
+        active: Math.round(pageAt * 1000) === Math.round(currentPageTime * 1000),
+      });
+    }
+  }
+
+  const handles: MotionPathHandleNode[] = [];
+  keys.forEach((key, index) => {
+    const anchor = keyframes[index].point;
+    for (const side of ['in', 'out'] as const) {
+      const handle = side === 'in' ? key.inHandle : key.outHandle;
+      if (!handle || (handle.dx === 0 && handle.dy === 0)) continue;
+      handles.push({
+        index,
+        side,
+        anchor,
+        point: { x: anchor.x + handle.dx, y: anchor.y + handle.dy },
+      });
+    }
+  });
+
+  const segments: MotionPathSegment[] = [];
+  const curves: MotionPathCurveSegment[] = [];
+  let tickBudget = MOTION_TICK_BUDGET;
+  for (let index = 0; index < keys.length - 1; index += 1) {
+    const left = keys[index];
+    const right = keys[index + 1];
+    const start = keyframes[index].point;
+    const end = keyframes[index + 1].point;
+    const localCurve = spatialCurveFor(left, right);
+    const pageCurve: [Point2D, Point2D, Point2D, Point2D] | null = localCurve
+      ? [
+          { x: origin.x + localCurve[0].x, y: origin.y + localCurve[0].y },
+          { x: origin.x + localCurve[1].x, y: origin.y + localCurve[1].y },
+          { x: origin.x + localCurve[2].x, y: origin.y + localCurve[2].y },
+          { x: origin.x + localCurve[3].x, y: origin.y + localCurve[3].y },
+        ]
+      : null;
+    curves.push({
+      index,
+      hold: left.easing === 'hold',
+      start,
+      end,
+      cubic: pageCurve,
+    });
+    if (left.easing === 'hold') {
+      segments.push({ hold: true, points: [start, end], ticks: [] });
+      continue;
+    }
+    const points: Point2D[] = [];
+    for (let step = 0; step <= MOTION_STEPS; step += 1) {
+      if (step === 0) points.push(start);
+      else if (step === MOTION_STEPS) points.push(end);
+      else points.push(editingSegmentPoint(left, right, step / MOTION_STEPS, localCurve, origin));
+    }
+    const ticks: Point2D[] = [];
+    const tickCount = Math.min(MOTION_TICKS, tickBudget);
+    for (let tick = 1; tick <= tickCount; tick += 1) {
+      ticks.push(editingSegmentPoint(left, right, tick / (MOTION_TICKS + 1), localCurve, origin));
+    }
+    tickBudget -= tickCount;
+    segments.push({ hold: false, points, ticks });
+  }
+  return { keyframes, segments, handles, curves, empty: keys.length === 0 };
+}
+
+/**
+ * Nearest insertable point on one traversable segment (or all of them). Clicks
+ * convert the resolved spatial parameter straight into insertMotionPathPoint,
+ * so the new frame sits exactly under the pointer and the de Casteljau split
+ * keeps the drawn curve unchanged. Hold segments and distances beyond
+ * maxDistance are skipped.
+ */
+export function nearestMotionPathInsertion(
+  layer: Layer,
+  pagePoint: Point2D,
+  maxDistance = Number.POSITIVE_INFINITY,
+  onlySegment?: number,
+): MotionPathInsertion | null {
+  const keys = layer.motion?.translate ?? [];
+  if (keys.length < 2) return null;
+  const origin = motionPathOrigin(layer);
+  const target = {
+    x: finiteNumber(pagePoint.x) - origin.x,
+    y: finiteNumber(pagePoint.y) - origin.y,
+  };
+  const scoped = Number.isInteger(onlySegment) && Number(onlySegment) >= 0;
+  const first = scoped ? Number(onlySegment) : 0;
+  const last = scoped ? Number(onlySegment) : keys.length - 2;
+  let best: MotionPathInsertion | null = null;
+  for (let index = first; index <= last; index += 1) {
+    if (index < 0 || index >= keys.length - 1) continue;
+    const left = keys[index];
+    const right = keys[index + 1];
+    if (left.easing === 'hold') continue;
+    const curve = spatialCurveFor(left, right);
+    let parameter: number;
+    let local: SpatialPoint;
+    if (curve) {
+      parameter = nearestSpatialParameter(curve, target);
+      local = sampleSpatialCubic(curve, parameter);
+    } else {
+      const dx = right.x - left.x;
+      const dy = right.y - left.y;
+      const lengthSq = dx * dx + dy * dy;
+      parameter =
+        lengthSq > 0
+          ? clamp(((target.x - left.x) * dx + (target.y - left.y) * dy) / lengthSq, 0, 1)
+          : 0;
+      local = { x: left.x + dx * parameter, y: left.y + dy * parameter };
+    }
+    if (!Number.isFinite(parameter) || !Number.isFinite(local.x) || !Number.isFinite(local.y))
+      continue;
+    const distance = Math.hypot(local.x - target.x, local.y - target.y);
+    if (distance > maxDistance) continue;
+    if (best && distance >= best.distance) continue;
+    best = {
+      segmentIndex: index,
+      parameter,
+      point: { x: origin.x + local.x, y: origin.y + local.y },
+      distance,
+    };
+  }
+  return best;
+}
+
+/**
+ * Normalized drag box for the U shape tools. Works in any drag direction and
+ * square (Shift) grows the shorter axis to the longer one on both sides of the
+ * start point, so a reverse diagonal still yields a proper square.
+ */
+export function motionShapeBounds(
+  start: Point2D,
+  current: Point2D,
+  options: { square?: boolean } = {},
+): Rect2D {
+  const startX = finiteNumber(start.x);
+  const startY = finiteNumber(start.y);
+  let endX = finiteNumber(current.x);
+  let endY = finiteNumber(current.y);
+  if (options.square) {
+    const side = Math.max(Math.abs(endX - startX), Math.abs(endY - startY));
+    endX = startX + (endX < startX ? -side : side);
+    endY = startY + (endY < startY ? -side : side);
+  }
+  return {
+    x: Math.min(startX, endX),
+    y: Math.min(startY, endY),
+    width: Math.abs(endX - startX),
+    height: Math.abs(endY - startY),
+  };
+}
+
+/** A plain click or an accidental 1-2 px drag never produces a tiny track. */
+export function isMeaningfulMotionShape(
+  bounds: Rect2D | null | undefined,
+  minimum = MOTION_SHAPE_MIN_EXTENT,
+): boolean {
+  return Boolean(bounds && bounds.width >= minimum && bounds.height >= minimum);
 }

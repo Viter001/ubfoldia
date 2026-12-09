@@ -220,6 +220,20 @@ export function PageWorkspace({
           },
         },
         {
+          id: 'page.tool.pen',
+          run: () => {
+            setActiveTool('pen');
+            return true;
+          },
+        },
+        {
+          id: 'page.tool.path-shape',
+          run: () => {
+            setActiveTool('path-shape');
+            return true;
+          },
+        },
+        {
           id: 'canvas.hand',
           run: () => {
             if (!event.repeat) setActiveTool((current) => (current === 'hand' ? 'select' : 'hand'));

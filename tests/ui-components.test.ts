@@ -643,7 +643,7 @@ test('the tools panel and mixer shell render instead of the page inspector fallb
   assert.equal(html.includes('页面名称'), false);
 });
 
-test('the tools panel exposes nine PR-style tools with stage-3 entries disabled', () => {
+test('the tools panel exposes nine tools, including the motion path groups', () => {
   const html = renderToStaticMarkup(
     React.createElement(PageToolsPanel, {
       activeTool: 'select',
@@ -669,8 +669,15 @@ test('the tools panel exposes nine PR-style tools with stage-3 entries disabled'
   }
   assert.match(html, /data-testid="page-tool-select"[^>]*aria-pressed="true"/);
   assert.match(html, /data-testid="page-tool-hand"[^>]*aria-pressed="false"/);
-  assert.match(html, /data-testid="page-tool-pen"[^>]*disabled=""/);
-  assert.match(html, /data-testid="page-tool-path-shape"[^>]*disabled=""/);
+  assert.match(
+    html,
+    /data-testid="page-tool-pen"[^>]*data-has-menu="true"[^>]*aria-keyshortcuts="P"/,
+  );
+  assert.match(
+    html,
+    /data-testid="page-tool-path-shape"[^>]*data-has-menu="true"[^>]*aria-keyshortcuts="U"/,
+  );
+  assert.doesNotMatch(html, /data-testid="page-tool-(?:pen|path-shape)"[^>]*disabled=""/);
   assert.match(html, /data-testid="page-tool-hand"[^>]*title="[^"]*H[^"]*Z/);
 });
 

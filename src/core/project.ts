@@ -208,6 +208,15 @@ const layerPresetAnimation = z
 /** 一个进出场预设的存档形态（schemaVersion 1 的可选增量）。 */
 export type LayerPresetAnimation = z.infer<typeof layerPresetAnimation>;
 export type LayerAnimationPresetId = LayerPresetAnimation['preset'];
+/**
+ * Spatial tangent handle of a translation keyframe, in page logical pixels and
+ * relative to the key's own `(x, y)` (text-and-motion §4.1). Absent or `null`
+ * means no handle, i.e. a straight segment / sharp corner.
+ */
+export const spatialHandle = z
+  .object({ dx: number.min(-10000).max(10000), dy: number.min(-10000).max(10000) })
+  .strict();
+export type SpatialHandle = z.infer<typeof spatialHandle>;
 const rotationKeyframe = z
   .object({
     at: number.min(0).max(PAGE_TIME_LIMIT),
@@ -223,6 +232,10 @@ const translationKeyframe = z
     y: number.min(-20000).max(20000),
     easing: keyframeEasing.optional(),
     bezier: cubicBezier.optional(),
+    /** In-tangent control point towards the previous segment. */
+    inHandle: spatialHandle.nullable().optional(),
+    /** Out-tangent control point towards the next segment. */
+    outHandle: spatialHandle.nullable().optional(),
   })
   .strict();
 const scaleKeyframe = z

@@ -1,6 +1,6 @@
 import { useShortcutHints } from './useShortcutHints';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Command, Layer, Page, Project } from '../core/project';
+import type { Command, Layer, Motion, Page, Project } from '../core/project';
 import { listLayerKeyframeTimes, sampleLayerEffects, setPropertyValueAt } from '../core/effects';
 import { layerVisibleOnTrack, pagePlaybackDuration } from '../core/timeline';
 import {
@@ -15,6 +15,10 @@ import {
   clampPan,
   collectSnapTargets,
   computeLayerFrame,
+  isMeaningfulMotionShape,
+  motionShapeBounds,
+  nearestMotionPathInsertion,
+  sampleMotionPathForEditing,
   computeRotationHandlePage,
   computeViewportTransform,
   layerLocalToPage,
@@ -32,10 +36,23 @@ import {
   snapThresholdPage,
   zoomAroundPoint,
   type CropHandleId,
+  type MotionPathHandleNode,
   type Point2D,
   type ResizeHandleId,
   type SnapGuide,
 } from '../core/canvas-geometry';
+import {
+  appendMotionPathPoint,
+  createMotionShape,
+  insertMotionPathPoint,
+  motionPathInsertBlocker,
+  moveMotionPathHandle,
+  moveMotionPathPoint,
+  toggleMotionPathPoint,
+  type MotionPathBounds,
+  type MotionPathInsertBlocker,
+} from '../core/motion-path-edit';
+import { MotionPathOverlay, MotionShapeDraft, motionPathScreenData } from './MotionPathOverlay';
 import { assetURL } from './api';
 import {
   addCanvasGuide,
@@ -75,7 +92,7 @@ import { dialogueRectStyle } from '../player/DialogueOverlay';
 import { runShortcutSteps } from './shortcut-routing';
 import { isTyping } from './timeline-gestures';
 import { formatTimecode, parseTimecode } from './timeline-scale';
-import type { PageTool } from './page-tools';
+import { isMotionPathTool, pathShapeKindForTool, type PageTool } from './page-tools';
 import { PLAYBACK_RATES, type PagePlayback } from './usePagePlayback';
 
 import {
@@ -204,6 +221,11 @@ export function PageCanvas({
 
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [showMotionPath, setShowMotionPath] = useState(true);
+  // Pen/shape editing previews are local drafts; only pointer-up writes one patch.
+  const [motionShapeDraft, setMotionShapeDraft] = useState<MotionPathBounds | null>(null);
+  const [motionInsert, setMotionInsert] = useState<{ segmentIndex: number; point: Point2D } | null>(
+    null,
+  );
   // Editor-only aids: global preferences live in localStorage (never in the
   // project), and custom guides are keyed by project + page.
   const [guidePreferences, setGuidePreferences] = useState<CanvasGuidePreferences>(
@@ -289,6 +311,8 @@ export function PageCanvas({
     setGuides([]);
     setReadout(null);
     setZoomMarquee(null);
+    setMotionShapeDraft(null);
+    setMotionInsert(null);
   }, [selectedLayerId, page.id]);
 
   // Guides are per project + page; a page switch must never show the previous
@@ -309,6 +333,8 @@ export function PageCanvas({
     cancelActiveGesture();
     setZoomMarquee(null);
     setTextBoxDraft(null);
+    setMotionShapeDraft(null);
+    setMotionInsert(null);
     // A page/tool switch must never keep an editor bound to a hidden layer.
     // Ordinary blur already committed; this drops only an orphaned draft.
     if (inlineEditRef.current) {
@@ -333,6 +359,8 @@ export function PageCanvas({
     setDrafts(null);
     setGuides([]);
     setReadout(null);
+    setMotionShapeDraft(null);
+    setMotionInsert(null);
   }, [playback.playing, tool, setTool]);
 
   useEffect(() => {
@@ -611,10 +639,48 @@ export function PageCanvas({
   const cropMode = tool === 'crop' && cropEligible;
   const anchorMode = tool === 'pivot';
 
-  const motionPath = useMemo(() => {
-    if (!showMotionPath || cropMode || !selectedLayer || !selectedVisible) return null;
+  // M3.3-C: the pen/shape tools read the single PageWorkspace tool state. P and
+  // U temporarily force the path overlay on (the per-page toggle stays the V
+  // preference and is never rewritten); editing controls additionally need one
+  // visible, unlocked, track-unlocked layer.
+  const motionToolMode = isMotionPathTool(tool);
+  const motionShapeKind = pathShapeKindForTool(tool);
+  const motionEditEnabled = Boolean(
+    motionToolMode &&
+    selectionIds.length === 1 &&
+    selectedOriginal &&
+    selectedVisible &&
+    !isSelectedLocked,
+  );
+
+  useLayoutEffect(() => {
+    if (!motionToolMode) return;
+    cancelActiveGesture();
+    setMotionInsert(null);
+  }, [motionToolMode, motionEditEnabled, selectedLayerId, project.revision]);
+
+  const legacyMotionPath = useMemo(() => {
+    if (motionToolMode || !showMotionPath || cropMode || !selectedLayer || !selectedVisible)
+      return null;
     return sampleMotionPath(selectedLayer, playback.time);
-  }, [showMotionPath, cropMode, selectedLayer, selectedVisible, playback.time]);
+  }, [motionToolMode, showMotionPath, cropMode, selectedLayer, selectedVisible, playback.time]);
+
+  const editingMotionPath = useMemo(() => {
+    if (!motionToolMode || !selectedLayer || !selectedVisible) return null;
+    return sampleMotionPathForEditing(selectedLayer, playback.time);
+  }, [motionToolMode, selectedLayer, selectedVisible, playback.time]);
+
+  const motionPath = motionToolMode ? editingMotionPath : legacyMotionPath;
+
+  // A full 64-frame track or a sub-millisecond window hides its insert target
+  // entirely; the click handler re-checks the blocker and never writes.
+  const motionInsertBlockers = useMemo<Array<MotionPathInsertBlocker | null>>(() => {
+    if (!motionEditEnabled || tool !== 'pen' || !selectedOriginal) return [];
+    const keys = selectedOriginal.motion?.translate ?? [];
+    return keys
+      .slice(0, Math.max(0, keys.length - 1))
+      .map((_, index) => motionPathInsertBlocker(selectedOriginal, index));
+  }, [motionEditEnabled, tool, selectedOriginal]);
 
   const keyframeDots = useMemo(() => {
     if (!selectedOriginal) return [];
@@ -1076,6 +1142,16 @@ export function PageCanvas({
       return;
     }
     if (event.button !== 0) return;
+    if (motionToolMode) {
+      // P/U own the blank canvas: U drags a shape box, P appends a frame and
+      // pen-convert only converts existing frames. Nothing writes until up.
+      if (motionShapeKind) {
+        startMotionShapeGesture(event);
+        return;
+      }
+      if (tool === 'pen') startPenAppendGesture(event);
+      return;
+    }
     if (tool === 'crop' || tool === 'pivot') {
       // Leaving crop/pivot by clicking empty space also drops the selection,
       // matching the old canvas buttons.
@@ -1289,6 +1365,10 @@ export function PageCanvas({
     }
     if (event.button !== 0) return;
 
+    // U draws its track from anywhere on the stage; the template still targets
+    // the selected single layer and writes only on pointer up.
+    if (motionShapeKind && startMotionShapeGesture(event)) return;
+
     // A self-locked layer lets the pointer fall through to the first editable
     // layer underneath, or to the empty page when there is none. Track locks
     // keep the old behaviour (select and explain) because the timeline owns it.
@@ -1324,6 +1404,8 @@ export function PageCanvas({
       showFloatingNotice('所在轨道已锁定', event.clientX, event.clientY);
       return;
     }
+
+    if (motionToolMode) return;
 
     if (playback.playing) playback.pause();
 
@@ -1756,6 +1838,383 @@ export function PageCanvas({
     window.addEventListener('pointercancel', onCancel);
   }
 
+  function motionLayerWritable(layerId: string): Layer | null {
+    const layer = page.layers.find((item) => item.id === layerId);
+    if (!layer || !layerIsEditable(layer)) return null;
+    return layer;
+  }
+
+  function motionEditableLayer(): Layer | null {
+    if (selectionIds.length !== 1 || !selectedOriginal) return null;
+    return layerIsEditable(selectedOriginal) ? selectedOriginal : null;
+  }
+
+  function notifyMotionUnavailable(clientX?: number, clientY?: number) {
+    if (selectionIds.length > 1) showFloatingNotice('多选时无法编辑运动路径', clientX, clientY);
+    else if (selectedOriginal && isSelectedLocked)
+      showFloatingNotice(selectedLockMessage, clientX, clientY);
+    else showFloatingNotice('请先选择一个可编辑图层', clientX, clientY);
+  }
+
+  /**
+   * P blank click/drag: appends one frame at the playhead (or last frame +0.5s).
+   * The anchor stays at pointer-down and the drag vector becomes symmetric
+   * in/out handles; the local draft previews the real curve and pointer-up
+   * commits exactly one layer.patch at the final coordinates.
+   */
+  function startPenAppendGesture(event: React.PointerEvent) {
+    if (event.button !== 0) return;
+    const layer = motionEditableLayer();
+    if (!layer) {
+      notifyMotionUnavailable(event.clientX, event.clientY);
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    viewportRef.current?.focus({ preventScroll: true });
+    if (playback.playing) playback.pause();
+
+    const pointerId = event.pointerId;
+    const startClientX = event.clientX;
+    const startClientY = event.clientY;
+    const anchor = pointerToPage(startClientX, startClientY);
+    let moved = false;
+    let latest: Motion | null = null;
+
+    const draftFor = (clientX: number, clientY: number): Motion | null => {
+      const point = pointerToPage(clientX, clientY);
+      const handle = moved ? { dx: point.x - anchor.x, dy: point.y - anchor.y } : undefined;
+      return appendMotionPathPoint(layer, playback.time, anchor, handle);
+    };
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const distance = Math.hypot(
+        moveEvent.clientX - startClientX,
+        moveEvent.clientY - startClientY,
+      );
+      if (!moved && distance < 3) return;
+      moved = true;
+      latest = draftFor(moveEvent.clientX, moveEvent.clientY);
+      setDrafts(latest ? [{ id: layer.id, patch: { motion: latest } }] : null);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
+      setDrafts(null);
+    };
+    const onUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
+      onMove(upEvent);
+      const finalMotion = latest ?? draftFor(upEvent.clientX, upEvent.clientY);
+      cleanup();
+      if (!finalMotion) {
+        showFloatingNotice('无法追加路径点：64 帧已满或时间不足');
+        return;
+      }
+      if (!motionLayerWritable(layer.id)) return;
+      commitLayerPatch(layer.id, { motion: finalMotion });
+    };
+    const onCancel = () => cleanup();
+
+    gestureCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+
+  /**
+   * P drag of an existing frame. pen-convert (or Alt) instead toggles sharp /
+   * smooth. A zero-movement tap keeps the old V "seek to the frame" behaviour
+   * and never produces an empty undo step.
+   */
+  function startMotionNodeEditDrag(event: React.PointerEvent, index: number) {
+    if (event.button !== 0) return;
+    const layer = motionEditableLayer();
+    if (!layer) {
+      notifyMotionUnavailable(event.clientX, event.clientY);
+      return;
+    }
+    const keyframe = editingMotionPath?.keyframes[index];
+    if (!layer.motion?.translate[index]) {
+      if (tool === 'pen') startPenAppendGesture(event);
+      return;
+    }
+    if (!keyframe) return;
+    event.preventDefault();
+    event.stopPropagation();
+    viewportRef.current?.focus({ preventScroll: true });
+    if (playback.playing) playback.pause();
+
+    if (event.altKey || tool === 'pen-convert') {
+      const toggled = toggleMotionPathPoint(layer, index);
+      if (toggled) commitLayerPatch(layer.id, { motion: toggled });
+      return;
+    }
+
+    const pointerId = event.pointerId;
+    const startClientX = event.clientX;
+    const startClientY = event.clientY;
+    const start = pointerToPage(startClientX, startClientY);
+    let moved = false;
+    let latest: Motion | null = null;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const distance = Math.hypot(
+        moveEvent.clientX - startClientX,
+        moveEvent.clientY - startClientY,
+      );
+      if (!moved && distance < 3) return;
+      moved = true;
+      const point = pointerToPage(moveEvent.clientX, moveEvent.clientY);
+      const draft = moveMotionPathPoint(layer, index, {
+        x: keyframe.point.x + (point.x - start.x),
+        y: keyframe.point.y + (point.y - start.y),
+      });
+      latest = draft;
+      setDrafts(draft ? [{ id: layer.id, patch: { motion: draft } }] : null);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
+      setDrafts(null);
+    };
+    const onUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
+      // Dragging out and back to the origin is not an edit: no pseudo undo.
+      const returned =
+        Math.hypot(upEvent.clientX - startClientX, upEvent.clientY - startClientY) < 3;
+      onMove(upEvent);
+      const patchToCommit = latest;
+      cleanup();
+      if (!moved || returned) {
+        if (!moved) playback.seek(keyframe.pageAt);
+        return;
+      }
+      if (patchToCommit && motionLayerWritable(layer.id))
+        commitLayerPatch(layer.id, { motion: patchToCommit });
+    };
+    const onCancel = () => cleanup();
+
+    gestureCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+
+  /**
+   * Dragging a visible tangent knob mirrors the other side live; holding Alt
+   * breaks the pair and keeps the opposite side at its current value.
+   */
+  function startMotionHandleDrag(event: React.PointerEvent, handle: MotionPathHandleNode) {
+    if (event.button !== 0) return;
+    const layer = motionEditableLayer();
+    if (!layer) {
+      notifyMotionUnavailable(event.clientX, event.clientY);
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    viewportRef.current?.focus({ preventScroll: true });
+    if (playback.playing) playback.pause();
+
+    const pointerId = event.pointerId;
+    const startClientX = event.clientX;
+    const startClientY = event.clientY;
+    const start = pointerToPage(startClientX, startClientY);
+    let moved = false;
+    let latest: Motion | null = null;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const distance = Math.hypot(
+        moveEvent.clientX - startClientX,
+        moveEvent.clientY - startClientY,
+      );
+      if (!moved && distance < 3) return;
+      moved = true;
+      // Always recompute from the committed layer: a plain drag mirrors both
+      // sides every move, while Alt keeps the opposite side at its authored
+      // value (never the transient mirrored draft).
+      const point = pointerToPage(moveEvent.clientX, moveEvent.clientY);
+      const draft = moveMotionPathHandle(
+        layer,
+        handle.index,
+        handle.side,
+        { x: handle.point.x + (point.x - start.x), y: handle.point.y + (point.y - start.y) },
+        moveEvent.altKey,
+      );
+      latest = draft;
+      setDrafts(draft ? [{ id: layer.id, patch: { motion: draft } }] : null);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
+      setDrafts(null);
+    };
+    const onUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
+      const returned =
+        Math.hypot(upEvent.clientX - startClientX, upEvent.clientY - startClientY) < 3;
+      onMove(upEvent);
+      const patchToCommit = latest;
+      cleanup();
+      if (returned) return;
+      if (patchToCommit && motionLayerWritable(layer.id))
+        commitLayerPatch(layer.id, { motion: patchToCommit });
+    };
+    const onCancel = () => cleanup();
+
+    gestureCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+
+  /**
+   * Hovering a non-hold segment shows the exact insertable point. Clicking splits
+   * with the shared de Casteljau helper; null (64 frames, 1 ms window or an
+   * extreme split that cannot keep its shape) is treated as a no-write.
+   */
+  function onMotionInsertPointerMove(
+    segmentIndex: number,
+    event: React.PointerEvent<SVGPathElement>,
+  ) {
+    if (!motionEditEnabled || !selectedOriginal) return;
+    const hit = nearestMotionPathInsertion(
+      selectedOriginal,
+      pointerToPage(event.clientX, event.clientY),
+      16 / Math.max(0.05, view.effectiveScale),
+      segmentIndex,
+    );
+    if (!hit) {
+      setMotionInsert(null);
+      return;
+    }
+    setMotionInsert({ segmentIndex: hit.segmentIndex, point: hit.point });
+  }
+
+  function onMotionInsertPointerDown(
+    segmentIndex: number,
+    event: React.PointerEvent<SVGPathElement>,
+  ) {
+    if (event.button !== 0) return;
+    const layer = motionEditableLayer();
+    if (!layer) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (motionPathInsertBlocker(layer, segmentIndex)) return;
+    const hit = nearestMotionPathInsertion(
+      layer,
+      pointerToPage(event.clientX, event.clientY),
+      20 / Math.max(0.05, view.effectiveScale),
+      segmentIndex,
+    );
+    setMotionInsert(null);
+    if (!hit) return;
+    const draft = insertMotionPathPoint(layer, hit.segmentIndex, hit.parameter);
+    if (!draft) {
+      showFloatingNotice(
+        '此处无法精确插点：保持曲线形状需要更大空间',
+        event.clientX,
+        event.clientY,
+      );
+      return;
+    }
+    if (!motionLayerWritable(layer.id)) return;
+    commitLayerPatch(layer.id, { motion: draft });
+  }
+
+  /**
+   * U drag: dashed live box with reverse-drag, Shift square, guide -> layer ->
+   * grid snapping and Alt bypass. Pointer-up generates the whole frame group
+   * with one layer.patch; a click or a tiny box never writes a tiny track.
+   */
+  function startMotionShapeGesture(event: React.PointerEvent): boolean {
+    if (event.button !== 0) return false;
+    const kind = pathShapeKindForTool(tool);
+    if (!kind) return false;
+    const layer = motionEditableLayer();
+    if (!layer) {
+      notifyMotionUnavailable(event.clientX, event.clientY);
+      return true;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    viewportRef.current?.focus({ preventScroll: true });
+    if (playback.playing) playback.pause();
+
+    const pointerId = event.pointerId;
+    const startClientX = event.clientX;
+    const startClientY = event.clientY;
+    const startPage = pointerToPage(startClientX, startClientY);
+    const snapTargets = canvasSnapTargetsFor(layer.id);
+    const thresholdPage = snapThresholdPage(view.effectiveScale);
+    let moved = false;
+    let latest: MotionPathBounds | null = null;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const distance = Math.hypot(
+        moveEvent.clientX - startClientX,
+        moveEvent.clientY - startClientY,
+      );
+      if (!moved && distance < 3) return;
+      moved = true;
+      let corner = pointerToPage(moveEvent.clientX, moveEvent.clientY);
+      if (snapEnabled && !moveEvent.altKey) {
+        const snapped = solvePointSnap(corner, snapTargets, thresholdPage);
+        corner = snapped.point;
+        setGuides(snapped.guides);
+      } else {
+        setGuides([]);
+      }
+      const bounds = motionShapeBounds(startPage, corner, { square: moveEvent.shiftKey });
+      latest = bounds;
+      setMotionShapeDraft(bounds);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (gestureCleanupRef.current === cleanup) gestureCleanupRef.current = null;
+      setMotionShapeDraft(null);
+      setGuides([]);
+    };
+    const onUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
+      onMove(upEvent);
+      const bounds = latest;
+      cleanup();
+      const current = motionLayerWritable(layer.id);
+      if (!current) return;
+      if (!moved || !bounds || !isMeaningfulMotionShape(bounds)) return;
+      const motion = createMotionShape(current, kind, bounds);
+      if (!motion) {
+        showFloatingNotice('无法生成运动轨道：时长或范围不足', upEvent.clientX, upEvent.clientY);
+        return;
+      }
+      commitLayerPatch(current.id, { motion });
+    };
+    const onCancel = () => cleanup();
+
+    gestureCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    return true;
+  }
+
   function onCanvasKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     if (isTyping(event.target)) return;
     // Panel-local cancel runs before the mode-level page.stop: when there is
@@ -1775,7 +2234,8 @@ export function PageCanvas({
             tool === 'pivot' ||
             tool === 'hand' ||
             tool === 'zoom' ||
-            tool === 'text'
+            tool === 'text' ||
+            motionToolMode
           ) {
             setTool('select');
             return true;
@@ -1996,14 +2456,30 @@ export function PageCanvas({
           ? '缩放模式 · 单击放大 / Alt 单击缩小 / 拖框放大 · ' + cancelKey + ' 退出'
           : textTool
             ? '文字工具 · 单击落点 / 拖框创建文本框 · ' + cancelKey + ' 退出'
-            : inlineEditing
-              ? '原位编辑文字 · Enter 换行 · Esc 提交'
-              : selectedFrame?.sampled.hasScaleAnimation
-                ? '关键帧缩放'
-                : null;
+            : motionToolMode
+              ? tool === 'pen-convert'
+                ? '转换路径点 · 单击关键帧切换尖角/圆滑 · ' + cancelKey + ' 退出'
+                : motionShapeKind
+                  ? '形状轨道 · 拖拽拉出' +
+                    (motionShapeKind === 'ellipse'
+                      ? '椭圆'
+                      : motionShapeKind === 'rectangle'
+                        ? '矩形'
+                        : '弧线') +
+                    ' · Shift 等边 · ' +
+                    cancelKey +
+                    ' 退出'
+                  : '钢笔轨道 · 单击追加 / 拖拽拉柄 / 悬停线段插点 · ' + cancelKey + ' 退出'
+              : inlineEditing
+                ? '原位编辑文字 · Enter 换行 · Esc 提交'
+                : selectedFrame?.sampled.hasScaleAnimation
+                  ? '关键帧缩放'
+                  : null;
   // Handles and motion hot zones step aside while the transparent textarea owns
   // mouse positioning; they return as soon as the draft commits.
-  const selectionOverlay = !handMode && !zoomTool && !textTool && !inlineEditing;
+  // Pen/shape mode replaces the resize/rotate chrome with path editing controls,
+  // so the two never fight for the same pointer targets.
+  const selectionOverlay = !handMode && !zoomTool && !textTool && !inlineEditing && !motionToolMode;
 
   // Crop ghost image metrics when cropping an image layer.
   const cropGhost = useMemo(() => {
@@ -2451,7 +2927,9 @@ export function PageCanvas({
                 : null
             }
             onLayerDoubleClick={(event, targetLayer) => {
-              if (handMode || zoomTool || textTool) return;
+              // P/U own the canvas while drawing: a double-click must not switch
+              // to crop or bind an editor. V keeps the original behaviour.
+              if (handMode || zoomTool || textTool || motionToolMode) return;
               // Self-locked layers fall through just like pointerdown so a
               // locked overlay never blocks the editable layer underneath.
               const resolved = targetLayer.locked
@@ -2635,6 +3113,9 @@ export function PageCanvas({
             );
           })()}
 
+        {/* Dashed U drag preview; the real frame group commits once on pointer up. */}
+        {motionShapeDraft && <MotionShapeDraft bounds={motionShapeDraft} view={view} />}
+
         {/* Full-source dimmed ghost when cropping an image */}
         {cropGhost && (
           <div
@@ -2701,18 +3182,23 @@ export function PageCanvas({
             {/* Motion Path Polyline & Speed Ticks */}
             {motionPath &&
               motionPath.segments.map((seg, segIdx) => {
-                const pts = seg.points
-                  .map((p) => {
-                    const s = pageToScreen(view, p);
-                    return `${s.x},${s.y}`;
-                  })
-                  .join(' ');
+                const curve = editingMotionPath?.curves[segIdx];
+                const className = 'page-canvas-motion-line' + (seg.hold ? ' hold' : '');
                 return (
                   <g key={`seg-${segIdx}`}>
-                    <polyline
-                      points={pts}
-                      className={'page-canvas-motion-line' + (seg.hold ? ' hold' : '')}
-                    />
+                    {curve ? (
+                      <path d={motionPathScreenData(curve, view)} className={className} />
+                    ) : (
+                      <polyline
+                        points={seg.points
+                          .map((point) => {
+                            const { x, y } = pageToScreen(view, point);
+                            return `${x},${y}`;
+                          })
+                          .join(' ')}
+                        className={className}
+                      />
+                    )}
                     {seg.ticks.map((tick, tickIdx) => {
                       const s = pageToScreen(view, tick);
                       return (
@@ -2865,6 +3351,25 @@ export function PageCanvas({
             </div>
           )}
         </div>
+
+        {/* Pen editing: frame nodes, tangent knobs and insert hits.
+            It sits outside the selection overlay so segment hit strokes can lie
+            under the guide bands while nodes/knobs stay above the curve. */}
+        {editingMotionPath && motionEditEnabled && !motionShapeKind && (
+          <MotionPathOverlay
+            sample={editingMotionPath}
+            view={view}
+            editable={motionEditEnabled}
+            showInsert={tool === 'pen'}
+            insertBlockers={motionInsertBlockers}
+            hover={motionInsert}
+            onKeyframePointerDown={(index, event) => startMotionNodeEditDrag(event, index)}
+            onHandlePointerDown={(handle, event) => startMotionHandleDrag(event, handle)}
+            onInsertPointerDown={onMotionInsertPointerDown}
+            onInsertPointerMove={onMotionInsertPointerMove}
+            onInsertPointerLeave={() => setMotionInsert(null)}
+          />
+        )}
 
         {/* Selection marquee from empty canvas/pasteboard space. */}
         {marquee && (

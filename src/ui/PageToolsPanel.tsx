@@ -138,30 +138,50 @@ const GROUPS: readonly ToolGroup[] = [
   {
     testId: 'page-tool-pen',
     label: '钢笔轨道',
-    tool: 'select',
-    actionId: 'page.tool.select',
-    disabled: true,
-    stage: '阶段 3 启用',
+    tool: 'pen',
+    actionId: 'page.tool.pen',
     icon: (
       <ToolIcon>
         <path {...stroke} d="M10 2.8l5.2 5.2-3.8 8-3.8-8z" />
         <circle {...stroke} cx="10" cy="9.5" r="1.4" />
       </ToolIcon>
     ),
+    children: [
+      {
+        testId: 'page-tool-pen-convert',
+        label: '转换路径点',
+        tool: 'pen-convert',
+      },
+    ],
   },
   {
     testId: 'page-tool-path-shape',
     label: '形状轨道',
-    tool: 'select',
-    actionId: 'page.tool.select',
-    disabled: true,
-    stage: '阶段 3 启用',
+    tool: 'path-shape',
+    actionId: 'page.tool.path-shape',
     icon: (
       <ToolIcon>
         <ellipse {...stroke} cx="10" cy="10" rx="7" ry="4.4" />
         <circle {...stroke} cx="10" cy="10" r="1.4" />
       </ToolIcon>
     ),
+    children: [
+      {
+        testId: 'page-tool-path-shape-ellipse',
+        label: '椭圆环绕轨道',
+        tool: 'path-shape',
+      },
+      {
+        testId: 'page-tool-path-shape-rectangle',
+        label: '矩形巡游轨道',
+        tool: 'path-rectangle',
+      },
+      {
+        testId: 'page-tool-path-shape-arc',
+        label: '弧线摆动轨道',
+        tool: 'path-arc',
+      },
+    ],
   },
   {
     testId: 'page-tool-crop',

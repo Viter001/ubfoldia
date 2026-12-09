@@ -441,7 +441,14 @@ test('the page tool union stays in sync with the shared list', () => {
     'hand',
     'zoom',
     'text',
+    'pen',
+    'pen-convert',
+    'path-shape',
+    'path-rectangle',
+    'path-arc',
   ]);
   assert.equal(isPageTool('razor'), true);
-  assert.equal(isPageTool('pen'), false);
+  assert.equal(isPageTool('pen'), true);
+  assert.equal(isPageTool('path-shape'), true);
+  assert.equal(isPageTool('unregistered'), false);
 });

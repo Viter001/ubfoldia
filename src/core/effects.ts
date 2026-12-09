@@ -23,6 +23,7 @@ import {
   type LayerAnimationTextProgress,
 } from './layer-animation';
 import { MILLISECOND, PAGE_TIME_LIMIT, roundMilliseconds, sameMillisecond } from './timeline-model';
+import { hasSpatialHandle, sampleSpatialSegment, type SpatialPoint } from './spatial-motion';
 
 /** Enter/exit overlay deltas, kept separate from the base motion pose. */
 export type LayerEnterExitSample = LayerAnimationDelta;
@@ -301,6 +302,37 @@ function mixPoint(
   return { x: mixNumber(from.x, to.x, t), y: mixNumber(from.y, to.y, t) };
 }
 
+/**
+ * Samples the translation track in one place. Without a single non-zero spatial
+ * handle this is exactly the first-version `sampleKeyframeTrack` + `mixPoint`
+ * path, so old projects keep their linear/easing/hold/delay behaviour
+ * bit-for-bit. A handled segment evaluates the segment curve at the parameter
+ * whose arc length matches the already-eased time fraction, which keeps travel
+ * speed even when a handle stretches the curve.
+ */
+function sampleTranslationTrack(
+  keys: readonly TranslationKeyframe[],
+  at: number,
+): SpatialPoint | undefined {
+  if (!keys.some(hasSpatialHandle)) {
+    return sampleKeyframeTrack(keys, at, (key) => ({ x: key.x, y: key.y }), mixPoint);
+  }
+  if (keys.length === 0) return undefined;
+  if (at <= keys[0].at) return { x: keys[0].x, y: keys[0].y };
+  const last = keys[keys.length - 1];
+  if (at >= last.at) return { x: last.x, y: last.y };
+  for (let index = 1; index < keys.length; index += 1) {
+    const right = keys[index];
+    if (at > right.at) continue;
+    const left = keys[index - 1];
+    const span = right.at - left.at;
+    const progress = span > 0 ? (at - left.at) / span : 1;
+    const eased = evaluateEasing(left.easing, progress, left.bezier);
+    return sampleSpatialSegment(left, right, eased) ?? mixPoint(left, right, eased);
+  }
+  return { x: last.x, y: last.y };
+}
+
 function cropFrameFor(layer: Layer): CropFrame | null {
   const crop = layer.crop;
   if (!crop) return null;
@@ -411,12 +443,7 @@ export function sampleLayerEffects(
     angle = motion.staticAngle ?? 0;
     const motionLocal = clipLocal - motion.delay;
     if (motionLocal >= 0) {
-      const translation = sampleKeyframeTrack(
-        motion.translate,
-        motionLocal,
-        (key) => ({ x: key.x, y: key.y }),
-        mixPoint,
-      );
+      const translation = sampleTranslationTrack(motion.translate, motionLocal);
       if (translation) {
         x = translation.x;
         y = translation.y;

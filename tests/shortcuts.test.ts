@@ -102,6 +102,8 @@ const ACTION_IDS = [
   'canvas.hand',
   'page.tool.zoom',
   'page.tool.text',
+  'page.tool.pen',
+  'page.tool.path-shape',
   'canvas.home',
   'canvas.end',
   'canvas.move',
@@ -220,6 +222,59 @@ test('registry exposes all designed actions with Chinese metadata and readonly f
   assert.ok(mod.getBindings('timeline.nudge').includes('Alt+Shift+ArrowRight'));
   assert.ok(mod.getBindings('effects.move').includes('Shift+ArrowLeft'));
   assert.deepEqual(mod.getBindings('missing.action'), []);
+});
+
+test('P/U motion path tools keep their defaults and yield to older explicit remaps', async () => {
+  const fresh = await loadShortcutModule(memoryStorage());
+  assert.deepEqual(fresh.getBindings('page.tool.pen'), ['P']);
+  assert.deepEqual(fresh.getBindings('page.tool.path-shape'), ['U']);
+  for (const id of ['page.tool.pen', 'page.tool.path-shape']) {
+    const action = fresh.shortcuts.find((item) => item.id === id);
+    assert.equal(action?.scope, 'mode:page', id + ' is page scoped');
+    assert.equal(action?.editable, true, id + ' stays editable');
+    assert.equal(action?.group, '页面工具', id + ' group');
+  }
+  assert.equal(fresh.matchesShortcut('page.tool.pen', { key: 'p', code: 'KeyP' }), true);
+  assert.equal(fresh.matchesShortcut('page.tool.path-shape', { key: 'u', code: 'KeyU' }), true);
+  assert.equal(
+    fresh.matchesShortcut('page.tool.pen', { key: 'p', code: 'KeyP', target: inputTarget }),
+    false,
+  );
+
+  const v1Storage = memoryStorage({
+    [STORAGE_KEY]: JSON.stringify({ 'canvas.fit': ['P'], 'timeline.marker': ['U'] }),
+    [VERSION_KEY]: V1,
+  });
+  const v1 = await loadShortcutModule(v1Storage);
+  assert.deepEqual(v1.getBindings('canvas.fit'), ['P']);
+  assert.deepEqual(v1.getBindings('timeline.marker'), ['U']);
+  assert.deepEqual(v1.getBindings('page.tool.pen'), [null]);
+  assert.deepEqual(v1.getBindings('page.tool.path-shape'), [null]);
+  assert.deepEqual(v1.getBindings('page.tool.select'), ['V']);
+  assert.deepEqual(stored(v1Storage)['page.tool.pen'], [null]);
+  assert.deepEqual(stored(v1Storage)['canvas.fit'], ['P']);
+
+  const payload = { 'canvas.fit': ['P'], 'timeline.marker': ['U'] };
+  const v2Storage = memoryStorage({
+    [STORAGE_KEY]: JSON.stringify(payload),
+    [VERSION_KEY]: V2,
+  });
+  const v2 = await loadShortcutModule(v2Storage);
+  assert.deepEqual(v2.getBindings('canvas.fit'), ['P'], 'the older v2 remap survives');
+  assert.deepEqual(v2.getBindings('timeline.marker'), ['U'], 'the older v2 remap survives');
+  assert.deepEqual(v2.getBindings('page.tool.pen'), [null], 'P is not stolen');
+  assert.deepEqual(v2.getBindings('page.tool.path-shape'), [null], 'U is not stolen');
+  assert.deepEqual(stored(v2Storage), payload, 'a v2 payload is not rewritten');
+
+  // Without an older P/U remap the new defaults still work.
+  const plain = await loadShortcutModule(
+    memoryStorage({
+      [STORAGE_KEY]: JSON.stringify({ 'canvas.fit': ['Ctrl+9'] }),
+      [VERSION_KEY]: V2,
+    }),
+  );
+  assert.deepEqual(plain.getBindings('page.tool.pen'), ['P']);
+  assert.deepEqual(plain.getBindings('page.tool.path-shape'), ['U']);
 });
 
 test('normalizeKey canonicalizes modifiers, letters, digits and space', async () => {
@@ -725,7 +780,7 @@ test('page tools use page scope while migrated canvas and timeline defaults can 
   assert.deepEqual(mod.getBindings('canvas.pivot'), ['G']);
   assert.deepEqual(mod.conflictsFor('canvas.pivot', ['G']), []);
   const tools = mod.shortcuts.filter((action) => action.group === '页面工具');
-  assert.equal(tools.length, 10);
+  assert.equal(tools.length, 12);
   assert.ok(tools.every((action) => action.scope === 'mode:page'));
   assert.equal('canvas.pivot' in stored(storage), false);
 });

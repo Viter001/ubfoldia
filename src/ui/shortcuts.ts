@@ -36,6 +36,8 @@ export type ShortcutId =
   | 'page.tool.crop'
   | 'page.tool.zoom'
   | 'page.tool.text'
+  | 'page.tool.pen'
+  | 'page.tool.path-shape'
   | 'canvas.home'
   | 'canvas.end'
   | 'canvas.move'
@@ -299,6 +301,26 @@ const DEFINITIONS: readonly ShortcutAction[] = [
     scope: 'mode:page',
     editable: true,
     defaults: ['T'],
+    allowInInput: false,
+  },
+  {
+    id: 'page.tool.pen',
+    group: GROUP_TOOLS,
+    label: '钢笔轨道工具',
+    condition: '页面编辑模式，非文本输入；在画布点画、拖柄或插点编辑选中图层的运动轨道',
+    scope: 'mode:page',
+    editable: true,
+    defaults: ['P'],
+    allowInInput: false,
+  },
+  {
+    id: 'page.tool.path-shape',
+    group: GROUP_TOOLS,
+    label: '形状轨道工具',
+    condition: '页面编辑模式，非文本输入；在画布拖框生成椭圆、矩形或弧线运动轨道',
+    scope: 'mode:page',
+    editable: true,
+    defaults: ['U'],
     allowInInput: false,
   },
   {
@@ -572,6 +594,13 @@ const SCOPE_PARENT: Record<ShortcutScope, ShortcutScope | null> = {
   'panel:effect-controls': 'mode:page',
 };
 
+/**
+ * Page-tool ids added after the v2 migration. Their defaults must yield to an
+ * older explicit remap (v1 or an already stored v2 override) instead of the
+ * sanitizer dropping that working custom binding.
+ */
+const NEW_MOTION_TOOL_IDS = new Set<ShortcutId>(['page.tool.pen', 'page.tool.path-shape']);
+
 let overrides: Map<ShortcutId, Binding[]> | null = null;
 let snapshot: ShortcutSnapshot = Object.freeze({ revision: 0 });
 const listeners = new Set<() => void>();
@@ -702,6 +731,23 @@ function sanitizeOverrides(source: Map<ShortcutId, Binding[]>): Map<ShortcutId, 
   return result;
 }
 
+function shieldNewMotionToolDefaults(result: Map<ShortcutId, Binding[]>): void {
+  for (const action of shortcuts) {
+    if (!NEW_MOTION_TOOL_IDS.has(action.id)) continue;
+    if (result.has(action.id)) continue;
+    const shielded = shortcuts.some((other) => {
+      if (other.id === action.id) return false;
+      if (!actionsConflict(action, other)) return false;
+      return shareBinding(action.defaults, result.get(other.id) ?? other.defaults);
+    });
+    if (shielded)
+      result.set(
+        action.id,
+        action.defaults.map(() => null),
+      );
+  }
+}
+
 function parseCurrentOverrides(parsed: Record<string, unknown>): Map<ShortcutId, Binding[]> {
   const result = new Map<ShortcutId, Binding[]>();
   for (const action of shortcuts) {
@@ -712,6 +758,11 @@ function parseCurrentOverrides(parsed: Record<string, unknown>): Map<ShortcutId,
     if (sameBindings(desired, action.defaults)) continue;
     result.set(action.id, desired);
   }
+  // An older working remap of P/U keeps its key; the new default is stored as
+  // explicitly unbound so the settings table shows the real state and the
+  // mouse entry still works. Non-conflicting tools keep inheriting their new
+  // defaults without any stored diff.
+  shieldNewMotionToolDefaults(result);
   return sanitizeOverrides(result);
 }
 

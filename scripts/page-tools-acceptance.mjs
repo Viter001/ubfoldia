@@ -130,11 +130,14 @@ try {
   }
   const select = panel.getByTestId('page-tool-select');
   const hand = panel.getByTestId('page-tool-hand');
-  for (const id of ['pen', 'path-shape']) {
-    const reserved = panel.getByTestId(`page-tool-${id}`);
-    assert.equal(await reserved.isDisabled(), true);
-    assert.match(await reserved.getAttribute('title'), /阶段 3/);
-    assert.equal(await reserved.getAttribute('aria-keyshortcuts'), null);
+  for (const [id, key] of [
+    ['pen', 'P'],
+    ['path-shape', 'U'],
+  ]) {
+    const button = panel.getByTestId(`page-tool-${id}`);
+    assert.equal(await button.isEnabled(), true);
+    assert.equal(await button.getAttribute('aria-keyshortcuts'), key);
+    assert.equal(await button.getAttribute('data-has-menu'), 'true');
   }
   assert.equal(await select.getAttribute('aria-pressed'), 'true');
   const first = await select.boundingBox();
@@ -295,6 +298,13 @@ try {
   await child.getByTestId('timeline-ruler').press('c');
   await expectTool(child.getByTestId('page-timeline'), 'razor');
   assert.equal(await panel.getByTestId('page-tool-razor').getAttribute('aria-pressed'), 'true');
+  const beforePathTool = (await state()).project.revision;
+  await canvas.press('p');
+  await expectTool(child.getByTestId('page-timeline'), 'pen');
+  await child.getByTestId('timeline-ruler').press('u');
+  await expectTool(panel, 'path-shape');
+  await expectTool(child.getByTestId('page-timeline'), 'path-shape');
+  assert.equal((await state()).project.revision, beforePathTool);
   await child.getByTestId('timeline-ruler').press('a');
   await expectTool(child.getByTestId('page-timeline'), 'track-select');
   assert.equal(
