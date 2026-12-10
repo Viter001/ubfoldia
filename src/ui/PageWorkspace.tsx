@@ -369,7 +369,8 @@ export function PageWorkspace({
         />
       );
     }
-    if (id === 'page') return <PageInspector page={page} onCommand={onCommand} />;
+    if (id === 'page')
+      return <PageInspector key={page.id} project={project} page={page} onCommand={onCommand} />;
     if (id === 'tools')
       return (
         <PageToolsPanel

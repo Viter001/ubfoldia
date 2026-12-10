@@ -77,14 +77,16 @@ try {
   const [p1, p2] = original.pages;
   const musicClip = p1.audioClips.find((c) => c.legacyCue === 'music') ?? p1.audioClips[0];
   const voiceClip = p1.audioClips.find((c) => c.legacyCue === 'voice') ?? p1.audioClips[1];
-  await command({
+  const patchedPage = await command({
     type: 'page.patch',
     pageId: p2.id,
     patch: {
+      transition: { ...p2.transition, duration: 2 },
       music: { assetId: musicClip.assetId, startAt: musicClip.startAt, volume: musicClip.volume },
       voice: { assetId: voiceClip.assetId, startAt: voiceClip.startAt, volume: voiceClip.volume },
     },
   });
+  assert.equal(patchedPage.ok, true);
   await page.getByRole('button', { name: '从头预览', exact: true }).click();
   await page.waitForFunction(
     () => window.__audios.filter((a) => !a.paused && a.currentTime > 0).length === 2,
@@ -96,15 +98,28 @@ try {
     true,
     false,
   ]);
-  await page.getByRole('button', { name: '展开信笺', exact: true }).click();
-  assert.ok(await page.getByRole('button', { name: '展开信笺', exact: true }).isDisabled());
-  assert.ok(await page.evaluate(() => window.__audios.every((a) => a.paused)));
-  await page.getByRole('button', { name: '追随萤火', exact: true }).waitFor();
+  const oldExit = page.getByRole('button', { name: '展开信笺', exact: true });
+  await oldExit.click();
+  assert.equal(await oldExit.count(), 0, 'outgoing choices leave the interaction tree at once');
+  const branchExit = page.getByRole('button', { name: '追随萤火', exact: true });
+  assert.ok(await branchExit.isEnabled(), 'incoming choice is immediately usable');
   await page.waitForFunction(
-    () => window.__audios.length >= 4 && window.__audios.slice(-2).every((a) => !a.paused),
+    () =>
+      window.__audios.length >= 4 &&
+      window.__audios.slice(0, 2).every((a) => a.paused) &&
+      window.__audios.slice(-2).every((a) => !a.paused && a.currentTime > 0),
   );
-  await page.getByRole('button', { name: '追随萤火', exact: true }).click();
+  const outgoing = page.getByTestId('page-transition-outgoing');
+  await outgoing.waitFor();
+  assert.equal(await outgoing.getAttribute('data-page-id'), p1.id);
+  await branchExit.click();
   await page.getByRole('button', { name: '回到岔路口', exact: true }).waitFor();
+  await page.waitForFunction(
+    (id) =>
+      document.querySelector('[data-testid="page-transition-outgoing"]')?.dataset.pageId === id,
+    p2.id,
+  );
+  assert.equal(await outgoing.count(), 1, 'interruption replaces the old frozen page');
   assert.ok(await page.evaluate(() => window.__audios.every((a) => a.paused)));
   await page.getByRole('button', { name: '回到岔路口', exact: true }).click();
   await page.getByRole('button', { name: '追随萤火', exact: true }).waitFor();
@@ -156,7 +171,7 @@ try {
   await page.locator('.editor-canvas .scene-missing').waitFor();
   await page.screenshot({ path: join(run, 'missing.png') });
   console.log(
-    'PASS: actual audio playback volume/loop, leave/exit cleanup, loop reentry, transition lock, fade config, no-start/dangling diagnostics, failed save preservation, missing-image placeholder.',
+    'PASS: actual audio volume/loop, immediate page handoff and interruption, loop reentry, fade config, no-start/dangling diagnostics, failed save preservation, missing-image placeholder.',
     run,
   );
 } finally {

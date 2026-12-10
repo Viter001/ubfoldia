@@ -167,3 +167,51 @@
     opacity: 0;
   }
 }
+
+/* 页面高级背景图：铺满页面盒、独立于图层，且不拦截画布背景点选。 */
+.scene-background-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+}
+
+.page-transition-frame {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  container-type: size;
+  overflow: hidden;
+}
+
+.page-transition-bounds {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.page-transition-bounds[style] {
+  width: min(100cqw, calc(100cqh * var(--page-transition-aspect)));
+  height: auto;
+  aspect-ratio: var(--page-transition-aspect);
+}
+
+.page-transition-layer {
+  position: absolute;
+  inset: 0;
+}
+
+.page-transition-outgoing {
+  pointer-events: none;
+  user-select: none;
+}
+
+.page-transition-curtain {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}

@@ -168,6 +168,76 @@ const cubicBezier = z.tuple([
   number.min(0).max(1),
   number.min(-2).max(3),
 ]);
+const pageColor = z.string().regex(/^#[0-9a-f]{6}$/i);
+/**
+ * 页面进入转场（页面与转场 §4.1）。与图层 effect 分开建模：图层 effect 仍只有
+ * none/fade 且 0.1–3 秒，页面转场才允许 9 种类型与 0.05–5 秒。
+ */
+export const PAGE_TRANSITION_TYPES = [
+  'none',
+  'fade',
+  'fade-black',
+  'fade-white',
+  'push',
+  'cover',
+  'reveal',
+  'wipe',
+  'zoom',
+] as const;
+export type PageTransitionType = (typeof PAGE_TRANSITION_TYPES)[number];
+export const PAGE_TRANSITION_DIRECTIONS = ['left', 'right', 'up', 'down'] as const;
+export const pageTransitionSchema = z
+  .object({
+    /** 旧工程字段；缺省按启用处理。 */
+    enabled: z.boolean().optional(),
+    type: z.enum(PAGE_TRANSITION_TYPES),
+    /** none 时忽略；有转场时 0.05–5 秒。 */
+    duration: number.min(0.05).max(5),
+    /** 仅 push / cover / reveal / wipe 生效。 */
+    direction: z.enum(PAGE_TRANSITION_DIRECTIONS).optional(),
+    /** 缺省 'ease-in-out' 由运行时解释。 */
+    easing: keyframeEasing.optional(),
+  })
+  .strict();
+export type PageTransition = z.infer<typeof pageTransitionSchema>;
+/**
+ * 高级页面背景（页面与转场 §3.1）；缺省时继续只用旧 `page.background`。
+ * solid 会同步旧 background；image 的 assetId 与图片图层同口径校验。
+ */
+export const PAGE_BACKGROUND_FITS = ['cover', 'contain', 'fill'] as const;
+export const pageBackgroundStyleSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('solid'), color: pageColor }).strict(),
+  z
+    .object({
+      kind: z.literal('gradient'),
+      mode: z.enum(['linear', 'radial']),
+      /** 线性渐变角度 0–360；径向渐变忽略。 */
+      angle: number.min(0).max(360),
+      from: pageColor,
+      to: pageColor,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('image'),
+      assetId: id,
+      fit: z.enum(PAGE_BACKGROUND_FITS),
+      /** 0–1，缺省 1；底层仍衬 `page.background`。 */
+      opacity: number.min(0).max(1).optional(),
+    })
+    .strict(),
+]);
+export type PageBackgroundStyle = z.infer<typeof pageBackgroundStyleSchema>;
+/** 页尾行为（页面与转场 §3.2）；缺省等价 hold。 */
+export const PAGE_END_BEHAVIOR_MODES = ['hold', 'auto-next'] as const;
+export const pageEndBehaviorSchema = z
+  .object({
+    mode: z.enum(PAGE_END_BEHAVIOR_MODES),
+    /** auto-next 等待秒数；runtime 缺省 0.5，范围 0–30。 */
+    delay: number.min(0).max(30).optional(),
+  })
+  .strict();
+export type PageEndBehavior = z.infer<typeof pageEndBehaviorSchema>;
 /** PPT 进出场预设 id（含三种文字专属模式）。 */
 const layerAnimationPreset = z.enum([
   'none',
@@ -569,8 +639,12 @@ const page = z
     hotspots: z.array(hotspotSchema).max(1000).optional(),
     /** Optional four-block interaction graph; exported without authoring coordinates. */
     interactionGraph: pageInteractionGraphSchema.optional(),
-    transition: effect,
-    background: z.string().regex(/^#[0-9a-f]{6}$/i),
+    transition: pageTransitionSchema,
+    background: pageColor,
+    /** 高级背景；缺省沿用 background，旧工程序列化不回填。null 表示显式清除。 */
+    backgroundStyle: pageBackgroundStyleSchema.nullable().optional(),
+    /** 页尾行为；缺省等价 hold，旧工程序列化不回填。 */
+    endBehavior: pageEndBehaviorSchema.optional(),
   })
   .strict();
 const clipboardLayerSchema = layer.omit({
@@ -715,15 +789,21 @@ const pagePatchSchema = z
     minimumDuration: pageMinimumDuration,
     music: track,
     voice: track,
-    transition: effect,
-    background: z.string().regex(/^#[0-9a-f]{6}$/i),
+    transition: pageTransitionSchema,
+    background: pageColor,
+    /** null 清除高级背景；solid 会同步 background。 */
+    backgroundStyle: pageBackgroundStyleSchema.nullable(),
+    /** null 恢复缺省 hold。 */
+    endBehavior: pageEndBehaviorSchema.nullable(),
   })
   .partial()
   .strict();
 const batchPagePatchSchema = z
   .object({
-    transition: effect,
-    background: z.string().regex(/^#[0-9a-f]{6}$/i),
+    transition: pageTransitionSchema,
+    background: pageColor,
+    backgroundStyle: pageBackgroundStyleSchema.nullable(),
+    endBehavior: pageEndBehaviorSchema.nullable(),
   })
   .partial()
   .strict();
@@ -1354,6 +1434,10 @@ export type Command =
       > & {
         music?: TrackInput | null;
         voice?: TrackInput | null;
+        /** null 清除高级背景；solid 会同步 background。 */
+        backgroundStyle?: PageBackgroundStyle | null;
+        /** null 恢复缺省 hold。 */
+        endBehavior?: PageEndBehavior | null;
       };
     }
   | { type: 'start.set'; pageId: string | null }
@@ -1405,7 +1489,12 @@ export type Command =
   | {
       type: 'pages.patch';
       pageIds: string[];
-      patch: { transition?: Page['transition']; background?: string };
+      patch: {
+        transition?: Page['transition'];
+        background?: string;
+        backgroundStyle?: PageBackgroundStyle | null;
+        endBehavior?: PageEndBehavior | null;
+      };
     }
   | { type: 'bin.add'; name: string; parentId?: string | null; id?: string }
   | { type: 'bins.add'; bins: Array<{ id: string; name: string; parentId: string | null }> }
@@ -1972,6 +2061,15 @@ export function validateProject(input: unknown): Project {
   for (const asset of p.assets)
     if (asset.binId && !binById.has(asset.binId)) throw Error('INVALID_BIN');
   for (const page of p.pages) {
+    // A solid advanced background always mirrors the legacy colour so existing
+    // surfaces (flow cards, thumbnails) that only read `background` stay in sync.
+    if (page.backgroundStyle?.kind === 'solid') page.background = page.backgroundStyle.color;
+    // Page background images use the same reference check as image layers.
+    if (
+      page.backgroundStyle?.kind === 'image' &&
+      assets.get(page.backgroundStyle.assetId)?.kind !== 'image'
+    )
+      throw Error('INVALID_BACKGROUND_IMAGE');
     for (const e of page.exits)
       if (e.target === page.id || (e.target && !pages.has(e.target))) throw Error('INVALID_TARGET');
     const trackIds = new Set(page.objectTracks.map((track) => track.id));
@@ -2487,6 +2585,33 @@ function applyLayerReorder(page: Page, layerId: string, targetIndex: number): bo
   return true;
 }
 
+/**
+ * Shared presentation patch for page.patch and pages.patch. Only an explicit
+ * `background` write from an existing entry point clears the advanced style;
+ * a patch that touches other fields never clears it. A solid style mirrors the
+ * legacy `background` colour so old surfaces stay visually in sync.
+ */
+function applyPagePresentation(
+  page: Page,
+  patch: {
+    background?: string;
+    backgroundStyle?: PageBackgroundStyle | null;
+    endBehavior?: PageEndBehavior | null;
+  },
+): void {
+  if (patch.background !== undefined) page.background = patch.background;
+  if (patch.backgroundStyle !== undefined) {
+    page.backgroundStyle = structuredClone(patch.backgroundStyle);
+    if (page.backgroundStyle?.kind === 'solid') page.background = page.backgroundStyle.color;
+  } else if (patch.background !== undefined && page.backgroundStyle !== undefined) {
+    page.backgroundStyle = null;
+  }
+  if (patch.endBehavior !== undefined) {
+    if (patch.endBehavior === null) delete page.endBehavior;
+    else page.endBehavior = structuredClone(patch.endBehavior);
+  }
+}
+
 /** Removes graph nodes plus every edge touching them (one atomic cascade step). */
 function removeInteractionNodes(
   page: Page,
@@ -2718,10 +2843,11 @@ export class CommandService {
       }
       case 'page.patch': {
         const pg = getPage(command.pageId);
-        const { music, voice, ...rest } = command.patch;
+        const { music, voice, background, backgroundStyle, endBehavior, ...rest } = command.patch;
         if (rest.minimumDuration !== undefined)
           rest.minimumDuration = roundMilliseconds(rest.minimumDuration);
         Object.assign(pg, rest);
+        applyPagePresentation(pg, { background, backgroundStyle, endBehavior });
         for (const [kind, input] of [
           ['music', music],
           ['voice', voice],
@@ -3679,11 +3805,18 @@ export class CommandService {
         break;
       }
       case 'pages.patch': {
+        // Validate the whole batch before touching any page so a bad page id
+        // never leaves a partially patched batch behind.
         const seen = new Set<string>();
-        for (const pageId of command.pageIds) {
+        const targets = command.pageIds.map((pageId) => {
           if (seen.has(pageId)) throw Error('DUPLICATE_PAGE');
           seen.add(pageId);
-          Object.assign(getPage(pageId), structuredClone(command.patch));
+          return getPage(pageId);
+        });
+        const { transition, background, backgroundStyle, endBehavior } = command.patch;
+        for (const pg of targets) {
+          if (transition !== undefined) pg.transition = structuredClone(transition);
+          applyPagePresentation(pg, { background, backgroundStyle, endBehavior });
         }
         break;
       }

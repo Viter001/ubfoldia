@@ -171,7 +171,7 @@ try {
   assert.equal(await pageTab.getAttribute('aria-selected'), 'true');
   const pagePanel = right.getByRole('tabpanel', { name: pageInspectorTitle, exact: true });
   assert.equal(await pagePanel.getAttribute('aria-labelledby'), await pageTab.getAttribute('id'));
-  await pagePanel.getByRole('combobox', { name: '效果', exact: true }).waitFor();
+  await pagePanel.getByRole('group', { name: '转场模板', exact: true }).waitFor();
   await pagePanel.getByLabel('页面名称', { exact: true }).waitFor();
   assert.equal(await pagePanel.isVisible(), true);
   await left.getByRole('tab', { name: '图层', exact: true }).click();

@@ -304,6 +304,8 @@ try {
       };
       if (location.protocol === 'http:') {
         window.testAudioGains = [];
+        const connections = new Map();
+        window.testMasterLimiter = null;
         const createGain = AudioContext.prototype.createGain;
         AudioContext.prototype.createGain = function () {
           const node = Reflect.apply(createGain, this, []);
@@ -313,10 +315,28 @@ try {
         const connect = AudioNode.prototype.connect;
         AudioNode.prototype.connect = function (...args) {
           const result = Reflect.apply(connect, this, args);
+          const outputs = connections.get(this) ?? new Set();
+          outputs.add(args[0]);
+          connections.set(this, outputs);
           if (args[0] === this.context.destination) {
             const analyser = this.context.createAnalyser();
             Reflect.apply(connect, this, [analyser]);
             window.outputAnalyser = analyser;
+            for (const source of connections.keys()) {
+              if (!(source instanceof DynamicsCompressorNode)) continue;
+              const pending = [source];
+              const visited = new Set();
+              while (pending.length) {
+                const node = pending.pop();
+                if (visited.has(node)) continue;
+                visited.add(node);
+                if (node === this) {
+                  window.testMasterLimiter = source;
+                  break;
+                }
+                pending.push(...(connections.get(node) ?? []));
+              }
+            }
           }
           return result;
         };
@@ -374,13 +394,21 @@ try {
     if (protocol === 'http:')
       await page.waitForFunction(() => {
         const analyser = window.outputAnalyser;
-        if (!analyser) return false;
+        const limiter = window.testMasterLimiter;
+        if (!analyser || !limiter) return false;
         const data = new Float32Array(analyser.fftSize);
         analyser.getFloatTimeDomainData(data);
         const positiveGain = window.testAudioGains.some(
           (node) => Math.abs(node.gain.value - Math.pow(10, 15 / 20)) < 0.05,
         );
-        return positiveGain && data.some((v) => Math.abs(v) > 0.0001);
+        const peak = Math.max(...data.map(Math.abs));
+        return (
+          positiveGain &&
+          limiter.threshold.value === -1 &&
+          limiter.ratio.value === 12 &&
+          peak > 0.0001 &&
+          peak <= 1.0001
+        );
       });
     await page.getByRole('button', { name: '静音', exact: true }).click();
     assert.ok(await page.evaluate(() => window.testAudio.every((a) => a.muted)));

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CommandService, createProject } from '../src/core/project.ts';
-import { scanUnusedAssets } from '../src/core/assets-cleanup.ts';
+import { assetUsageInPages, scanUnusedAssets } from '../src/core/assets-cleanup.ts';
 import { AssetService } from '../src/electron/assets.ts';
 import { ProjectSession } from '../src/electron/session.ts';
 import { saveProject } from '../src/electron/storage.ts';
@@ -322,4 +322,56 @@ test('unused asset scan and asset.delete protect dialogueStyle skins, dialogue v
     () => service.execute({ type: 'asset.delete', assetIds: [sfx.assetId!] }),
     /对白或交互动作/,
   );
+});
+
+test('page background images block deletion and stay protected across undo snapshots', () => {
+  const service = new CommandService(createProject('背景保护', 1280, 720));
+  const pageId = service.execute({ type: 'page.add', name: '封面' }).id!;
+  const background = {
+    id: 'img-bg',
+    name: '封面底图.png',
+    kind: 'image' as const,
+    path: 'assets/img-bg.png',
+    mime: 'image/png',
+    width: 1280,
+    height: 720,
+  };
+  service.execute({ type: 'asset.add', asset: background });
+  service.execute({
+    type: 'page.patch',
+    pageId,
+    patch: { backgroundStyle: { kind: 'image', assetId: background.id, fit: 'cover' } },
+  });
+
+  // Usage lists the citing page, so asset.delete names it in the refusal.
+  const usage = assetUsageInPages(service.project.pages);
+  assert.deepEqual(usage.get(background.id)?.pages, [{ pageId, pageName: '封面', count: 1 }]);
+  assert.throws(
+    () => service.execute({ type: 'asset.delete', assetIds: [background.id] }),
+    /正被《封面》使用/,
+  );
+
+  // The current project keeps it out of the prune list.
+  const live = scanUnusedAssets({ current: service.version });
+  assert.equal(
+    live.unused.some((item) => item.id === background.id),
+    false,
+  );
+
+  // Clearing the background leaves the asset protected by the undo snapshot.
+  service.execute({ type: 'page.patch', pageId, patch: { backgroundStyle: null } });
+  const afterClear = scanUnusedAssets({
+    current: service.version,
+    history: service.historyVersions,
+  });
+  assert.equal(
+    afterClear.unused.some((item) => item.id === background.id),
+    false,
+  );
+  assert.equal(
+    afterClear.protectedByHistory.some((item) => item.id === background.id),
+    true,
+  );
+  // pruneAssets also refuses an asset a history snapshot still references.
+  assert.deepEqual(service.pruneAssets([background.id]), []);
 });

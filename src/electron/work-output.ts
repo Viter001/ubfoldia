@@ -397,7 +397,8 @@ export class WorkOutputService {
           const page = work.book.pages.find(
             (page) =>
               page.layers.some((layer) => layer.assetId === asset.id) ||
-              page.audioClips.some((clip) => clip.assetId === asset.id),
+              page.audioClips.some((clip) => clip.assetId === asset.id) ||
+              (page.backgroundStyle?.kind === 'image' && page.backgroundStyle.assetId === asset.id),
           );
           const label = project.assets.find((item) => item.id === asset.id)?.name ?? asset.id;
           const cue = work.book.audioCues?.find((item) => item.assetId === asset.id);
@@ -422,7 +423,9 @@ export class WorkOutputService {
     let actual: string;
     try {
       actual = await checkedAssetPath(root, asset.path);
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+        return '素材文件「' + asset.path + '」缺失，无法导出';
       return '素材文件「' + asset.path + '」的路径不安全或无法定位，无法导出';
     }
     try {

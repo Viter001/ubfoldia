@@ -1,0 +1,206 @@
+/*
+ * M4.1 「页面与转场」authoring controls: transition template cards, the local
+ * two-page preview and the multi-page reuse dialog. Colours come from the
+ * shared workspace tokens so every dark/light theme and the narrow side rail
+ * keep readable contrast.
+ */
+
+.transition-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.transition-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.transition-preset {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 46px;
+  padding: 4px 2px;
+  border: 1px solid var(--hairline);
+  border-radius: 3px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.transition-preset:hover {
+  border-color: var(--accent-border);
+}
+
+.transition-preset[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.transition-preset:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.transition-preset-glyph {
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+.transition-preset-label {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.transition-fields {
+  display: flex;
+  flex-direction: column;
+}
+
+.transition-fields .field:last-child {
+  margin-bottom: 0;
+}
+
+.transition-fields .field-inline {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.transition-fields .field-inline input {
+  width: auto;
+}
+
+.transition-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.transition-preview {
+  position: relative;
+  height: 132px;
+  border: 1px solid var(--hairline);
+  border-radius: 3px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.transition-preview .page-transition-frame {
+  position: absolute;
+  inset: 0;
+}
+
+.transition-preview-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.transition-preview-placeholder span,
+.transition-preview-placeholder small {
+  padding: 2px 8px;
+  border-radius: 2px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.transition-drag-handle {
+  border: 1px dashed var(--hairline);
+  border-radius: 3px;
+  padding: 5px 8px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+  cursor: grab;
+  user-select: none;
+}
+
+.transition-drag-handle:active {
+  cursor: grabbing;
+}
+
+.page-background-fields {
+  display: flex;
+  flex-direction: column;
+}
+
+.background-color-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.background-color-row input[type='color'] {
+  width: 34px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--hairline);
+  background: none;
+}
+
+.background-color-row input[type='text'] {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+
+.modal.transition-apply-dialog {
+  width: 480px;
+  max-width: calc(100vw - 36px);
+}
+
+.transition-apply-tools {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.transition-apply-tools .muted {
+  font-size: 11px;
+}
+
+.transition-apply-list {
+  list-style: none;
+  margin: 10px 0;
+  padding: 8px 10px;
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--modal-border);
+  background: var(--bg);
+  display: grid;
+  gap: 6px;
+}
+
+.transition-apply-list label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.transition-apply-list input {
+  margin: 0;
+}
+
+@media (max-width: 520px) {
+  .transition-apply-dialog {
+    width: calc(100vw - 24px);
+    padding: 20px;
+  }
+}

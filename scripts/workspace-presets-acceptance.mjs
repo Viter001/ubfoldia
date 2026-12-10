@@ -223,7 +223,7 @@ try {
     .waitFor();
   await page
     .getByRole('tabpanel', { name: '页面与转场', exact: true })
-    .getByRole('combobox', { name: '效果', exact: true })
+    .getByRole('group', { name: '转场模板', exact: true })
     .waitFor();
   assert.deepEqual(await state(), baseline, 'preset/panel changes leave project and history alone');
   await position('页面与转场', 'right');

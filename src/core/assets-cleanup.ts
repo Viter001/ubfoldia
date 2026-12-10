@@ -34,6 +34,9 @@ export function referencedAssetIdsInPages(
     for (const layer of page.layers) {
       if (layer.assetId) ids.add(layer.assetId);
     }
+    // Image backgrounds count exactly like image layers, in the current project
+    // and in every undo/redo snapshot scanned through this helper.
+    if (page.backgroundStyle?.kind === 'image') ids.add(page.backgroundStyle.assetId);
     if (page.music?.assetId) ids.add(page.music.assetId);
     if (page.voice?.assetId) ids.add(page.voice.assetId);
     for (const clip of page.audioClips) {
@@ -85,6 +88,9 @@ export function assetUsageInPages(
   };
   for (const page of pages) {
     for (const layer of page.layers) cite(layer.assetId, page);
+    // A page background image keeps its asset alive and blocks asset.delete
+    // with the citing page names, just like an image layer.
+    if (page.backgroundStyle?.kind === 'image') cite(page.backgroundStyle.assetId, page);
     cite(page.music?.assetId, page);
     cite(page.voice?.assetId, page);
     for (const clip of page.audioClips) cite(clip.assetId, page);

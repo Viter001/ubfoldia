@@ -1,13 +1,23 @@
 import { PanelTabs } from './WorkspaceFrame';
 import { useState } from 'react';
-import type { Command, Page, Project } from '../core/project';
+import type { Command, Page, PageTransition, Project } from '../core/project';
 import { Field } from './RibbonControls';
+import { TransitionPresetPicker } from './TransitionPresetPicker';
 
 export type BatchPageDraft = {
   background: string;
-  transition: 'none' | 'fade';
-  duration: number;
+  /** Full authored transition so the shared picker round-trips every field. */
+  transition: PageTransition;
 };
+
+/** Pick up every authored transition field from the first selected page. */
+export function batchPageDraftFromPages(pages: Page[]): BatchPageDraft {
+  const first = pages[0];
+  return {
+    background: first?.background ?? '#faf8f2',
+    transition: first ? { ...first.transition } : { type: 'none', duration: 0.5 },
+  };
+}
 
 function BatchPageEditor({
   pages,
@@ -24,14 +34,11 @@ function BatchPageEditor({
   onSelectAll: () => void;
   onClearSelection: () => void;
 }) {
-  const first = pages[0];
-  const [localDraft, setLocalDraft] = useState<BatchPageDraft>(() => ({
-    background: first?.background ?? '#faf8f2',
-    transition: first?.transition.type ?? 'none',
-    duration: first?.transition.duration ?? 0.5,
-  }));
+  const [localDraft, setLocalDraft] = useState<BatchPageDraft>(() =>
+    batchPageDraftFromPages(pages),
+  );
   const current = draft ?? localDraft;
-  const { background, transition, duration } = current;
+  const { background, transition } = current;
   const update = (patch: Partial<BatchPageDraft>) => {
     const next = { ...current, ...patch };
     setLocalDraft(next);
@@ -76,26 +83,10 @@ function BatchPageEditor({
       <div className="section-heading">
         <strong>统一页面转场</strong>
       </div>
-      <label className="field">
-        <span>转场效果</span>
-        <select
-          aria-label="批量转场效果"
-          value={transition}
-          onChange={(event) => update({ transition: event.target.value as 'none' | 'fade' })}
-        >
-          <option value="none">无</option>
-          <option value="fade">交叉淡化</option>
-        </select>
-      </label>
-      <Field
-        label="时长（秒）"
-        type="number"
-        min={0.1}
-        max={3}
-        step={0.1}
-        disabled={transition !== 'fade'}
-        value={duration}
-        onChange={(duration) => update({ duration })}
+      <TransitionPresetPicker
+        compact
+        value={transition}
+        onChange={(next) => update({ transition: next })}
       />
       <button
         type="button"
@@ -104,7 +95,7 @@ function BatchPageEditor({
           onCommand({
             type: 'pages.patch',
             pageIds,
-            patch: { transition: { type: transition, duration } },
+            patch: { transition },
           })
         }
       >

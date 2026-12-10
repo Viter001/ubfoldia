@@ -105,7 +105,7 @@ try {
   await page.getByRole('tab', { name: '页面与转场', exact: true }).click();
   await page
     .getByRole('tabpanel', { name: '页面与转场', exact: true })
-    .getByRole('combobox', { name: '效果', exact: true })
+    .getByRole('group', { name: '转场模板', exact: true })
     .waitFor();
   const left = page.getByTestId('page-h-left-bar');
   const box = await left.boundingBox();

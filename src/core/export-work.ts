@@ -25,6 +25,8 @@ import {
   type Layer,
   type ObjectTrack,
   type Page,
+  type PageBackgroundStyle,
+  type PageEndBehavior,
   type PageGlobalAudioSlot,
   type Project,
 } from './project';
@@ -155,6 +157,10 @@ export type ExportPage = Pick<
   Page,
   'id' | 'name' | 'minimumDuration' | 'transition' | 'background'
 > & {
+  /** Authored advanced background; absent keeps the legacy solid background. */
+  backgroundStyle?: PageBackgroundStyle;
+  /** Authored page-end behaviour; absent means hold. */
+  endBehavior?: PageEndBehavior;
   layers: ExportLayer[];
   exits: ExportExit[];
   objectTracks: ExportObjectTrack[];
@@ -225,6 +231,7 @@ const VALIDATION_MESSAGES: Record<string, string> = {
   INVALID_TARGET: '出口连接指向无效页面，无法导出',
   INVALID_TRACK: '图层引用了不存在的对象轨道，无法导出',
   INVALID_IMAGE: '图片图层缺少有效图片素材，无法导出',
+  INVALID_BACKGROUND_IMAGE: '页面背景图片缺少有效图片素材，无法导出',
   INVALID_CROP: '图片裁剪参数越界，无法导出',
   INVALID_AUDIO: '音频片段或全局音频卡引用了无效音频素材，无法导出',
   INVALID_AUDIO_CUE: '全局音频卡引用了不存在的卡片或通道不匹配，无法导出',
@@ -515,6 +522,10 @@ function buildExportPage(page: Page, styles: readonly DialogueStyle[]): ExportPa
     ...(globalAudio === undefined ? {} : { globalAudio }),
     transition: page.transition,
     background: page.background,
+    // Advanced backgrounds and end behaviour travel only when authored; old
+    // works keep the exact pre-M4.1 page shape.
+    ...(page.backgroundStyle == null ? {} : { backgroundStyle: page.backgroundStyle }),
+    ...(page.endBehavior === undefined ? {} : { endBehavior: page.endBehavior }),
   };
 }
 
@@ -527,6 +538,8 @@ function collectReferencedAssetIds(
   const ids = new Set(styles.flatMap(dialogueStyleAssetIds));
   for (const page of pages) {
     for (const layer of page.layers) if (layer.assetId) ids.add(layer.assetId);
+    // A background image is a real runtime asset even when no layer cites it.
+    if (page.backgroundStyle?.kind === 'image') ids.add(page.backgroundStyle.assetId);
     for (const clip of page.audioClips) ids.add(clip.assetId);
     for (const beat of page.dialogue?.beats ?? [])
       if (beat.voiceAssetId) ids.add(beat.voiceAssetId);
@@ -602,7 +615,7 @@ function pageHasAudioEffects(page: ExportPage): boolean {
  * - audio：存在可播放音频片段；
  * - effects-keyframes：存在动效或透明度关键帧/静态变换（含 easing 与 bezier）；
  * - crop：存在启用的图片裁剪；
- * - transitions：存在页面级转场（当前仅 fade）。
+ * - transitions：存在页面级转场（9 种类型，none 不计）。
  */
 export function collectRequiredCapabilities(book: ExportBook): ExportCapability[] {
   const capabilities: ExportCapability[] = ['scene-v1'];

@@ -45,6 +45,7 @@ export function DialogueOverlay({
   revealAll = false,
   onAdvance,
   onComplete,
+  showAdvance = Boolean(onAdvance),
   preview = false,
 }: {
   style: DialogueStyle;
@@ -54,6 +55,7 @@ export function DialogueOverlay({
   revealAll?: boolean;
   onAdvance?: () => void;
   onComplete?: () => void;
+  showAdvance?: boolean;
   preview?: boolean;
 }) {
   const text = beat?.text ?? '';
@@ -102,7 +104,7 @@ export function DialogueOverlay({
       {beat && (
         <div className="dialogue-body">{full ? text : characters.slice(0, count).join('')}</div>
       )}
-      {onAdvance && (
+      {showAdvance && (
         <button
           type="button"
           className="dialogue-advance"

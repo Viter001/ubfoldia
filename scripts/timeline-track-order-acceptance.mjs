@@ -115,20 +115,41 @@ try {
   const clip = page.locator(
     '[data-testid="timeline-object-clip"][data-layer-id="' + caption.id + '"]',
   );
-  const pressed = await clip.boundingBox();
-  await page.mouse.move(pressed.x + pressed.width / 2, pressed.y + pressed.height / 2);
+  const pressed = await clip.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const x = bounds.left + bounds.width / 2;
+    for (const fraction of [0.5, 0.7, 0.3, 0.85, 0.15]) {
+      const y = bounds.top + bounds.height * fraction;
+      const target = element.ownerDocument.elementFromPoint(x, y);
+      if (element.contains(target) && !target.closest('[data-animation-handle]')) return { x, y };
+    }
+    return null;
+  });
+  assert.ok(pressed, 'a visible clip move or trim target remains available');
+  await page.mouse.move(pressed.x, pressed.y);
   await page.mouse.down();
   const notice = page.locator('.timeline-notice');
   await notice.waitFor();
-  assert.match(await notice.innerText(), /锁定/);
+  assert.match(await notice.innerText(), /已锁定，先解锁再移动或裁剪/);
   assert.deepEqual(await ruler.boundingBox(), initial);
   const clipBox = await clip.boundingBox();
   const tip = await notice.boundingBox();
   assert.ok(Math.abs(tip.y - (clipBox.y + clipBox.height / 2)) < 60);
-  assert.equal(
-    await notice.evaluate((el) => getComputedStyle(el).backgroundColor),
-    'rgb(255, 255, 255)',
-  );
+  const palette = await notice.evaluate((element) => {
+    const reference = element.ownerDocument.createElement('span');
+    reference.style.backgroundColor = 'var(--panel)';
+    reference.style.color = 'var(--text)';
+    element.append(reference);
+    const actual = getComputedStyle(element);
+    const theme = getComputedStyle(reference);
+    const result = {
+      actual: [actual.backgroundColor, actual.color],
+      theme: [theme.backgroundColor, theme.color],
+    };
+    reference.remove();
+    return result;
+  });
+  assert.deepEqual(palette.actual, palette.theme, 'lock notice follows the active theme');
   await page.screenshot({ path: join(run, 'locked-track.png') });
   await page.waitForTimeout(2200);
   assert.ok(await notice.isVisible());

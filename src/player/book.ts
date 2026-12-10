@@ -58,6 +58,10 @@ export function toRuntimeProject(book: ExportBook): Project {
           }),
       transition: page.transition,
       background: page.background,
+      // M4.1 高级背景与页尾行为是编辑器/阅读器共享字段；旧导出页没有键时
+      // 继续省略，保持旧工程运行快照的精确形状。
+      ...(page.backgroundStyle === undefined ? {} : { backgroundStyle: page.backgroundStyle }),
+      ...(page.endBehavior === undefined ? {} : { endBehavior: page.endBehavior }),
     })),
     assets: book.assets.map((asset) => ({
       ...asset,

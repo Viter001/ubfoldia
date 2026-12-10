@@ -726,3 +726,62 @@ test('export preserves hidden interactive layers, dialogue style images, sfx/voi
   assert.equal(runtime.dialogueStyles.length, 1);
   assert.equal(runtime.pages[0].interactionGraph?.nodes.length, 5);
 });
+
+test('reachable page backgrounds and end behaviour reach the runtime whitelist', () => {
+  const input = fixture();
+  const pages = input.pages as Array<Record<string, unknown>>;
+  const assets = input.assets as Array<Record<string, unknown>>;
+  // page-a background image is not cited by any layer, but it is a real asset.
+  pages[0].backgroundStyle = {
+    kind: 'image',
+    assetId: 'img-bg-only',
+    fit: 'cover',
+    opacity: 0.8,
+  };
+  pages[0].endBehavior = { mode: 'auto-next', delay: 1.5 };
+  pages[1].backgroundStyle = {
+    kind: 'gradient',
+    mode: 'radial',
+    angle: 0,
+    from: '#000000',
+    to: '#ffffff',
+  };
+  // The unreachable draft's background must not leak into the package.
+  pages[2].backgroundStyle = { kind: 'image', assetId: 'img-unreachable-bg', fit: 'contain' };
+  assets.push(asset('img-bg-only', 'image'), asset('img-unreachable-bg', 'image'));
+
+  const result = buildExportWork(input, '0.3.0', EXPORTED_AT);
+  assert.ok(result.book, JSON.stringify(result.issues));
+  const book = result.book;
+  assert.deepEqual(book.pages[0].backgroundStyle, {
+    kind: 'image',
+    assetId: 'img-bg-only',
+    fit: 'cover',
+    opacity: 0.8,
+  });
+  assert.deepEqual(book.pages[0].endBehavior, { mode: 'auto-next', delay: 1.5 });
+  assert.equal(book.pages[1].backgroundStyle?.kind, 'gradient');
+  assert.equal('endBehavior' in book.pages[1], false);
+  assert.equal(
+    book.assets.some((item) => item.id === 'img-bg-only'),
+    true,
+  );
+  assert.equal(
+    book.assets.some((item) => item.id === 'img-unreachable-bg'),
+    false,
+  );
+  // A legacy page without the new fields keeps the exact pre-M4.1 shape.
+  assert.equal('endBehavior' in book.pages[1], false);
+
+  const broken = fixture();
+  (broken.pages as Array<Record<string, unknown>>)[0].backgroundStyle = {
+    kind: 'image',
+    assetId: 'missing-bg',
+    fit: 'cover',
+  };
+  const failed = buildExportWork(broken, '0.3.0');
+  assert.equal(failed.book, null);
+  assert.equal(failed.manifest, null);
+  assert.equal(failed.issues[0].severity, 'error');
+  assert.match(failed.issues[0].message, /页面背景图片/);
+});

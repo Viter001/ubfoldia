@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Project, Page, Layer } from '../core/project';
+import type { DialogueBeat, Layer, Page, PageTransition, Project } from '../core/project';
 import { sampleLayerEffects, type SampledLayerEffects } from '../core/effects';
 import { layerVisibleOnTrack, pagePlaybackDuration } from '../core/timeline';
 import { AudioPlaybackEngine } from './audio-engine';
@@ -19,7 +19,15 @@ import {
 import { LiveTextRenderer, type LiveTextEditorSlot } from './LiveTextRenderer';
 import { InteractionDebugger } from './InteractionDebugger';
 import { dialogueStyleFor } from '../core/dialogue';
+import {
+  dialogueBlocksAutoNext,
+  isPageTransitionActive,
+  pageAutoNextWait,
+  pageBackgroundPaint,
+  planPageAutoNext,
+} from '../core/page-presentation';
 import { DialogueOverlay, dialogueChoiceStyle } from './DialogueOverlay';
+import { PageTransitionFrame } from './PageTransitionFrame';
 export type ResolveAsset = (project: Project, id: string) => string;
 
 /**
@@ -100,6 +108,7 @@ export function Scene({
   missing,
   elapsed,
   clipToPage = true,
+  exposeLayerIds = true,
   draft = null,
   drafts = null,
   scaleOverride,
@@ -124,6 +133,8 @@ export function Scene({
   elapsed?: number;
   /** Keep pixels clipped to the page rectangle (true for Player, false for editor pasteboard). */
   clipToPage?: boolean;
+  /** Decorative panel previews share the paint without identifying editable layers. */
+  exposeLayerIds?: boolean;
   /** Optional live 60fps drag draft applied to one layer without mutating the project. */
   draft?: { id: string; patch: Partial<Layer> } | null;
   /**
@@ -164,6 +175,10 @@ export function Scene({
   const missingIds = new Set([...(missing ?? []), ...failed]);
   const lost = (id?: string) =>
     !id || !project.assets.some((a) => a.id === id) || missingIds.has(id);
+  // 高级背景与旧底色共用同一个页面盒；图片背景缺失时只留底色，绝不输出
+  // 断链 URL。颜色/渐变均来自已校验的十六进制值，不拼接原始 CSS 源。
+  const paint = useMemo(() => pageBackgroundPaint(page), [page]);
+  const backgroundImage = paint.image;
   useEffect(() => {
     if (scaleOverride !== undefined) return;
     const el = container.current;
@@ -227,7 +242,8 @@ export function Scene({
         width: project.width,
         height: project.height,
         transform: 'scale(' + scale + ')',
-        background: page.background,
+        backgroundColor: paint.color,
+        ...(paint.gradient ? { backgroundImage: paint.gradient } : {}),
         overflow: clipToPage ? 'hidden' : 'visible',
       }}
       onClick={onStageClick}
@@ -236,6 +252,19 @@ export function Scene({
         else onSelect?.('');
       }}
     >
+      {backgroundImage && !lost(backgroundImage.assetId) && (
+        <img
+          className="scene-background-image"
+          src={resolveAssetUrl(project, backgroundImage.assetId)}
+          draggable={false}
+          alt=""
+          style={{ objectFit: backgroundImage.fit, opacity: backgroundImage.opacity }}
+          onError={() => {
+            const id = backgroundImage.assetId;
+            setFailed((current) => (current.includes(id) ? current : [...current, id]));
+          }}
+        />
+      )}
       {page.layers.map((original) => {
         const track = page.objectTracks.find((item) => item.id === original.trackId);
         const trackVisible = track ? track.visible : true;
@@ -281,7 +310,7 @@ export function Scene({
         return (
           <div
             key={l.id}
-            data-layer={l.id}
+            data-layer={exposeLayerIds ? l.id : undefined}
             className={
               'layer ' +
               (editing ? 'editable' : '') +
@@ -389,6 +418,24 @@ function startingDialogue(page: Page | undefined, session: InteractionSession): 
   return { phase: index >= 0 ? 'beat' : 'choices', index, serial: 0 };
 }
 
+/** 离场页的冻结采样：页面、离开瞬间的时间、当时的可见性覆盖与对白。 */
+type OutgoingSnapshot = {
+  page: Page;
+  elapsed: number;
+  layerVisibility: Record<string, boolean>;
+  dialogue: {
+    beat?: DialogueBeat;
+    choices: { label: string; disabled: boolean }[];
+    showAdvance: boolean;
+  } | null;
+};
+
+type TransitionFrameState = {
+  transition: PageTransition;
+  progress: number;
+  outgoing: OutgoingSnapshot;
+};
+
 export function Player({
   snapshot,
   startId,
@@ -431,18 +478,23 @@ export function Player({
   const [muted, setMuted] = useState(false);
   const [pageId, setPageId] = useState(initialEntry.pageId ?? startId),
     [entry, setEntry] = useState(0),
-    [nextId, setNextId] = useState<string | null>(null),
     [elapsed, setElapsed] = useState(0),
     [finished, setFinished] = useState(false),
     [error, setError] = useState('');
-  const busy = useRef(false),
-    transitionTimer = useRef<ReturnType<typeof setTimeout> | null>(null),
-    clock = useRef<number | null>(null),
+  const [transitionFrame, setTransitionFrame] = useState<TransitionFrameState | null>(null);
+  const [autoTick, setAutoTick] = useState(0);
+  const clock = useRef<number | null>(null),
+    transitionRaf = useRef<number | null>(null),
     enteredKeyRef = useRef(''),
     firedMarkersRef = useRef(new Set<string>()),
-    elapsedRef = useRef(0);
+    elapsedRef = useRef(0),
+    visitTokenRef = useRef(0),
+    visitStartedAtRef = useRef(0),
+    autoChainRef = useRef(0),
+    autoFiredRef = useRef('');
   elapsedRef.current = elapsed;
   const audioEngine = useRef<AudioPlaybackEngine | null>(null);
+  const activeSceneRef = useRef<HTMLDivElement>(null);
   const page = snapshot.pages.find((p) => p.id === pageId)!;
   const beat = page.dialogue?.beats[dialogue.index];
   const style = dialogueStyleFor(page.dialogue, snapshot.dialogueStyles ?? []);
@@ -464,7 +516,6 @@ export function Player({
   }
 
   useEffect(() => {
-    if (nextId) return;
     setError('');
     const engine = audio();
     engine.setProject(snapshot);
@@ -478,35 +529,41 @@ export function Player({
     // The engine lives in a ref and keeps its own error closure; page identity
     // and the snapshot are the real restart keys.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageId, entry, nextId, snapshot, page, resolveAssetUrl]);
+  }, [pageId, entry, snapshot, page, resolveAssetUrl]);
   useEffect(() => {
-    if (nextId) return;
     if (clock.current !== null) cancelAnimationFrame(clock.current);
     clock.current = null;
     setElapsed(0);
     elapsedRef.current = 0;
     firedMarkersRef.current.clear();
+    // Every visit owns one token so a stale clock (or a marker queued in the
+    // same frame as a navigation) can never write into the page that replaced it.
+    const token = visitTokenRef.current;
     // Open-ended layers must keep sampling until the shared real page length
     // (minimum duration, unfinished audio, enter + exit), not only until the
     // last layer clip; authored markers keep their old reach.
     const clockEnd = sceneClockEnd(snapshot, page);
     const checkMarkers = (seconds: number) => {
       for (const marker of page.markers) {
+        if (token !== visitTokenRef.current) return;
         if (marker.at <= seconds + 0.001 && !firedMarkersRef.current.has(marker.id)) {
           firedMarkersRef.current.add(marker.id);
           dispatchTriggerRef.current({ kind: 'timeline-marker', markerId: marker.id });
         }
       }
     };
-    checkMarkers(0);
-    if (clockEnd <= 0) return;
-    let frame = 0;
     const started = performance.now();
+    visitStartedAtRef.current = started;
+    checkMarkers(0);
+    if (token !== visitTokenRef.current || clockEnd <= 0) return;
+    let frame = 0;
     const tick = (now: number) => {
+      if (token !== visitTokenRef.current) return;
       const seconds = Math.max(0, (now - started) / 1000);
       elapsedRef.current = seconds;
       setElapsed(seconds);
       checkMarkers(seconds);
+      if (token !== visitTokenRef.current) return;
       if (seconds < clockEnd + 0.02) {
         frame = requestAnimationFrame(tick);
         clock.current = frame;
@@ -515,21 +572,23 @@ export function Player({
     frame = requestAnimationFrame(tick);
     clock.current = frame;
     return () => cancelAnimationFrame(frame);
-  }, [pageId, entry, nextId, page, snapshot]);
+  }, [pageId, entry, page, snapshot]);
 
   // The page stays on screen when playback finishes; only the status changes.
   useEffect(() => {
-    if (nextId) return;
     setFinished(false);
+    const token = visitTokenRef.current;
     const total = pagePlaybackDuration(snapshot, page);
     if (total <= 0) return;
-    const timer = setTimeout(() => setFinished(true), total * 1000);
+    const timer = setTimeout(() => {
+      if (token === visitTokenRef.current) setFinished(true);
+    }, total * 1000);
     return () => clearTimeout(timer);
-  }, [pageId, entry, nextId, snapshot, page]);
+  }, [pageId, entry, snapshot, page]);
 
   useEffect(
     () => () => {
-      if (transitionTimer.current) clearTimeout(transitionTimer.current);
+      if (transitionRaf.current !== null) cancelAnimationFrame(transitionRaf.current);
       if (clock.current !== null) cancelAnimationFrame(clock.current);
       audioEngine.current?.dispose();
       audioEngine.current = null;
@@ -537,39 +596,90 @@ export function Player({
     [],
   );
   useEffect(() => {
-    if (!voiceId || nextId) return;
+    if (!voiceId) return;
     return audio().playDialogueVoice(voiceId);
     // The engine instance is stable for this Player.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [voiceId, pageId, entry, dialogue.serial, nextId]);
+  }, [voiceId, pageId, entry, dialogue.serial]);
 
   const layerBaseVisible = useCallback((targetPage: Page, layerId: string, at: number): boolean => {
     const item = targetPage.layers.find((layer) => layer.id === layerId);
     return item ? layerVisibleOnTrack(targetPage, item, at) : false;
   }, []);
 
-  function transitionToPage(id: string, nextSession: InteractionSession, restart = false) {
-    const target = snapshot.pages.find((p) => p.id === id);
-    if (!target || busy.current) return;
-    if (restart) audio().stopAll();
-    busy.current = true;
-    audio().stopLocal();
-    const finish = () => {
-      transitionTimer.current = null;
-      setElapsed(0);
-      elapsedRef.current = 0;
-      setFinished(false);
-      setPageId(id);
-      setDialogue(startingDialogue(target, nextSession));
-      setFullyVisible(false);
-      setEntry((x) => x + 1);
-      setNextId(null);
-      busy.current = false;
+  function captureOutgoing(): OutgoingSnapshot {
+    const overlay = activeSceneRef.current?.querySelector('.dialogue-overlay');
+    const renderedText = overlay?.querySelector('.dialogue-body')?.textContent;
+    return {
+      page,
+      elapsed: elapsedRef.current,
+      layerVisibility: sessionRef.current.layerVisibility,
+      dialogue: overlay
+        ? {
+            beat: beat && renderedText != null ? { ...beat, text: renderedText } : undefined,
+            choices: Array.from(
+              overlay.querySelectorAll<HTMLButtonElement>('.dialogue-choices button'),
+              ({ textContent, disabled }) => ({ label: textContent ?? '', disabled }),
+            ),
+            showAdvance: Boolean(overlay.querySelector('.dialogue-advance')),
+          }
+        : null,
     };
-    if (target.transition.type === 'fade') {
-      setNextId(id);
-      transitionTimer.current = setTimeout(finish, target.transition.duration * 1000);
-    } else finish();
+  }
+
+  function cancelTransition() {
+    if (transitionRaf.current !== null) cancelAnimationFrame(transitionRaf.current);
+    transitionRaf.current = null;
+    setTransitionFrame(null);
+  }
+
+  /**
+   * 转场计时只服务视觉冻结层；
+   * 活动页在切换瞬间已经生效，因此再次切页会取消本帧并按最新目标重开。
+   */
+  function startTransition(config: PageTransition, outgoing: OutgoingSnapshot) {
+    if (transitionRaf.current !== null) cancelAnimationFrame(transitionRaf.current);
+    const startedAt = performance.now();
+    const durationMs = Math.max(1, config.duration * 1000);
+    setTransitionFrame({ transition: config, progress: 0, outgoing });
+    const tick = (now: number) => {
+      const progress = Math.min(1, Math.max(0, (now - startedAt) / durationMs));
+      setTransitionFrame((current) =>
+        current && current.transition === config ? { ...current, progress } : current,
+      );
+      transitionRaf.current = requestAnimationFrame(progress < 1 ? tick : cancelTransition);
+    };
+    transitionRaf.current = requestAnimationFrame(tick);
+  }
+
+  /**
+   * 001「新页立即接管」：先冻结离场页的视觉采样，再在同一瞬间停止旧页本地
+   * 音频与交互、切换到新页并启动新 visit token。转场仅仅是覆盖在上面的
+   * 纯视觉层，不阻塞新页的按钮、热区、对白、时钟或再次切页。
+   */
+  function openPage(
+    id: string,
+    nextSession: InteractionSession,
+    options: { restart?: boolean; auto?: boolean; outgoing?: OutgoingSnapshot } = {},
+  ) {
+    const target = snapshot.pages.find((p) => p.id === id);
+    if (!target) return false;
+    const outgoing = options.outgoing ?? captureOutgoing();
+    if (options.restart) audio().stopAll();
+    audio().stopLocal();
+    if (isPageTransitionActive(target.transition)) startTransition(target.transition, outgoing);
+    else cancelTransition();
+    autoChainRef.current = options.auto ? autoChainRef.current + 1 : 0;
+    autoFiredRef.current = '';
+    visitTokenRef.current += 1;
+    setElapsed(0);
+    elapsedRef.current = 0;
+    setFinished(false);
+    setPageId(id);
+    setDialogue(startingDialogue(target, nextSession));
+    setFullyVisible(false);
+    setEntry((value) => value + 1);
+    return true;
   }
 
   function applyRuntimeEffects(targetPage: Page, effects: RuntimeEffect[]) {
@@ -589,7 +699,7 @@ export function Player({
   }
 
   function dispatchTrigger(trigger: Parameters<typeof runInteractionEvent>[4]) {
-    if (busy.current || nextId) return;
+    if (entry !== visitTokenRef.current) return;
     const result = runInteractionEvent(
       snapshot.pages,
       definitions,
@@ -598,29 +708,31 @@ export function Player({
       trigger,
       (layerId) => layerBaseVisible(page, layerId, elapsedRef.current),
     );
+    const outgoing = result.pageId ? captureOutgoing() : undefined;
     sessionRef.current = result.session;
     setSession(result.session);
     if (result.notice) setInteractionNotice(result.notice);
     applyRuntimeEffects(page, result.effects);
-    if (result.pageId) transitionToPage(result.pageId, result.session);
+    if (result.pageId) openPage(result.pageId, result.session, { outgoing });
   }
   const dispatchTriggerRef = useRef(dispatchTrigger);
   dispatchTriggerRef.current = dispatchTrigger;
 
   useEffect(() => {
-    if (nextId) return;
     const visitKey = pageId + ':' + entry;
-    if (enteredKeyRef.current === visitKey) return;
+    if (entry !== visitTokenRef.current || enteredKeyRef.current === visitKey) return;
     enteredKeyRef.current = visitKey;
     dispatchTriggerRef.current({ kind: 'page-enter' });
-  }, [pageId, entry, nextId]);
+  }, [pageId, entry]);
 
   function advanceDialogue() {
-    if (dialogue.phase !== 'beat' || !beat || busy.current) return;
+    if (entry !== visitTokenRef.current || dialogue.phase !== 'beat' || !beat) return;
     if (!fullyVisible) {
       revealBeat();
       return;
     }
+    // A real reader action ends any zero-time auto-next chain.
+    autoChainRef.current = 0;
     const nextSession = applyMutations(
       sessionRef.current,
       definitions,
@@ -663,8 +775,53 @@ export function Player({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [dialogue.phase]);
 
-  function navigate(destination: string | Page['exits'][number], restart = false) {
-    if (busy.current) return;
+  /**
+   * 页尾 auto-next：时间线耗尽 + delay 到点后，用「当前」会话重新评估可用
+   * 出口。阻塞对白解除、变量变化或出口连线变化会重新触发本 effect；计时器
+   * 在每次访问/状态变化时清理，绝不留到新页。零时长页从 0s 起计，delay=0
+   * 通过 setTimeout 串接而不阻塞事件循环；连续链共用 MAX_GRAPH_STEPS 熔断。
+   */
+  const sessionVariablesKey = JSON.stringify(session.variables);
+  useEffect(() => {
+    const wait = pageAutoNextWait(page, pagePlaybackDuration(snapshot, page));
+    if (wait === null) return;
+    const visit = pageId + ':' + entry;
+    if (autoFiredRef.current === visit) return;
+    const token = visitTokenRef.current;
+    const remaining = visitStartedAtRef.current + wait * 1000 - performance.now();
+    if (remaining > 0) {
+      const timer = setTimeout(() => setAutoTick((value) => value + 1), Math.ceil(remaining));
+      return () => clearTimeout(timer);
+    }
+    if (token !== visitTokenRef.current) return;
+    const available = visibleChoices(page.exits, session);
+    const plan = planPageAutoNext({
+      page,
+      dialogueBlocking: dialogueBlocksAutoNext(
+        page,
+        dialogue.phase,
+        dialogue.index,
+        available.length,
+      ),
+      choices: available,
+      chainCount: autoChainRef.current,
+    });
+    if (plan.kind !== 'navigate') return;
+    if (navigate(plan.exit, false, { auto: true })) autoFiredRef.current = visit;
+    // navigate is recreated with the render; the visit key and token above are
+    // the real guards against a stale schedule. Variables are the only session
+    // field exit conditions read; a failed attempt only changes the trace, so
+    // keying on variables avoids retrying a blocked route forever while still
+    // re-evaluating a changed availability.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageId, entry, snapshot, page, dialogue, sessionVariablesKey, autoTick]);
+
+  function navigate(
+    destination: string | Page['exits'][number],
+    restart = false,
+    options: { auto?: boolean } = {},
+  ) {
+    if (entry !== visitTokenRef.current) return false;
     const result = resolveNavigation(
       snapshot.pages,
       definitions,
@@ -672,23 +829,57 @@ export function Player({
       restart ? null : pageId,
       destination,
     );
+    const outgoing = result.pageId ? captureOutgoing() : undefined;
     sessionRef.current = result.session;
     setSession(result.session);
     setInteractionNotice(result.notice ?? '');
-    if (!result.pageId) return;
-    transitionToPage(result.pageId, result.session, restart);
+    if (!result.pageId) return false;
+    return openPage(result.pageId, result.session, {
+      restart,
+      auto: options.auto,
+      outgoing,
+    });
   }
-  const next = snapshot.pages.find((p) => p.id === nextId);
   const choices = visibleChoices(page.exits, session);
   const debugging =
     !reader &&
     (definitions.length > 0 || snapshot.pages.some((item) => item.interactionGraph?.nodes.length));
   const asset = (id: string) => resolveAssetUrl(snapshot, id);
+  const frozenDialogue = transitionFrame?.outgoing.dialogue
+    ? (() => {
+        const outgoing = transitionFrame.outgoing;
+        const frozenStyle = dialogueStyleFor(outgoing.page.dialogue, snapshot.dialogueStyles ?? []);
+        const frozenChoices = outgoing.dialogue?.choices ?? [];
+        return (
+          <DialogueOverlay
+            preview
+            style={frozenStyle}
+            asset={asset}
+            beat={outgoing.dialogue?.beat}
+            showAdvance={outgoing.dialogue?.showAdvance}
+            choices={
+              frozenChoices.length > 0
+                ? frozenChoices.map(({ label, disabled }, index) => (
+                    <button
+                      key={index}
+                      disabled={disabled}
+                      type="button"
+                      style={dialogueChoiceStyle(frozenStyle, asset)}
+                    >
+                      {label}
+                    </button>
+                  ))
+                : undefined
+            }
+          />
+        );
+      })()
+    : undefined;
   const choiceButtons = (inDialogue = false) =>
     choices.map(({ exit: e, locked }) => (
       <button
         key={e.id}
-        disabled={!!nextId || !e.target || locked}
+        disabled={!e.target || locked}
         style={inDialogue ? dialogueChoiceStyle(style, asset) : undefined}
         title={locked ? e.lockedHint || '条件未满足' : !e.target ? '此出口尚未连接目标页面' : ''}
         onClick={() => navigate(e)}
@@ -700,20 +891,17 @@ export function Player({
   const overlayChoices =
     dialogue.phase === 'choices' && choices.length > 0 ? choiceButtons(true) : undefined;
   const showDialogueOverlay =
-    dialogue.phase !== 'closed' &&
-    !next &&
-    Boolean((dialogue.phase === 'beat' && beat) || overlayChoices);
+    dialogue.phase !== 'closed' && Boolean((dialogue.phase === 'beat' && beat) || overlayChoices);
   const showFooterChoices = page.dialogue?.enabled !== true || !showDialogueOverlay;
   const canExplore = hasInteractiveProgress(page, session, (layerId) =>
     layerBaseVisible(page, layerId, elapsed),
   );
   const showRestart = !choices.length && dialogue.phase !== 'beat' && !canExplore;
-  const activeHotspots =
-    !showDialogueOverlay && !next
-      ? (page.hotspots ?? []).filter((hotspot) =>
-          hotspotIsActive(hotspot, session, (layerId) => layerBaseVisible(page, layerId, elapsed)),
-        )
-      : [];
+  const activeHotspots = !showDialogueOverlay
+    ? (page.hotspots ?? []).filter((hotspot) =>
+        hotspotIsActive(hotspot, session, (layerId) => layerBaseVisible(page, layerId, elapsed)),
+      )
+    : [];
   // Layer-bound hotspots reuse the exact scene composition so the clickable
   // rectangle stays glued to the animated body without changing the routing
   // visibility rules.
@@ -873,38 +1061,52 @@ export function Player({
         </div>
       )}
       <div className="player-stage">
-        <div className="player-scene" key={pageId + ':' + entry}>
-          <Scene
-            resolveAssetUrl={resolveAssetUrl}
-            project={snapshot}
-            page={page}
-            animate={!next}
-            elapsed={elapsed}
-            missing={missing}
-            layerVisibility={session.layerVisibility}
-            onStageClick={
-              dialogue.phase === 'beat' && page.dialogue?.clickStageToAdvance !== false
-                ? advanceDialogue
-                : undefined
-            }
-            overlay={stageOverlay}
-          />
-        </div>
-        {next && (
-          <div
-            className="player-scene incoming"
-            style={{ animationDuration: next.transition.duration + 's' }}
-          >
-            <Scene
-              resolveAssetUrl={resolveAssetUrl}
-              project={snapshot}
-              page={next}
-              elapsed={0}
-              animate={false}
-              missing={missing}
-            />
-          </div>
-        )}
+        <PageTransitionFrame
+          transition={transitionFrame?.transition ?? null}
+          progress={transitionFrame?.progress ?? 1}
+          aspectRatio={snapshot.width / snapshot.height}
+          incomingPageId={pageId}
+          outgoingPageId={transitionFrame?.outgoing.page.id}
+          incoming={
+            <div
+              className="player-scene"
+              data-testid="player-active-scene"
+              key={pageId + ':' + entry}
+              ref={activeSceneRef}
+            >
+              <Scene
+                resolveAssetUrl={resolveAssetUrl}
+                project={snapshot}
+                page={page}
+                elapsed={elapsed}
+                missing={missing}
+                layerVisibility={session.layerVisibility}
+                onStageClick={
+                  dialogue.phase === 'beat' && page.dialogue?.clickStageToAdvance !== false
+                    ? advanceDialogue
+                    : undefined
+                }
+                overlay={stageOverlay}
+              />
+            </div>
+          }
+          outgoing={
+            transitionFrame ? (
+              <div className="player-scene player-scene-frozen">
+                <Scene
+                  resolveAssetUrl={resolveAssetUrl}
+                  project={snapshot}
+                  page={transitionFrame.outgoing.page}
+                  animate={false}
+                  elapsed={transitionFrame.outgoing.elapsed}
+                  missing={missing}
+                  layerVisibility={transitionFrame.outgoing.layerVisibility}
+                  overlay={frozenDialogue}
+                />
+              </div>
+            ) : null
+          }
+        />
       </div>
       <footer>
         <span className="muted">
@@ -923,7 +1125,7 @@ export function Player({
             <>
               <span>{page.exits.length ? '当前无可继续选项' : '本次阅读结束'}</span>
               <button
-                disabled={!snapshot.startPageId || !!nextId}
+                disabled={!snapshot.startPageId}
                 onClick={() => {
                   if (!snapshot.startPageId) return;
                   navigate(snapshot.startPageId, true);

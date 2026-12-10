@@ -242,13 +242,17 @@ try {
   // Transition editing lives alongside page properties in the right inspector.
   await page.getByRole('tab', { name: '页面与转场', exact: true }).click();
   const transitionPanel = page.getByRole('tabpanel', { name: '页面与转场', exact: true });
-  const transitionSelect = transitionPanel.locator('select').first();
-  assert.equal(await transitionSelect.inputValue(), 'fade', 'sample page starts with fade');
-  await transitionSelect.selectOption('none');
+  const fadePreset = transitionPanel.getByTestId('transition-preset-fade');
+  assert.equal(
+    await fadePreset.getAttribute('aria-pressed'),
+    'true',
+    'sample page starts with fade',
+  );
+  await transitionPanel.getByTestId('transition-preset-none').click();
   await waitForPage((current) => current.transition.type === 'none', 'transition none');
-  await transitionSelect.selectOption('fade');
+  await fadePreset.click();
   await waitForPage((current) => current.transition.type === 'fade', 'transition fade');
-  const transitionDuration = transitionPanel.locator('input[type="number"]').first();
+  const transitionDuration = transitionPanel.getByTestId('transition-duration');
   await transitionDuration.fill('1.7');
   await transitionDuration.press('Enter');
   const tuned = await waitForPage(
