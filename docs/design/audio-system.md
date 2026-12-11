@@ -2,7 +2,7 @@
 
 **状态：方案 A 已实现，待 001 复验。** 关联：[Q-023](../../QUESTIONS.md#q-023) · [FB-010](../../FEEDBACK.md#fb-010) · [FB-015](../../FEEDBACK.md#fb-015) · [FB-037](../../FEEDBACK.md#fb-037) · [交互与音频构想备忘](interaction-and-audio-ideas.md) · [H 型面板框架](panel-framework.md#15-当前状态)。
 
-本文定义 Ubfoldia 的完整音频架构升级：在「流程编排」中引入独立的**「音频视图」与可横跨多列的长方形音频卡片**实现跨页长音频宏观编排，在「页面编辑」时间线同步呈现**「全局音频轨」**与片段波形/剪裁/淡入淡出拖手，并将对标 Premiere Pro 的**音频组件效果（分贝 `dB`、关键帧包络、淡入淡出、声像、滤镜）**收编进既有「效果控件」面板，同时正式退役旧版右侧「音频」占位标签。
+本文定义 Ubfoldia 的完整音频架构升级：在「流程编排」中引入独立的**「音频视图」与可横跨多列的长方形音频卡片**实现跨页长音频宏观编排，在「页面编辑」时间线同步呈现**「全局音频轨」**与片段波形/剪裁/淡入淡出拖手，并将**音频组件效果（分贝 `dB`、关键帧包络、淡入淡出、声像、滤镜）**收编进既有「效果控件」面板，同时正式退役旧版右侧「音频」占位标签。
 
 ---
 
@@ -233,7 +233,7 @@ type AudioTrackExtension = {
 
 - **上下文自动切换**：
   - 选中图层（图片/文字）→ [EffectControlsPanel.tsx](../../src/ui/EffectControlsPanel.tsx) 保持现有视觉效果视图不变；
-  - 选中时间线上的音频片段 → `EffectControlsPanel` 自动切换为 **PR 风格双栏音频效果视图**（左栏可折叠属性树，右栏严格行对齐的片段关键帧迷你时间线 + 可展开数值贝塞尔曲线编辑器）：
+  - 选中时间线上的音频片段 → `EffectControlsPanel` 自动切换为**双栏音频效果视图**（左栏可折叠属性树，右栏严格行对齐的片段关键帧迷你时间线 + 可展开数值贝塞尔曲线编辑器）：
     - **`fx 音量`**（旁路开关）：
       - 音量分贝（`-∞` / `-60.0 ～ +15.0 dB` 滑调输入 + 秒表关键帧 + 曲线编辑）
       - 静音开关
@@ -298,7 +298,7 @@ type AudioTrackExtension = {
 3. 在 [PageTimeline.tsx](../../src/ui/PageTimeline.tsx) 接入顶部同步「全局音频轨」（跟随 / 压低 / 忽略 / 预览静音开关）；
 4. 在 [Playback.tsx](../../src/player/Playback.tsx)、[export-work.ts](../../src/core/export-work.ts) 与 [book.ts](../../src/player/book.ts) 接入跨页持久化全局音频通道（同曲无缝续播、换曲交叉淡化、压低与淡出停止），确保导出目录/ZIP 同样生效。
 
-### 阶段 2：统一音频引擎 + PR 风格「效果控件（音频视图）」+ 退役旧右侧音频标签
+### 阶段 2：统一音频引擎 + 双栏「效果控件（音频视图）」+ 退役旧右侧音频标签
 1. 在 `src/core/project.ts` 与 `src/core/audio-effects.ts` 扩展 `AudioClip`（`gainDb`、`fadeIn`、`fadeOut`、`pan`、`filter`、`audioEffects` 关键帧）、`AudioTrack`（`solo`、`gainDb`）及 `audio.split` 命令；
 2. 落地统一播放引擎 `src/player/audio-engine.ts`（Web Audio 完整效果链 + 离线 `file://` rAF 音量包络安全降级），替换分散在 `timeline-sound.ts` 与 `Playback.tsx` 的裸 `new Audio()` 逻辑；
 3. 在 [PageWorkspace.tsx](../../src/ui/PageWorkspace.tsx) 透传 `selectedAudioClipId`，升级 [EffectControlsPanel.tsx](../../src/ui/EffectControlsPanel.tsx) 支持音频双栏效果视图（分贝关键帧与曲线编辑、淡入淡出、声像、滤镜与片段基础属性）；

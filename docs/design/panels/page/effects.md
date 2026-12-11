@@ -1,4 +1,4 @@
-# 效果控件面板设计 · 第一版（PR 双栏重构）
+# 效果控件面板设计 · 第一版（双栏重构）
 
 **状态：第一版已获 001 初步桌面验收通过（2026-11-29）；第二阶段速率与数值曲线编辑器已实现并部署至 `E:/Test/Ubfoldia`，待 001 桌面复验（2026-11-30，见[第二阶段曲线编辑器设计](effects-curve-editor.md)）。** 模块 ID：`effects`（兼容旧布局 ID `animation` 自动迁移）。关联事项：`Q-026`、`Q-025`、`FB-025`、`FB-028`、`FB-031`。框架规则见[面板框架设计](../../panel-framework.md)，时间线联动见[页内时间线第二版](timeline.md)。
 
@@ -8,7 +8,7 @@
 
 ### 1.1 目标（Why & What）
 
-彻底重构旧版占位性质的窄栏“效果”面板，参考 Premiere Pro「效果控件（Effect Controls）」打造**单一真相源的宽幅双栏效果与关键帧工作台**：
+彻底重构旧版占位性质的窄栏“效果”面板，打造**单一真相源的宽幅双栏效果与关键帧工作台**：
 
 1. **左栏属性树 + 右栏行对齐关键帧轴**：属性数值、动画开关、上下关键帧跳转、重置与对应属性的关键帧时间轴在同一视野内 1:1 对齐，消除过去“右栏开效果、时间线调参数”的割裂。
 2. **中下区宽屏宿主**：将页面 H 型框架的中下区升级为可容纳多标签的标准容器，默认放置 `[ 时间线 | 效果控件 ]`，让细调关键帧时可直接占满中下区宽幅空间（也可拖出并排拆分或与独立时间线窗同时使用）。
@@ -17,7 +17,7 @@
 ### 1.2 决定归属区分（按协作规范区分）
 
 - **001 已拍板**：
-  - 采用 PR 风格双栏「效果控件」方向，彻底重构替代旧占位效果面板；
+  - 采用双栏「效果控件」方向，彻底重构替代旧占位效果面板；
   - 逐步推进：第一版做核心双栏闭环，**速率／数值曲线编辑器明确放进后续阶段**；
   - 中下区支持与「时间线」切换放置其他面板（默认 `[ 时间线 | 效果控件 ]`），原右栏窄「效果」移除，只保留唯一「效果控件」模块；
   - 时间线片段仅保留轻量关键帧指示点（点击跳转/选中），关键帧编辑全部归「效果控件」；
@@ -55,7 +55,7 @@
 ### 方案 B（暂缓）：通用有序 `EffectInstance[]` 数组 + 升 `schemaVersion: 2`
 
 - **做法**：废弃 `motion/crop/opacity/effect` 全部字段，改为通用 `effects: EffectInstance[]`，升级存储版本号并重写迁移器与 Agent 协议。
-- **权衡**：在 PR 双栏手感尚未实机验收前改动面过大，且当前绘本场景并无“同类效果叠两层并换序”的迫切需求；待 Phase 2 引入滤镜体系时，可基于 `src/core/effects.ts` 的清晰边界平滑演进。
+- **权衡**：在双栏手感尚未实机验收前改动面过大，且当前绘本场景并无“同类效果叠两层并换序”的迫切需求；待 Phase 2 引入滤镜体系时，可基于 `src/core/effects.ts` 的清晰边界平滑演进。
 
 ---
 
@@ -271,7 +271,7 @@ effect: {
 
 - `evaluateEasing(easing, t)`：实现 5 种缓动曲线（`linear`、三次 `ease-in` / `ease-out` / `ease-in-out`、阶跃 `hold`）。
 - `sampleLayerEffects(layer, elapsed)`：一次性采样当前时刻的 `{ x, y, scaleX, scaleY, angle, opacity, cropFrame, fadeAlpha, hasPositionAnimation, ... }`，替代分散在 `Scene.tsx` 和 `timeline.ts` 里的零散拼装（`sampleMotion` 保留为兼容包装）。
-- `cropToEdges(crop)` / `edgesToCrop({ left, top, right, bottom })`：在百分比边距（PR 体验）与归一化矩形 `{ x, y, width, height }` 之间无损双向转换（保证 `left + right <= 99.9%`、`top + bottom <= 99.9%`）。
+- `cropToEdges(crop)` / `edgesToCrop({ left, top, right, bottom })`：在百分比边距与归一化矩形 `{ x, y, width, height }` 之间无损双向转换（保证 `left + right <= 99.9%`、`top + bottom <= 99.9%`）。
 - `togglePropertyAnimation(layer, prop, pageTime)`：实现第 5.3 节秒表开关语义。
 - `setPropertyValueAt(layer, prop, value, pageTime)`：按静态态／动画态规则生成最小 `LayerPatch`（自动扩展 `motion.duration` 容纳新帧时刻）。
 - `moveKeyframes(layer, selection, deltaSeconds)` / `setKeyframesEasing(...)` / `deleteKeyframes(...)` / `findAdjacentKeyframe(layer, prop, pageTime, dir)` / `resetEffectProperty(...)` / `resetEffectGroup(...)`。
