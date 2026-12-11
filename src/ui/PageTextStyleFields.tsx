@@ -14,7 +14,6 @@ import {
 import { gradientCss, withLiveTextHeight, type TextMeasure } from '../player/LiveTextRenderer';
 import { Field } from './RibbonControls';
 import { ScrubInput } from './ScrubInput';
-import './page-text-style.css';
 
 /**
  * 「图层」面板文字区的艺术字与排版增量（M3.1-B）。

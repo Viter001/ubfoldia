@@ -1,5 +1,5 @@
 import { useShortcutHints } from './useShortcutHints';
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Command, Layer, Motion, Page, Project } from '../core/project';
 import { listLayerKeyframeTimes, sampleLayerEffects, setPropertyValueAt } from '../core/effects';
 import { layerVisibleOnTrack, pagePlaybackDuration } from '../core/timeline';
@@ -205,10 +205,12 @@ export function PageCanvas({
   // keeps a direct canvas mount's double-click and H/G behaviour working.
   const [localTool, setLocalTool] = useState<PageTool>('select');
   const tool = activeTool ?? localTool;
-  const setTool = (next: PageTool) => {
-    if (onToolChange) onToolChange(next);
+  const onToolChangeRef = useRef(onToolChange);
+  onToolChangeRef.current = onToolChange;
+  const setTool = useCallback((next: PageTool) => {
+    if (onToolChangeRef.current) onToolChangeRef.current(next);
     else setLocalTool(next);
-  };
+  }, []);
   const viewportRef = useRef<HTMLDivElement>(null);
   const [vpSize, setVpSize] = useState({ width: 720, height: 420 });
   const [zoomMode, setZoomMode] = useState<'fit' | 'custom'>('fit');
@@ -348,18 +350,22 @@ export function PageCanvas({
     [],
   );
 
+  // Run playback-entry cleanup once when playback starts so 60fps time ticks
+  // never cancel active pan/zoom gestures or trigger extra per-frame renders.
   useEffect(() => {
     if (!playback.playing) return;
-    // Playback keeps the old behaviour: crop/pivot modes leave instead of
-    // editing a moving stage, and an open inline text draft commits first.
     if (inlineEditRef.current) endInlineEditRef.current?.(true);
     cancelActiveGesture();
-    if (tool === 'crop' || tool === 'pivot') setTool('select');
     setDrafts(null);
-    setGuides([]);
+    setGuides((prev) => (prev.length ? [] : prev));
     setReadout(null);
     setMotionShapeDraft(null);
     setMotionInsert(null);
+  }, [playback.playing]);
+
+  useEffect(() => {
+    if (!playback.playing) return;
+    if (tool === 'crop' || tool === 'pivot') setTool('select');
   }, [playback.playing, tool, setTool]);
 
   useEffect(() => {

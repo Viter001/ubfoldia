@@ -6,7 +6,6 @@ import {
   type Project,
 } from '../core/project';
 import { TransitionNumberInput } from './TransitionPresetPicker';
-import './page-transition.css';
 
 type BackgroundMode = 'solid' | 'gradient' | 'image';
 type BackgroundFit = (typeof PAGE_BACKGROUND_FITS)[number];

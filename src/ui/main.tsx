@@ -14,6 +14,8 @@ import './page-tools.css';
 import './shortcut-settings.css';
 import './audio-mixer.css';
 import './page-flow-nav.css';
+import './page-text-style.css';
+import './page-transition.css';
 
 applyTheme(loadTheme());
 createRoot(document.getElementById('root')!).render(

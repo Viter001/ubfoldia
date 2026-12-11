@@ -2171,3 +2171,43 @@ test('setGlobalChannelDuckPreview smoothly updates running global voice without 
   approx(engine.channel('bgm').gain, dbToGain(0), 'clearing preview restores page gain', 1e-6);
   engine.dispose();
 });
+
+test('setGlobalChannelDuckPreview keepGain clears sticky preview so reapplyGlobal follows later override/undo', () => {
+  FakeAudio.created = [];
+  const context = new FakeContext();
+  const clock = { value: 0 };
+  const project = meterProject();
+  const page = project.pages[0];
+  page.globalAudio = { bgm: { cueId: 'cue-bgm', override: 'duck', duckDb: -8 } };
+  const engine = webaudioEngine(context, clock);
+  engine.setProject(project);
+  engine.startPage(project, page, { includeGlobal: true });
+  const beforeCount = FakeAudio.created.length;
+
+  // Drag duck fader to -18 dB and commit with keepGain: true (matching usePagePlayback).
+  engine.setGlobalChannelDuckPreview('bgm', -18);
+  approx(engine.channel('bgm').gain, dbToGain(-18), 'live preview hits -18 dB', 1e-6);
+  engine.setGlobalChannelDuckPreview('bgm', null, { keepGain: true });
+  approx(
+    engine.channel('bgm').gain,
+    dbToGain(-18),
+    'keepGain keeps -18 dB smoothly until committed snapshot arrives',
+    1e-6,
+  );
+
+  // Committed snapshot switches override back to follow (0 dB); sticky preview must not hijack it.
+  const nextPage = structuredClone(page);
+  nextPage.globalAudio = { bgm: { cueId: 'cue-bgm', override: 'follow' } };
+  const nextProject = { ...project, pages: [nextPage] };
+  engine.reapplyGlobal(nextProject, nextPage);
+  clock.value = 0.5;
+  engine.pump();
+  assert.equal(FakeAudio.created.length, beforeCount, 'reapplyGlobal never restarts global voice');
+  approx(
+    engine.channel('bgm').gain,
+    dbToGain(0),
+    'follow override reaches 0 dB after keepGain clear',
+    1e-6,
+  );
+  engine.dispose();
+});

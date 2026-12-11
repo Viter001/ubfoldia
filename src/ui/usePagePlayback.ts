@@ -325,8 +325,9 @@ export function usePagePlayback({
         const active = globalDuckPreviewRef.current[channel];
         if (active === undefined || (completed && active !== completed.expected)) return;
         delete globalDuckPreviewRef.current[channel];
-        if (completed?.keepGain) return;
-        engineRef.current?.setGlobalChannelDuckPreview(channel, null);
+        engineRef.current?.setGlobalChannelDuckPreview(channel, null, {
+          keepGain: completed?.keepGain,
+        });
         return;
       }
       globalDuckPreviewRef.current[channel] = duckDb;

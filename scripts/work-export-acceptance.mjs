@@ -391,7 +391,7 @@ try {
       window.globalVoicePauses = 0;
       window.globalVoice.addEventListener('pause', () => window.globalVoicePauses++);
     }, scorePath);
-    if (protocol === 'http:')
+    if (protocol === 'http')
       await page.waitForFunction(() => {
         const analyser = window.outputAnalyser;
         const limiter = window.testMasterLimiter;

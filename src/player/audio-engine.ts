@@ -628,12 +628,16 @@ export class AudioPlaybackEngine {
    * Live duck-fader preview for one global channel while dragging in the mixer.
    * Updates the running voice gain smoothly without restarting playback.
    */
-  setGlobalChannelDuckPreview(channel: GlobalAudioChannel, duckDb: number | null): void {
+  setGlobalChannelDuckPreview(
+    channel: GlobalAudioChannel,
+    duckDb: number | null,
+    options?: { keepGain?: boolean },
+  ): void {
     if (this.disposed) return;
     const state = this.channels[channel];
     if (duckDb === null) {
       delete this.globalDuckPreview[channel];
-      if (!state.voice) return;
+      if (options?.keepGain || !state.voice) return;
       const slot = this.page?.globalAudio?.[channel] ?? {};
       const targetDb = state.baseDb + (slot.override === 'duck' ? (slot.duckDb ?? -8) : 0);
       state.voice.ramp = null;

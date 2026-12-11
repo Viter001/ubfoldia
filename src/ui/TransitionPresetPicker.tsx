@@ -13,7 +13,6 @@ import { isPageTransitionActive } from '../core/page-presentation';
 import { PageTransitionFrame } from '../player/PageTransitionFrame';
 import { pageFlowPrevChoices } from './PageFlowNav';
 import { Scene } from './Scene';
-import './page-transition.css';
 
 /** Drag payload the future flow-card assembly can read without a second store. */
 export const PAGE_TRANSITION_DRAG_MIME = 'application/x-ubfoldia-page-transition';
