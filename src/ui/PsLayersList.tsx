@@ -743,13 +743,23 @@ export function PsLayersList({
                   data-testid="ps-layer-lock"
                   aria-label={'锁定 ' + item.name}
                   aria-pressed={item.locked}
-                  title={item.locked ? '解除图层锁' : '锁定图层'}
+                  disabled={Boolean(item.readOnly && !item.locked)}
+                  title={
+                    item.locked ? '解除图层锁' : item.readOnly ? '所在对象轨已锁定' : '锁定图层'
+                  }
                   onClick={(event) => {
                     event.stopPropagation();
                     const targets = selection.includes(item.id) ? selection : [item.id];
-                    const shouldLock = targets.some(
-                      (id) => !itemsRef.current.find((entry) => entry.id === id)?.locked,
-                    );
+                    const actionable = targets.filter((id) => {
+                      const entry = itemsRef.current.find((candidate) => candidate.id === id);
+                      return Boolean(entry && (!entry.readOnly || entry.locked));
+                    });
+                    const shouldLock =
+                      actionable.length > 0
+                        ? actionable.some(
+                            (id) => !itemsRef.current.find((entry) => entry.id === id)?.locked,
+                          )
+                        : true;
                     toggleLock(targets, shouldLock);
                   }}
                 >

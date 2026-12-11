@@ -8,12 +8,11 @@ import type {
 } from '../core/project';
 import type { LayerAnimationDirection, LayerAnimationPresetId } from '../core/layer-animation';
 import {
-  LAYER_ANIMATION_FALLBACK_HEIGHT,
-  LAYER_ANIMATION_FALLBACK_WIDTH,
   LAYER_ANIMATION_MAX_DURATION,
   LAYER_ANIMATION_MIN_DURATION,
   LAYER_ANIMATION_PRESET_DEFAULTS,
   clampLayerAnimationDuration,
+  defaultFlyDistance,
   getLayerAnimation,
   getLayerAnimationWindows,
   isTextAnimationPreset,
@@ -139,21 +138,13 @@ function presetSupportsTextTuning(preset: ActivePreset): boolean {
   return isTextAnimationPreset(preset);
 }
 
-/** 无画布尺寸时与 A 的回退一致：画布边长 + 图层边长。 */
+/** 与运行时 `defaultFlyDistance` 单源一致，含静态/关键帧缩放与旋转外框。 */
 export function autoFlyDistance(
   layer: Layer,
   direction: LayerAnimationDirection,
   stage?: { width: number; height: number },
 ): number {
-  const horizontal = direction === 'left' || direction === 'right';
-  const extent = stage
-    ? horizontal
-      ? stage.width
-      : stage.height
-    : horizontal
-      ? LAYER_ANIMATION_FALLBACK_WIDTH
-      : LAYER_ANIMATION_FALLBACK_HEIGHT;
-  return Math.round(extent + (horizontal ? layer.width : layer.height));
+  return Math.round(defaultFlyDistance(layer, direction, stage));
 }
 
 /** 一键套用时的最小负载：预设默认时长/缓动，保留旁路态与同向运动语义。 */

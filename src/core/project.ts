@@ -2082,6 +2082,7 @@ export function validateProject(input: unknown): Project {
         if (l.crop.x + l.crop.width > 1 + 1e-9 || l.crop.y + l.crop.height > 1 + 1e-9)
           throw Error('INVALID_CROP');
       }
+      if (l.textStyle && l.type !== 'text') throw Error('TEXT_STYLE_REQUIRES_TEXT');
       // Text-only presets never ride on an image layer; old projects cannot carry
       // these new fields, so reopening legacy work is unaffected.
       for (const animation of [l.enterAnimation, l.exitAnimation])
@@ -2320,6 +2321,11 @@ function assertLayerFitsTrack(page: Page, layer: Layer): void {
  * members instead of refusing the whole command; direct layer.patch always
  * throws. Returns null when skipped by a track lock, false for a skipped no-op.
  */
+function isStrictLayerEnabledPatch(patch: LayerPatch): boolean {
+  const keys = Object.keys(patch).filter((key) => patch[key as keyof LayerPatch] !== undefined);
+  return keys.length === 1 && keys[0] === 'enabled';
+}
+
 function applyLayerPatch(
   page: Page,
   layer: Layer,
@@ -2327,6 +2333,7 @@ function applyLayerPatch(
   options: LayerPatchApplyOptions = {},
 ): boolean | null {
   const patch = { ...input };
+  if (patch.textStyle && layer.type !== 'text') throw Error('TEXT_STYLE_REQUIRES_TEXT');
   // Writing enterAnimation retires the legacy single fade in the same
   // transaction, even for null / none / disabled writes and even when an effect
   // is supplied alongside; otherwise the canvas would fade twice.
@@ -2342,9 +2349,12 @@ function applyLayerPatch(
       : undefined;
   if (patch.trackId !== undefined && !targetTrack) throw Error('INVALID_TRACK');
   const movesClip = layerPatchMovesClip(patch);
-  if (currentTrack?.locked && (movesClip || options.skipLockedTracks)) {
+  if (currentTrack?.locked) {
     if (options.skipLockedTracks) return null;
-    throw Error('LOCKED_TRACK');
+    // Keep the timeline playback switch and explicit layer unlock reachable on
+    // a locked object track; every structural/content/effect edit is refused.
+    if (!isStrictLayerEnabledPatch(patch) && !isStrictLayerUnlock(patch))
+      throw Error('LOCKED_TRACK');
   }
   if (targetTrack && targetTrack.id !== layer.trackId && targetTrack.locked) {
     if (options.skipLockedTracks) return null;
@@ -3145,12 +3155,18 @@ export class CommandService {
         break;
       }
       case 'track.reorder': {
-        const result = reorderTimelineTrack(
-          getPage(command.pageId),
-          command.group,
-          command.trackId,
-          command.toIndex,
-        );
+        const pg = getPage(command.pageId);
+        if (command.group === 'object') {
+          const fromIndex = pg.objectTracks.findIndex((item) => item.id === command.trackId);
+          const track = fromIndex >= 0 ? pg.objectTracks[fromIndex] : undefined;
+          if (track && !track.locked && fromIndex !== command.toIndex) {
+            const lockedLayer = pg.layers.find(
+              (layer) => layer.trackId === track.id && layer.locked,
+            );
+            if (lockedLayer) throw lockedLayerError(lockedLayer);
+          }
+        }
+        const result = reorderTimelineTrack(pg, command.group, command.trackId, command.toIndex);
         if (!result.ok) throw Error(result.reason);
         break;
       }
@@ -3576,8 +3592,10 @@ export class CommandService {
           [];
         for (const slot of plan.clips) {
           if (slot.kind === 'layer') {
+            const copy = structuredClone(slot.layer);
+            if (copy.locked) copy.locked = false;
             const layer: Layer = {
-              ...structuredClone(slot.layer),
+              ...copy,
               id: uid(),
               trackId: slot.trackId,
               appearAt: roundMilliseconds(slot.startAt),

@@ -12,8 +12,8 @@ import {
   type Project,
 } from '../src/core/project.ts';
 import { saveProject, loadProject } from '../src/electron/storage.ts';
-import { captureClipboard } from '../src/core/timeline-clipboard.ts';
-import { clipLocked } from '../src/core/timeline-model.ts';
+import { captureClipboard, planClipboardPaste } from '../src/core/timeline-clipboard.ts';
+import { canDeleteTimelineTrack, clipLocked } from '../src/core/timeline-model.ts';
 
 function legacyProject() {
   return {
@@ -892,4 +892,88 @@ test('layer.duplicate refuses locked members and unknown targets without dirtyin
       } as unknown as Command),
     /INVALID_COMMAND/,
   );
+});
+
+test('lock consistency: direct layer.patch, track.reorder, track delete, paste and image textStyle', () => {
+  const { service, pageId } = setup();
+  const [topTrack, middleTrack, backTrack] = pageOf(service).objectTracks.map((track) => track.id);
+  const lockedSelf = addLayer(service, pageId, topTrack, 0, 2);
+  const onLockedTrack = addLayer(service, pageId, backTrack, 0, 2);
+  lockLayer(service, pageId, lockedSelf);
+  lockTrack(service, pageId, backTrack);
+
+  // Direct layer.patch refuses static geometry edits on a locked track...
+  assert.throws(
+    () =>
+      service.execute({ type: 'layer.patch', pageId, layerId: onLockedTrack, patch: { x: 42 } }),
+    /LOCKED_TRACK/,
+  );
+  // ...while keeping playback switch (`enabled`) reachable.
+  service.execute({
+    type: 'layer.patch',
+    pageId,
+    layerId: onLockedTrack,
+    patch: { enabled: false },
+  });
+  assert.equal(layerOf(service, onLockedTrack).enabled, false);
+
+  // An unlocked object track containing a self-locked layer cannot be deleted or reordered.
+  assert.equal(canDeleteTimelineTrack(pageOf(service), 'object', topTrack), false);
+  assert.equal(canDeleteTimelineTrack(pageOf(service), 'object', middleTrack), true);
+  assert.throws(
+    () =>
+      service.execute({
+        type: 'track.reorder',
+        pageId,
+        group: 'object',
+        trackId: topTrack,
+        toIndex: 1,
+      }),
+    /LOCKED_LAYER/,
+  );
+
+  // Clipboard paste planner rejects shifting a self-locked layer, and pasting a copied
+  // locked layer onto free space clears `locked` just like layer.duplicate.
+  const clip = captureClipboard(pageOf(service), service.project.id, [
+    { kind: 'layer', id: lockedSelf },
+  ])!;
+  const blocked = planClipboardPaste(pageOf(service), clip, 0);
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) assert.equal(blocked.reason, 'LOCKED_LAYER');
+  const pastedId = service.execute({ type: 'clips.paste', pageId, at: 5, clipboard: clip }).id!;
+  assert.equal(layerOf(service, pastedId).locked, false);
+
+  // Image layers reject non-null textStyle in both command and schema validation.
+  service.execute({
+    type: 'asset.add',
+    asset: {
+      id: 'img-lock-test',
+      name: '图.png',
+      kind: 'image',
+      path: 'assets/img-lock-test.png',
+      mime: 'image/png',
+    },
+  });
+  const imgId = service.execute({
+    type: 'layer.add',
+    pageId,
+    kind: 'image',
+    assetId: 'img-lock-test',
+    trackId: middleTrack,
+    at: 0,
+    duration: 2,
+  }).id!;
+  assert.throws(
+    () =>
+      service.execute({
+        type: 'layer.patch',
+        pageId,
+        layerId: imgId,
+        patch: { textStyle: { fontWeight: 'bold' } },
+      }),
+    /TEXT_STYLE_REQUIRES_TEXT/,
+  );
+  const bad = service.snapshot();
+  bad.pages[0].layers.find((item) => item.id === imgId)!.textStyle = { fontWeight: 'bold' };
+  assert.throws(() => validateProject(bad), /TEXT_STYLE_REQUIRES_TEXT/);
 });

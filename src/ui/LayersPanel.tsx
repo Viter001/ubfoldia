@@ -575,7 +575,13 @@ export function LayersPanel({
         }).length
       : 0;
     if (!targets.length) {
-      flashNotice(locked ? '所选图层已锁定' : '所选图层没有可解除的图层锁');
+      flashNotice(
+        locked
+          ? trackBlocked > 0
+            ? '所在对象轨已锁定'
+            : '所选图层已锁定'
+          : '所选图层没有可解除的图层锁',
+      );
       return;
     }
     if (trackBlocked) flashNotice('已跳过 ' + trackBlocked + ' 个轨锁图层');
@@ -640,9 +646,10 @@ export function LayersPanel({
   const opacityAnimated = Boolean(
     primary && sampleLayerEffects(primary, timeBase).hasOpacityAnimation,
   );
+  const opacityBypassed = primary?.opacity?.enabled === false;
   const primaryLocked = Boolean(primary && (primary.locked || trackLocked(primary)));
   function commitOpacity(value: number) {
-    if (!primary || primaryLocked) return;
+    if (!primary || primaryLocked || opacityBypassed) return;
     const next = Math.max(0, Math.min(100, Math.round(value)));
     const patch = setPropertyValueAt(primary, 'opacity', next / 100, timeBase);
     onCommand({ type: 'layer.patch', pageId: page.id, layerId: primary.id, patch });
@@ -720,15 +727,27 @@ export function LayersPanel({
   }
   function toggleToolbarLock() {
     if (!ids.length) return;
-    const shouldLock = ids.some((id) => {
+    // Exclude track-locked rows without a layer lock so a mixed selection can
+    // still unlock its layer-locked members instead of deadlocking.
+    const actionable = ids.filter((id) => {
       const item = layerById(id);
-      return Boolean(item) && !item!.locked;
+      return Boolean(item && (!trackLocked(item) || item.locked));
     });
+    const shouldLock =
+      actionable.length > 0
+        ? actionable.some((id) => {
+            const item = layerById(id);
+            return Boolean(item) && !item!.locked;
+          })
+        : true;
     setLocked(ids, shouldLock);
   }
   const toolbar = primary ? (
     <>
-      <label className="ps-layer-opacity-field" title="不透明度">
+      <label
+        className="ps-layer-opacity-field"
+        title={opacityBypassed ? '不透明度已在效果控件中停用' : '不透明度'}
+      >
         <span>不透明度</span>
         <input
           type="number"
@@ -739,7 +758,7 @@ export function LayersPanel({
           aria-label="不透明度"
           key={`${primary.id}:${Math.round(opacity)}`}
           defaultValue={Math.round(opacity)}
-          disabled={primaryLocked}
+          disabled={primaryLocked || opacityBypassed}
           onKeyDown={(event) => {
             event.stopPropagation();
             if (event.key === 'Enter') event.currentTarget.blur();

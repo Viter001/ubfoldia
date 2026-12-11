@@ -1,6 +1,7 @@
 import type { Layer } from './project';
 import { computeLayerFrame, type Rect2D } from './canvas-geometry';
 import { sampleLayerEffects, setPropertyValueAt } from './effects';
+import { layoutPageText } from './text-style';
 
 /**
  * Pure static-arrangement maths shared by the 「图层」 panel toolbar and the
@@ -284,12 +285,36 @@ export function fitLayerPatches(
   const updates: LayerArrangementUpdate[] = [];
   for (const layer of layers) {
     const aabb = layerVisualAabb(layer, pageTime);
-    const width = round2(Math.min(MAX_SIZE, Math.max(1, layer.width * factor)));
-    const height = round2(Math.min(MAX_SIZE, Math.max(1, layer.height * factor)));
+    let width = round2(Math.min(MAX_SIZE, Math.max(1, layer.width * factor)));
+    let height = round2(Math.min(MAX_SIZE, Math.max(1, layer.height * factor)));
     if (width <= 0 || height <= 0) return [];
+    let fontPatch: Partial<Layer> = {};
+    if (layer.type === 'text' && layer.textStyle?.frameMode === 'point') {
+      // Point text renders at its natural measured height rather than stretching
+      // to layer.height, so scale fontSize with the fit factor and re-measure
+      // the natural box before centering.
+      const nextFontSize = round2(Math.min(500, Math.max(1, layer.fontSize * factor)));
+      const layout = layoutPageText({
+        text: layer.text ?? '',
+        fontSize: nextFontSize,
+        align: layer.align,
+        width,
+        style: layer.textStyle,
+      });
+      height = round2(Math.min(MAX_SIZE, Math.max(1, layout.minHeight)));
+      if (layer.textStyle.writingMode === 'vertical') {
+        width = round2(Math.min(MAX_SIZE, Math.max(width, layout.contentWidth)));
+      }
+      if (Math.abs(nextFontSize - layer.fontSize) > EPSILON) {
+        fontPatch = { fontSize: nextFontSize };
+      }
+    }
     const targetX = centerX + factor * (aabb.x + aabb.width / 2 - unionCenterX);
     const targetY = centerY + factor * (aabb.y + aabb.height / 2 - unionCenterY);
-    const patch = resizedPatch(layer, width, height, targetX, targetY, pageTime);
+    const patch = {
+      ...fontPatch,
+      ...resizedPatch(layer, width, height, targetX, targetY, pageTime),
+    };
     if (Object.keys(patch).length) updates.push({ layerId: layer.id, patch });
   }
   return updates;

@@ -21,7 +21,7 @@ import {
   type LayerAnimationPhase,
   type LayerAnimationWindow,
 } from '../core/layer-animation';
-import { layerPlaybackEnd, pagePlaybackDuration } from '../core/timeline';
+import { pagePlaybackDuration } from '../core/timeline';
 import type { ClipRef } from '../core/timeline-model';
 import {
   DEFAULT_CLIP_SECONDS,
@@ -76,6 +76,7 @@ import {
   RANGE_BAR_HEIGHT,
   roundTime,
   RULER_HEIGHT,
+  timelineExtent,
   trackLabel,
 } from './timeline-scale';
 import {
@@ -824,6 +825,12 @@ export function PageTimeline({
       kind === 'layer'
         ? page.objectTracks.find((item) => item.id === trackId)
         : page.audioTracks.find((item) => item.id === trackId);
+    if (kind === 'layer' && (clip as Layer).locked) {
+      event.preventDefault();
+      event.stopPropagation();
+      setNotice('图层「' + (clip as Layer).name + '」已锁定，先解锁再移动或裁剪');
+      return;
+    }
     if (track?.locked) {
       event.preventDefault();
       event.stopPropagation();
@@ -1168,6 +1175,7 @@ export function PageTimeline({
       onClipPointerDown(event, 'layer', layer.id, 'move');
       return;
     }
+    if (activeTool === 'razor' || activeTool === 'slip') return;
     event.preventDefault();
     event.stopPropagation();
     if (!selectedRefs.some((ref) => ref.kind === 'layer' && ref.id === layer.id))
@@ -1283,11 +1291,19 @@ export function PageTimeline({
     onCommand({ type: 'track.reorder', pageId: page.id, group, trackId, toIndex });
   }
 
+  function lockReasonForRef(ref: ClipRef): string {
+    if (ref.kind === 'layer') {
+      const layer = page.layers.find((item) => item.id === ref.id);
+      if (layer?.locked) return '图层已锁定：' + layer.name;
+    }
+    return '所在轨道已锁定：' + trackLabelOf(ref);
+  }
+
   function deleteSelection(refs = expandGroups(selectedRefs), cut = false) {
     if (!refs.length) return;
     const locked = refs.find((ref) => clipLocked(page, ref));
     if (locked) {
-      setNotice('所在轨道已锁定：' + trackLabelOf(locked));
+      setNotice(lockReasonForRef(locked));
       return;
     }
     if (cut) {
@@ -1376,6 +1392,10 @@ export function PageTimeline({
     if (selection?.kind === 'layer') {
       const layer = page.layers.find((item) => item.id === selection.id);
       if (!layer) return;
+      if (layer.locked) {
+        setNotice('图层「' + layer.name + '」已锁定');
+        return;
+      }
       const objectIndex = page.objectTracks.findIndex((track) => track.id === layer.trackId);
       if (page.objectTracks[objectIndex]?.locked) {
         setNotice(trackLabel(page.objectTracks.length, objectIndex) + ' 已锁定');
@@ -1561,7 +1581,13 @@ export function PageTimeline({
     if (gesture.mode === 'move' && refs.length > 1) {
       const locked = refs.find((ref) => clipLocked(page, ref));
       if (locked) {
-        setNotice('所选内容包含锁定轨道（' + trackLabelOf(locked) + '），无法整体移动');
+        const lockedLayer =
+          locked.kind === 'layer' ? page.layers.find((item) => item.id === locked.id) : undefined;
+        setNotice(
+          lockedLayer?.locked
+            ? '所选内容包含锁定图层（' + lockedLayer.name + '），无法整体移动'
+            : '所选内容包含锁定轨道（' + trackLabelOf(locked) + '），无法整体移动',
+        );
         return;
       }
       const sourceTracks = gesture.kind === 'layer' ? page.objectTracks : page.audioTracks;
@@ -1663,6 +1689,10 @@ export function PageTimeline({
     if (kind === 'layer') {
       const layer = page.layers.find((item) => item.id === id);
       if (!layer) return;
+      if (layer.locked) {
+        locked('图层「' + layer.name + '」已锁定，先解锁再移动或裁剪');
+        return;
+      }
       const track = page.objectTracks.find((item) => item.id === layer.trackId);
       if (track?.locked) {
         const index = page.objectTracks.findIndex((item) => item.id === layer.trackId);
@@ -1999,7 +2029,19 @@ export function PageTimeline({
     );
     if (clicked && refs.length) {
       const lock = refs.some((ref) => clipLocked(page, ref));
-      const grouped = refs.some((ref) => clipGroupId(page, ref));
+      const layerLockedInSelection = refs.some(
+        (ref) =>
+          ref.kind === 'layer' && Boolean(page.layers.find((item) => item.id === ref.id)?.locked),
+      );
+      const selectedGroupIds = new Set(
+        refs.map((ref) => clipGroupId(page, ref)).filter((id): id is string => Boolean(id)),
+      );
+      const groupHasLayerLock =
+        layerLockedInSelection ||
+        page.layers.some((item) =>
+          Boolean(item.groupId && selectedGroupIds.has(item.groupId) && item.locked),
+        );
+      const grouped = selectedGroupIds.size > 0;
       const enabled = refs.some((ref) => findClip(page, ref)?.enabled === false);
       actions.push({
         label: '剪切',
@@ -2025,16 +2067,19 @@ export function PageTimeline({
       });
       actions.push({
         label: enabled ? '启用' : '停用',
+        disabled: layerLockedInSelection,
         run: () => onCommand({ type: 'clips.setEnabled', pageId: page.id, clips: refs, enabled }),
       });
       if (refs.length >= 2 && !grouped)
         actions.push({
           label: '编组',
+          disabled: layerLockedInSelection,
           run: () => onCommand({ type: 'clips.group', pageId: page.id, clips: refs }),
         });
       if (grouped)
         actions.push({
           label: '取消编组',
+          disabled: groupHasLayerLock,
           run: () => onCommand({ type: 'clips.ungroup', pageId: page.id, clips: refs }),
         });
       const singleLayer =
@@ -2392,18 +2437,13 @@ export function PageTimeline({
                       const active =
                         draft?.kind === 'layer' && draft.id === layer.id ? draft : null;
                       const start = active ? active.start : layer.appearAt;
-                      const end = active ? active.end : layerClipEnd(page, layer, duration);
-                      const left = (start - view.start) * cssPx;
-                      const clipWidth = Math.max(12, (end - start) * cssPx);
-                      const selected = selectedRefs.some(
-                        (ref) => ref.kind === 'layer' && ref.id === layer.id,
-                      );
-                      const keyframeTimes = listLayerKeyframeTimes(layer);
+                      const baseEnd = active ? active.end : layerClipEnd(page, layer, duration);
                       const baseAnimationLayer = active
                         ? {
                             ...layer,
                             appearAt: start,
-                            duration: layer.duration === null ? null : Math.max(0.05, end - start),
+                            duration:
+                              layer.duration === null ? null : Math.max(0.05, baseEnd - start),
                           }
                         : layer;
                       const animationLayer =
@@ -2414,10 +2454,31 @@ export function PageTimeline({
                               animationDraft.duration,
                             )
                           : baseAnimationLayer;
-                      const effectivePageDuration =
+                      const draftedPage =
                         animationDraft?.layerId === layer.id && layer.duration === null
-                          ? Math.max(pageDuration, layerPlaybackEnd(animationLayer))
-                          : pageDuration;
+                          ? {
+                              ...page,
+                              layers: page.layers.map((item) =>
+                                item.id === layer.id ? animationLayer : item,
+                              ),
+                            }
+                          : null;
+                      const effectivePageDuration = draftedPage
+                        ? pagePlaybackDuration(project, draftedPage)
+                        : pageDuration;
+                      const end = draftedPage
+                        ? layerClipEnd(
+                            draftedPage,
+                            animationLayer,
+                            timelineExtent(project, draftedPage),
+                          )
+                        : baseEnd;
+                      const left = (start - view.start) * cssPx;
+                      const clipWidth = Math.max(12, (end - start) * cssPx);
+                      const selected = selectedRefs.some(
+                        (ref) => ref.kind === 'layer' && ref.id === layer.id,
+                      );
+                      const keyframeTimes = listLayerKeyframeTimes(layer);
                       const animationMarks = layerAnimationSegments({
                         layer: animationLayer,
                         pageDuration: effectivePageDuration,
@@ -2436,7 +2497,7 @@ export function PageTimeline({
                               (selected ? ' selected' : '') +
                               (track.visible ? '' : ' muted') +
                               (layer.enabled === false ? ' disabled' : '') +
-                              (track.locked ? ' locked' : '')
+                              (animationLocked ? ' locked' : '')
                             }
                             data-testid="timeline-object-clip"
                             data-layer-id={layer.id}

@@ -24,6 +24,7 @@ import {
   snapThresholdPage,
   solveAnimatedScale,
   solveCropDrag,
+  solvePinnedResizeOrigin,
   solvePivotDrag,
   solvePointSnap,
   solvePositionSnap,
@@ -1132,4 +1133,41 @@ test('computeRotationHandlePage stays outside a flipY layer and resize snap span
   assert.equal(resized.guides.length, 1);
   assert.ok(resized.guides[0].from <= 200);
   assert.ok(resized.guides[0].to >= 500);
+});
+
+test('solvePinnedResizeOrigin keeps opposite anchor pinned under rotation, flipY and scale', () => {
+  const layer = makeLayer({
+    x: 200,
+    y: 150,
+    width: 240,
+    height: 80,
+    flipY: true,
+    pivot: { x: 0.5, y: 0.5 },
+    motion: {
+      delay: 0,
+      duration: 2,
+      staticAngle: 35,
+      staticScale: 1.5,
+      rotation: [],
+      translate: [],
+      scale: [],
+    },
+  });
+  const before = computeLayerFrame(layer, 0);
+  for (const [handle, anchorKey] of [
+    ['n', 's'],
+    ['nw', 'se'],
+    ['ne', 'sw'],
+    ['s', 'n'],
+  ] as const) {
+    const nextW = 160;
+    const nextH = 140;
+    const origin = solvePinnedResizeOrigin(layer, 0, handle, nextW, nextH);
+    const after = computeLayerFrame(
+      { ...layer, x: origin.x, y: origin.y, width: nextW, height: nextH },
+      0,
+    );
+    near(after.handles[anchorKey].x, before.handles[anchorKey].x, 0.05);
+    near(after.handles[anchorKey].y, before.handles[anchorKey].y, 0.05);
+  }
 });

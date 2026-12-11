@@ -29,6 +29,7 @@ import {
 } from '../src/core/effects.ts';
 import { captureClipboard } from '../src/core/timeline-clipboard.ts';
 import { buildExportWork } from '../src/core/export-work.ts';
+import { sampleMotion, setMotionTranslationAt } from '../src/core/timeline.ts';
 
 function makeLayer(patch: Partial<Layer> = {}): Layer {
   return {
@@ -549,4 +550,14 @@ test('clipboard capture and paste keep the spatial handles', () => {
   const pasted = page().layers.find((item) => item.id !== layerId)!;
   assert.deepEqual(pasted.motion!.translate, ARCH_KEYS);
   nearPoint(sampleLayerEffects(pasted, 9), { x: 100, y: 150 }, 1e-6);
+});
+
+test('core/timeline sampleMotion honors spatial bezier handles and setMotionTranslationAt preserves them', () => {
+  const motion = makeMotion(ARCH_KEYS);
+  const mid = sampleMotion(motion, 1);
+  nearPoint({ x: mid.x, y: mid.y }, { x: 100, y: 150 }, 1e-6);
+  const updated = setMotionTranslationAt(motion, 0, 12, 24);
+  assert.deepEqual(updated.translate[0].outHandle, ARCH_KEYS[0].outHandle);
+  assert.equal(updated.translate[0].x, 12);
+  assert.equal(updated.translate[0].y, 24);
 });

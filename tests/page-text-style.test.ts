@@ -869,4 +869,14 @@ test('vertical alignment shifts column y and vertical point text never drops col
   assert.equal(point.truncated, false);
   for (const col of point.columns)
     assert.ok(col.x >= 0, `column x must stay non-negative: ${col.x}`);
+
+  // Empty or newline-only vertical point text retains at least one lineHeight instead of collapsing to 0/1px.
+  const emptyVertical = layoutPageText({
+    text: '',
+    fontSize: 40,
+    width: 120,
+    style: { writingMode: 'vertical', frameMode: 'point' },
+    measure,
+  });
+  assert.ok(emptyVertical.minHeight >= 40 * 1.45 - 0.01);
 });

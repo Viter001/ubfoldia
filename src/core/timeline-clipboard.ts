@@ -59,6 +59,7 @@ export type PasteRefusal =
   | 'PAGE_MISMATCH'
   | 'INVALID_TRACK'
   | 'LOCKED_TRACK'
+  | 'LOCKED_LAYER'
   | 'CLIP_OVERLAP'
   | 'TIME_LIMIT';
 
@@ -282,9 +283,15 @@ export function planClipboardPaste(
     }
   }
 
-  for (const move of moves.values())
+  for (const move of moves.values()) {
+    if (move.kind === 'layer') {
+      const layer = page.layers.find((item) => item.id === move.id);
+      if (layer?.locked)
+        return { ok: false, reason: 'LOCKED_LAYER', trackId: move.trackId, trackName: layer.name };
+    }
     if (move.start > PAGE_TIME_LIMIT + TIME_EPSILON)
       return refuse('TIME_LIMIT', undefined, move.trackId);
+  }
 
   const clips: PasteSlot[] = clipboard.entries.map((entry) => {
     const startAt = roundMilliseconds(playhead + entry.offset);

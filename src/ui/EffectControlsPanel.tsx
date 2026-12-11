@@ -581,6 +581,7 @@ export function EffectControlsPanel({
         rightWidth={rightWidth}
         pxPerSecond={pxPerSecond}
         bypassed={bypassed}
+        locked={locked}
         selectedKeys={selectedKeys}
         allSnapTimes={snapTimesForGraph}
         timeToX={timeToX}
@@ -600,7 +601,7 @@ export function EffectControlsPanel({
   }
 
   function handleStopwatch(property: AnimatableProperty) {
-    if (!layer || layer.locked) return;
+    if (!layer || locked) return;
     const keys = allLaneKeys[property];
     const isAnimated =
       property === 'position'
@@ -796,7 +797,7 @@ export function EffectControlsPanel({
 
     nextItems = alreadySelected ? selectedKeys : [clickedItem];
     if (!alreadySelected) setSelectedKeys(nextItems);
-    if (layer.locked) return;
+    if (locked) return;
 
     const win = event.currentTarget.ownerDocument.defaultView ?? window;
     const startX = event.clientX;
@@ -977,7 +978,7 @@ export function EffectControlsPanel({
       {
         id: 'effects.delete',
         run: () => {
-          if (!layer || !selectedKeys.length) return false;
+          if (!layer || locked || !selectedKeys.length) return false;
           patchLayer(deleteKeyframes(layer, selectedKeys));
           setSelectedKeys([]);
           return true;
@@ -986,7 +987,7 @@ export function EffectControlsPanel({
       {
         id: 'effects.move',
         run: () => {
-          if (!layer || !selectedKeys.length) return false;
+          if (!layer || locked || !selectedKeys.length) return false;
           const step = event.shiftKey ? 0.1 : 0.01;
           const delta = event.key === 'ArrowRight' ? step : -step;
           const patch = moveKeyframes(layer, selectedKeys, delta);
@@ -1082,6 +1083,7 @@ export function EffectControlsPanel({
         <button
           type="button"
           className={'effects-icon-btn effects-kf-toggle' + (atCurrent ? ' active' : '')}
+          disabled={locked}
           aria-label={`添加或移除${PROPERTY_LABELS[property]}关键帧`}
           aria-pressed={atCurrent}
           data-testid={`kf-toggle-${property}`}
@@ -1103,6 +1105,7 @@ export function EffectControlsPanel({
         <button
           type="button"
           className="effects-icon-btn"
+          disabled={locked}
           aria-label={`重置${PROPERTY_LABELS[property]}`}
           title={`重置${PROPERTY_LABELS[property]}`}
           onClick={() => patchLayer(resetEffectProperty(layer, property))}
@@ -1118,6 +1121,7 @@ export function EffectControlsPanel({
       <button
         type="button"
         className={'effects-stopwatch' + (active ? ' active' : '')}
+        disabled={locked}
         aria-label={`${PROPERTY_LABELS[property]}关键帧动画`}
         aria-pressed={active}
         data-testid={`stopwatch-${property}`}
@@ -1422,6 +1426,7 @@ export function EffectControlsPanel({
               type="checkbox"
               className="effects-bypass"
               aria-label="启用运动"
+              disabled={locked}
               checked={motionChecked}
               onChange={(event) => {
                 const enabled = event.target.checked;
@@ -1441,6 +1446,7 @@ export function EffectControlsPanel({
               <button
                 type="button"
                 className="effects-icon-btn"
+                disabled={locked}
                 aria-label="重置运动"
                 title="重置全部运动参数"
                 onClick={() => patchLayer(resetEffectGroup(layer, 'motion'))}
@@ -1473,6 +1479,7 @@ export function EffectControlsPanel({
                     value={layer.x + sampled.x}
                     step={1}
                     decimals={1}
+                    disabled={locked}
                     testId="effect-position-x"
                     onCommit={(nextX) =>
                       patchLayer(
@@ -1491,6 +1498,7 @@ export function EffectControlsPanel({
                     value={layer.y + sampled.y}
                     step={1}
                     decimals={1}
+                    disabled={locked}
                     testId="effect-position-y"
                     onCommit={(nextY) =>
                       patchLayer(
@@ -1530,6 +1538,7 @@ export function EffectControlsPanel({
                       max={10000}
                       step={1}
                       decimals={1}
+                      disabled={locked}
                       testId="effect-scale"
                       onCommit={(nextPct) =>
                         patchLayer(setPropertyValueAt(layer, 'scale', { x: nextPct / 100 }, time))
@@ -1546,6 +1555,7 @@ export function EffectControlsPanel({
                         max={10000}
                         step={1}
                         decimals={1}
+                        disabled={locked}
                         testId="effect-scale-x"
                         onCommit={(nextPct) =>
                           patchLayer(
@@ -1567,6 +1577,7 @@ export function EffectControlsPanel({
                         max={10000}
                         step={1}
                         decimals={1}
+                        disabled={locked}
                         testId="effect-scale-y"
                         onCommit={(nextPct) =>
                           patchLayer(
@@ -1598,6 +1609,7 @@ export function EffectControlsPanel({
                   <input
                     type="checkbox"
                     data-testid="effects-uniform-scale"
+                    disabled={locked}
                     checked={uniformScale}
                     onChange={(event) => {
                       const nextUniform = event.target.checked;
@@ -1644,6 +1656,7 @@ export function EffectControlsPanel({
                     max={3600}
                     step={1}
                     decimals={1}
+                    disabled={locked}
                     testId="effect-rotation"
                     onCommit={(nextAngle) =>
                       patchLayer(setPropertyValueAt(layer, 'rotation', nextAngle, time))
@@ -1674,6 +1687,7 @@ export function EffectControlsPanel({
                     max={100}
                     step={1}
                     decimals={1}
+                    disabled={locked}
                     testId="effect-pivot-x"
                     onCommit={(nextPct) =>
                       patchLayer({ pivot: { x: clamp(nextPct / 100, 0, 1), y: pivot.y } })
@@ -1688,6 +1702,7 @@ export function EffectControlsPanel({
                     max={100}
                     step={1}
                     decimals={1}
+                    disabled={locked}
                     testId="effect-pivot-y"
                     onCommit={(nextPct) =>
                       patchLayer({ pivot: { x: pivot.x, y: clamp(nextPct / 100, 0, 1) } })
@@ -1698,6 +1713,7 @@ export function EffectControlsPanel({
                   <button
                     type="button"
                     className="effects-icon-btn"
+                    disabled={locked}
                     aria-label="重置锚点"
                     title="重置锚点为 50%, 50%"
                     onClick={() => patchLayer(resetEffectProperty(layer, 'pivot'))}
@@ -1729,6 +1745,7 @@ export function EffectControlsPanel({
                   type="checkbox"
                   className="effects-bypass"
                   aria-label="启用裁剪"
+                  disabled={locked}
                   checked={cropChecked}
                   onChange={(event) =>
                     patchLayer({ crop: { ...layer.crop!, enabled: event.target.checked } })
@@ -1740,6 +1757,7 @@ export function EffectControlsPanel({
                   <button
                     type="button"
                     className="effects-icon-btn"
+                    disabled={locked}
                     aria-label="重置裁剪"
                     title="重置四边裁剪为 0%"
                     onClick={() => patchLayer(resetEffectGroup(layer, 'crop'))}
@@ -1749,6 +1767,7 @@ export function EffectControlsPanel({
                   <button
                     type="button"
                     className="effects-icon-btn danger"
+                    disabled={locked}
                     aria-label="移除裁剪"
                     title="移除裁剪效果"
                     onClick={() => patchLayer({ crop: null })}
@@ -1786,6 +1805,7 @@ export function EffectControlsPanel({
                         max={99.9}
                         step={0.5}
                         decimals={1}
+                        disabled={locked}
                         testId={`effect-crop-${edge}`}
                         onCommit={(nextVal) =>
                           patchLayer({
@@ -1820,6 +1840,7 @@ export function EffectControlsPanel({
               type="checkbox"
               className="effects-bypass"
               aria-label="启用不透明度"
+              disabled={locked}
               checked={opacityChecked}
               onChange={(event) => {
                 const enabled = event.target.checked;
@@ -1833,6 +1854,7 @@ export function EffectControlsPanel({
               <button
                 type="button"
                 className="effects-icon-btn"
+                disabled={locked}
                 aria-label="重置不透明度"
                 title="重置不透明度为 100%"
                 onClick={() => patchLayer(resetEffectGroup(layer, 'opacity'))}
@@ -1866,6 +1888,7 @@ export function EffectControlsPanel({
                     max={100}
                     step={1}
                     decimals={1}
+                    disabled={locked}
                     testId="effect-opacity"
                     onCommit={(nextPct) =>
                       patchLayer(setPropertyValueAt(layer, 'opacity', nextPct / 100, time))
@@ -2054,6 +2077,7 @@ export function EffectControlsPanel({
                 key={option.value}
                 type="button"
                 role="menuitem"
+                disabled={locked}
                 data-easing-action={option.value}
                 onClick={() => {
                   patchLayer(setKeyframesEasing(layer, contextItems, option.value));
@@ -2081,6 +2105,7 @@ export function EffectControlsPanel({
               type="button"
               role="menuitem"
               className="danger"
+              disabled={locked}
               onClick={() => {
                 patchLayer(deleteKeyframes(layer, contextItems));
                 setSelectedKeys([]);

@@ -350,6 +350,30 @@ export function gridLinePositions(
 }
 
 /**
+ * Effective grid spacing shared by both the rendered overlay and grid snapping:
+ * at low zoom, double by powers of 2 until adjacent lines stay >= 6 screen px
+ * apart so layers only ever snap to visible grid lines.
+ */
+export function effectiveGridStep(
+  size: number,
+  effectiveScale: number,
+  pageWidth: number,
+  pageHeight: number,
+): number {
+  const rawSize = finiteNumber(size);
+  if (rawSize === null || rawSize <= 0) return 0;
+  const base = Math.round(clamp(rawSize, MIN_GRID_SIZE, MAX_GRID_SIZE));
+  const scale = finiteNumber(effectiveScale);
+  if (scale === null || scale <= 0) return base;
+  const limit = Math.max(guideSpan(pageWidth, 0), guideSpan(pageHeight, 0));
+  let step = base;
+  while (step > 0 && step * scale < 6 && step < limit) {
+    step *= 2;
+  }
+  return step;
+}
+
+/**
  * Pick the ruler tier (10/25/50/100/200) whose logical step still leaves at
  * least `minScreenPx` between numbered ticks at the given zoom.
  */

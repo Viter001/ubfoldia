@@ -1,5 +1,6 @@
 import type { KeyframeEasing, Layer, Motion, Page, Project, Track } from './project';
 import { evaluateEasing } from './effects';
+import { sampleSpatialSegment } from './spatial-motion';
 import {
   audioClipPlayable,
   layerEffectEnd,
@@ -73,6 +74,31 @@ function sampleKeyframes<K extends { at: number; easing?: KeyframeEasing }, V>(
   return read(last);
 }
 
+function sampleTranslationKeyframes(
+  keys: Motion['translate'],
+  at: number,
+): { x: number; y: number } | undefined {
+  if (!keys.length) return undefined;
+  if (at <= keys[0].at) return { x: keys[0].x, y: keys[0].y };
+  const last = keys[keys.length - 1];
+  if (at >= last.at) return { x: last.x, y: last.y };
+  for (let i = 0; i < keys.length - 1; i += 1) {
+    const left = keys[i];
+    const right = keys[i + 1];
+    if (at < left.at || at > right.at) continue;
+    const span = right.at - left.at;
+    const progress = span > 0 ? (at - left.at) / span : 1;
+    const eased = evaluateEasing(left.easing, progress, left.bezier);
+    return (
+      sampleSpatialSegment(left, right, eased) ?? {
+        x: left.x + (right.x - left.x) * eased,
+        y: left.y + (right.y - left.y) * eased,
+      }
+    );
+  }
+  return { x: last.x, y: last.y };
+}
+
 /**
  * Samples the delayed motion window, where `elapsed` is measured from the
  * moment the layer appears. Before delay the layer keeps its base pose; after
@@ -91,12 +117,7 @@ export function sampleMotion(motion: Motion | null | undefined, elapsed: number)
       (key) => key.angle,
       (from, to, t) => from + (to - from) * t,
     ) ?? 0;
-  const translation = sampleKeyframes(
-    motion.translate,
-    local,
-    (key) => ({ x: key.x, y: key.y }),
-    (from, to, t) => ({ x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t }),
-  ) ?? { x: 0, y: 0 };
+  const translation = sampleTranslationKeyframes(motion.translate, local) ?? { x: 0, y: 0 };
   const scale =
     sampleKeyframes(
       motion.scale,
@@ -130,14 +151,14 @@ function upsertMotionKeyframe<K extends { at: number }>(
   keys: readonly K[],
   motion: Motion,
   localAt: number,
-  create: (at: number) => K,
+  create: (at: number, existing?: K) => K,
 ): K[] {
   const clamped = Math.max(0, Math.min(motion.duration, Number.isFinite(localAt) ? localAt : 0));
   const at = Math.min(motion.duration, roundMilliseconds(clamped));
   const target = toMilliseconds(at);
   const next = keys.map((key) => ({ ...key }));
   const index = next.findIndex((key) => toMilliseconds(key.at) === target);
-  if (index >= 0) next[index] = create(at);
+  if (index >= 0) next[index] = create(at, next[index]);
   else if (next.length < 64) next.push(create(at));
   else {
     let nearest = 0;
@@ -148,7 +169,7 @@ function upsertMotionKeyframe<K extends { at: number }>(
           next[position].at < next[nearest].at)
       )
         nearest = position;
-    next[nearest] = create(at);
+    next[nearest] = create(at, next[nearest]);
   }
   next.sort((left, right) => left.at - right.at);
   return next;
@@ -162,7 +183,9 @@ export function setMotionTranslationAt(
 ): Motion {
   return {
     ...motion,
-    translate: upsertMotionKeyframe(motion.translate, motion, localAt, (at) => ({ at, x, y })),
+    translate: upsertMotionKeyframe(motion.translate, motion, localAt, (at, existing) =>
+      existing ? { ...existing, at, x, y } : { at, x, y },
+    ),
   };
 }
 

@@ -54,7 +54,8 @@ export function forwardSelection(
   for (const layer of page.layers) {
     if (scoped && (scoped.kind !== 'layer' || layer.trackId !== scoped.id)) continue;
     if (layerClipEnd(page, layer, extent) <= at) continue;
-    if (page.objectTracks.find((track) => track.id === layer.trackId)?.locked) continue;
+    if (layer.locked || page.objectTracks.find((track) => track.id === layer.trackId)?.locked)
+      continue;
     hits.push({ kind: 'layer', id: layer.id });
   }
   for (const clip of page.audioClips) {

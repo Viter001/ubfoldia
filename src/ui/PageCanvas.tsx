@@ -29,6 +29,7 @@ import {
   solveAnimatedScale,
   solveCropDrag,
   solvePivotDrag,
+  solvePinnedResizeOrigin,
   solvePointSnap,
   solvePositionSnap,
   solveRotationDrag,
@@ -57,6 +58,7 @@ import { assetURL } from './api';
 import {
   addCanvasGuide,
   centerCanvasGuides,
+  effectiveGridStep,
   loadCanvasGuidePreferences,
   loadCanvasGuides,
   MAX_GUIDES_PER_PAGE,
@@ -692,7 +694,7 @@ export function PageCanvas({
   const anchorEligible = Boolean(selectedOriginal && selectedVisible && !isSelectedLocked);
   // Crop and pivot are views of the same single activeTool state; no local copy exists.
   const cropMode = tool === 'crop' && cropEligible;
-  const anchorMode = tool === 'pivot';
+  const anchorMode = tool === 'pivot' && anchorEligible;
 
   // M3.3-C: the pen/shape tools read the single PageWorkspace tool state. P and
   // U temporarily force the path overlay on (the per-page toggle stays the V
@@ -837,10 +839,20 @@ export function PageCanvas({
 
   /** Snap targets for the current canvas drag; guides/grid respect visibility. */
   function canvasSnapTargetsFor(excludeLayerId: string, excludeLayerIds?: readonly string[]) {
+    const grid = gridSnapForCanvas
+      ? {
+          size: effectiveGridStep(
+            gridSnapForCanvas.size,
+            view.effectiveScale,
+            project.width,
+            project.height,
+          ),
+        }
+      : null;
     return collectSnapTargets(page, project.width, project.height, excludeLayerId, playback.time, {
       excludeLayerIds,
       guides: visibleGuideLines,
-      grid: gridSnapForCanvas,
+      grid,
     });
   }
 
@@ -1652,11 +1664,12 @@ export function PageCanvas({
         if (
           startLayer.type === 'text' &&
           startLayer.textStyle?.frameMode === 'point' &&
-          (handle === 'n' || handle === 'nw' || handle === 'ne') &&
-          patch.height !== undefined
+          (patch.width !== result.patch.width || patch.height !== result.patch.height)
         ) {
-          const bottom = startLayer.y + startLayer.height;
-          patch = { ...patch, y: Math.round((bottom - patch.height) * 100) / 100 };
+          const finalW = patch.width ?? startLayer.width;
+          const finalH = patch.height ?? startLayer.height;
+          const origin = solvePinnedResizeOrigin(startLayer, playback.time, handle, finalW, finalH);
+          patch = { ...patch, x: origin.x, y: origin.y };
         }
         latestPatch = patch;
         setDrafts([{ id: startLayer.id, patch }]);
@@ -1964,7 +1977,14 @@ export function PageCanvas({
     const startClientX = event.clientX;
     const startClientY = event.clientY;
     const rawAnchor = pointerToPage(startClientX, startClientY);
-    const anchor = event.altKey ? rawAnchor : snapTextOrigin(rawAnchor);
+    const anchor =
+      snapEnabled && !event.altKey && (visibleGuideLines.length || gridSnapForCanvas)
+        ? solvePointSnap(
+            rawAnchor,
+            canvasSnapTargetsFor(layer.id),
+            snapThresholdPage(view.effectiveScale),
+          ).point
+        : rawAnchor;
     let moved = false;
     let latest: Motion | null = null;
 

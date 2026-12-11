@@ -378,3 +378,26 @@ test('fitLayerPatches is idempotent on rotated layers and distributeLayerPatches
     assert.ok(next.x >= 0 && next.x + next.width <= 500);
   }
 });
+
+test('fitLayerPatches scales fontSize and keeps natural height in sync for point text', () => {
+  const pointText = makeLayer({
+    id: 'pt-text',
+    type: 'text',
+    text: '林间来信',
+    fontSize: 40,
+    x: 100,
+    y: 100,
+    width: 200,
+    height: 58,
+    textStyle: { writingMode: 'horizontal', frameMode: 'point' },
+  });
+  const updates = fitLayerPatches([pointText], 'contain', PAGE_WIDTH, PAGE_HEIGHT, 0);
+  assert.equal(updates.length, 1);
+  const patch = updates[0].patch;
+  assert.ok((patch.fontSize ?? 0) > pointText.fontSize, 'fontSize scales with contain factor');
+  // Natural single-line height tracks the scaled fontSize (1.5 * fontSize) rather than staying at 58 or stretching to 720.
+  assert.ok(
+    Math.abs((patch.height ?? 0) - (patch.fontSize ?? 0) * 1.5) < 4,
+    `point-text height ${patch.height} should track scaled fontSize ${patch.fontSize}`,
+  );
+});

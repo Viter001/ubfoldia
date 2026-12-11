@@ -152,6 +152,8 @@ export function PageWorkspace({
   pivotEligibleRef.current = Boolean(
     layer &&
     layer.enabled !== false &&
+    layer.visible !== false &&
+    layer.locked !== true &&
     (activeLayerTrack ? activeLayerTrack.visible !== false : true) &&
     activeLayerTrack?.locked !== true &&
     time >= layer.appearAt &&

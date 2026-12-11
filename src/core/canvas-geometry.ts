@@ -764,6 +764,39 @@ const HANDLE_ANCHORS: Record<ResizeHandleId, Point2D> = {
   w: { x: 1, y: 0.5 },
 };
 
+/**
+ * Re-solve a resized layer's `(x, y)` so the handle's opposite anchor stays
+ * fixed in page space after an external dimension override (e.g. point-text
+ * auto-height). Honors rotation, scale, `flipX`/`flipY`, and `pivot`.
+ */
+export function solvePinnedResizeOrigin(
+  layer: Layer,
+  pageTime: number,
+  handle: ResizeHandleId,
+  width: number,
+  height: number,
+): Point2D {
+  const sampled = sampleLayerEffects(layer, pageTime);
+  const anchor = HANDLE_ANCHORS[handle];
+  const anchorPage = layerLocalToPage(layer, sampled, {
+    x: anchor.x * layer.width,
+    y: anchor.y * layer.height,
+  });
+  const scaleX = sampled.scaleX * (layer.flipX ? -1 : 1);
+  const scaleY = sampled.scaleY * (layer.flipY ? -1 : 1);
+  const rad = (sampled.angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const offsetX = (anchor.x - layer.pivot.x) * width * scaleX;
+  const offsetY = (anchor.y - layer.pivot.y) * height * scaleY;
+  const rotatedX = offsetX * cos - offsetY * sin;
+  const rotatedY = offsetX * sin + offsetY * cos;
+  return {
+    x: Math.round((anchorPage.x - sampled.x - layer.pivot.x * width - rotatedX) * 100) / 100,
+    y: Math.round((anchorPage.y - sampled.y - layer.pivot.y * height - rotatedY) * 100) / 100,
+  };
+}
+
 export function solveStaticResize(
   layer: Layer,
   pageTime: number,

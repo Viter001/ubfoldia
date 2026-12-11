@@ -304,7 +304,12 @@ function directionVector(direction: LayerAnimationDirection): { x: number; y: nu
   }
 }
 
-function defaultFlyDistance(
+/**
+ * Default off-stage fly travel distance for a layer, accounting for both
+ * keyframed and static scale/rotation (when motion is enabled) and any
+ * off-stage starting offset. Shared by runtime sampling and Effects UI.
+ */
+export function defaultFlyDistance(
   layer: Layer,
   direction: LayerAnimationDirection,
   stage?: { width: number; height: number },
@@ -317,21 +322,40 @@ function defaultFlyDistance(
   );
   let maxScaleX = 1;
   let maxScaleY = 1;
-  const scales = layer.motion?.scale;
-  if (scales?.length) {
-    for (const key of scales) {
-      const sx = Math.abs(finiteNumber(key.value, 1));
-      const sy = Math.abs(finiteNumber(key.valueY ?? key.value, sx));
+  const motionActive = Boolean(layer.motion && layer.motion.enabled !== false);
+  if (motionActive && layer.motion) {
+    if (layer.motion.staticScale !== undefined) {
+      const sx = Math.abs(finiteNumber(layer.motion.staticScale, 1));
+      const sy =
+        layer.motion.uniformScale === false && layer.motion.staticScaleY !== undefined
+          ? Math.abs(finiteNumber(layer.motion.staticScaleY, sx))
+          : sx;
       maxScaleX = Math.max(maxScaleX, sx);
       maxScaleY = Math.max(maxScaleY, sy);
+    } else if (layer.motion.uniformScale === false && layer.motion.staticScaleY !== undefined) {
+      maxScaleY = Math.max(maxScaleY, Math.abs(finiteNumber(layer.motion.staticScaleY, 1)));
+    }
+    const scales = layer.motion.scale;
+    if (scales?.length) {
+      for (const key of scales) {
+        const sx = Math.abs(finiteNumber(key.value, 1));
+        const sy = Math.abs(finiteNumber(key.valueY ?? key.value, sx));
+        maxScaleX = Math.max(maxScaleX, sx);
+        maxScaleY = Math.max(maxScaleY, sy);
+      }
     }
   }
   const scaledW = Math.max(0, finiteNumber(layer.width)) * maxScaleX;
   const scaledH = Math.max(0, finiteNumber(layer.height)) * maxScaleY;
   const angles = [0];
-  if (layer.motion?.rotation?.length) {
-    for (const key of layer.motion.rotation) {
-      angles.push(finiteNumber(key.angle, 0));
+  if (motionActive && layer.motion) {
+    if (layer.motion.staticAngle !== undefined) {
+      angles.push(finiteNumber(layer.motion.staticAngle, 0));
+    }
+    if (layer.motion.rotation?.length) {
+      for (const key of layer.motion.rotation) {
+        angles.push(finiteNumber(key.angle, 0));
+      }
     }
   }
   let rotatedExtent = horizontal ? scaledW : scaledH;

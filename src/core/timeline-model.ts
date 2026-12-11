@@ -245,7 +245,10 @@ export function canDeleteTimelineTrack(
   const tracks = group === 'object' ? page.objectTracks : page.audioTracks;
   const index = tracks.findIndex((track) => track.id === trackId);
   if (index < 0) return false;
-  return !tracks[index].locked && tracks.length > 1;
+  if (tracks[index].locked || tracks.length <= 1) return false;
+  if (group === 'object' && page.layers.some((layer) => layer.trackId === trackId && layer.locked))
+    return false;
+  return true;
 }
 
 /**

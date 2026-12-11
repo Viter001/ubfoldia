@@ -6,6 +6,7 @@ import {
   centerCanvasGuides,
   compositionGuideLines,
   DEFAULT_CANVAS_GUIDE_PREFERENCES,
+  effectiveGridStep,
   gridLinePositions,
   loadCanvasGuidePreferences,
   loadCanvasGuides,
@@ -333,4 +334,10 @@ test('mergeCanvasGuides re-adds presets after a preset guide was moved and saveC
   saveCanvasGuides('p1', 'page-1', [], storage);
   assert.equal(storage.data.has(canvasGuidePageKey('p1', 'page-1')), false);
   assert.deepEqual(loadCanvasGuides('p1', 'page-1', storage), []);
+});
+
+test('effectiveGridStep doubles low-zoom grids until adjacent lines stay >= 6 screen px apart', () => {
+  assert.equal(effectiveGridStep(8, 0.5, 1280, 720), 16);
+  assert.equal(effectiveGridStep(8, 0.25, 1280, 720), 32);
+  assert.equal(effectiveGridStep(40, 0.5, 1280, 720), 40);
 });

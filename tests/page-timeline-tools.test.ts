@@ -452,3 +452,26 @@ test('the page tool union stays in sync with the shared list', () => {
   assert.equal(isPageTool('path-shape'), true);
   assert.equal(isPageTool('unregistered'), false);
 });
+
+test('forwardSelection skips ungrouped and grouped self-locked layers on unlocked tracks', () => {
+  const { service, pageId, objectTracks } = setup();
+  const unlocked = addLayer(service, pageId, 2, 2, objectTracks[0]);
+  const lockedSelf = addLayer(service, pageId, 5, 2, objectTracks[0]);
+  const groupedUnlocked = addLayer(service, pageId, 3, 2, objectTracks[1]);
+  const groupedLocked = addLayer(service, pageId, 6, 2, objectTracks[2]);
+  service.execute({
+    type: 'clips.group',
+    pageId,
+    clips: [
+      { kind: 'layer', id: groupedUnlocked },
+      { kind: 'layer', id: groupedLocked },
+    ],
+  });
+  service.execute({ type: 'layer.patch', pageId, layerId: lockedSelf, patch: { locked: true } });
+  service.execute({ type: 'layer.patch', pageId, layerId: groupedLocked, patch: { locked: true } });
+
+  const page = service.project.pages[0];
+  const result = forwardSelection(page, { at: 1, duration: 10 });
+  assert.deepEqual(result.refs, [{ kind: 'layer', id: unlocked }]);
+  assert.equal(result.blockedGroups.length, 1);
+});

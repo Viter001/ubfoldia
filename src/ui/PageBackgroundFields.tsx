@@ -131,6 +131,7 @@ export function PageBackgroundFields({
   onPatch,
 }: PageBackgroundFieldsProps) {
   const stored = page.backgroundStyle ?? null;
+  const storedMode: BackgroundMode = stored?.kind ?? 'solid';
   const [pendingMode, setPendingMode] = useState<BackgroundMode | null>(null);
   const [pendingImage, setPendingImage] = useState<{
     assetId?: string;
@@ -140,22 +141,39 @@ export function PageBackgroundFields({
   // Synchronous companion to pendingImage: the fit control must be able to
   // complete the asset write even before React has re-rendered with the draft.
   const pendingAssetRef = useRef<string | undefined>(undefined);
+  // Value signature of the page background when entering pendingMode; an
+  // external patch or Undo/Redo changes it and resets the uncommitted mode,
+  // while identical state snapshots (fresh object refs) keep the draft intact.
+  const backgroundSignature = JSON.stringify({ background: page.background, stored });
+  const pendingBaselineRef = useRef<string | null>(null);
 
   useEffect(() => {
     pendingAssetRef.current = undefined;
+    pendingBaselineRef.current = null;
     setPendingMode(null);
     setPendingImage(null);
   }, [page.id]);
 
   useEffect(() => {
-    if (pendingMode && stored?.kind === pendingMode) setPendingMode(null);
+    if (pendingMode) {
+      const baseline = pendingBaselineRef.current;
+      const externalChange = baseline !== null && baseline !== backgroundSignature;
+      if (storedMode === pendingMode || externalChange) {
+        pendingBaselineRef.current = null;
+        setPendingMode(null);
+        if (externalChange) {
+          pendingAssetRef.current = undefined;
+          setPendingImage(null);
+        }
+      }
+    }
     if (stored?.kind === 'image' && pendingAssetRef.current === stored.assetId) {
       pendingAssetRef.current = undefined;
       setPendingImage(null);
     }
-  }, [pendingMode, stored]);
+  }, [pendingMode, stored, storedMode, backgroundSignature]);
 
-  const mode: BackgroundMode = pendingMode ?? stored?.kind ?? 'solid';
+  const mode: BackgroundMode = pendingMode ?? storedMode;
   const imageAssets = useMemo(
     () => project.assets.filter((asset) => asset.kind === 'image'),
     [project.assets],
@@ -187,11 +205,12 @@ export function PageBackgroundFields({
     if (next === mode) return;
     setPendingImage(null);
     pendingAssetRef.current = undefined;
-    const storedMode: BackgroundMode = stored?.kind ?? 'solid';
     if (next === storedMode) {
+      pendingBaselineRef.current = null;
       setPendingMode(null);
       return;
     }
+    pendingBaselineRef.current = backgroundSignature;
     setPendingMode(next);
     if (next === 'solid') {
       onPatch({ backgroundStyle: { kind: 'solid', color: solidColor } });

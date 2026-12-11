@@ -20,6 +20,7 @@ import { LiveTextRenderer, type LiveTextEditorSlot } from './LiveTextRenderer';
 import { InteractionDebugger } from './InteractionDebugger';
 import { dialogueStyleFor } from '../core/dialogue';
 import {
+  AUTO_NEXT_CHAIN_LIMIT,
   dialogueBlocksAutoNext,
   isPageTransitionActive,
   pageAutoNextWait,
@@ -173,10 +174,26 @@ export function Scene({
     width: number;
     height: number;
   } | null>(null);
-  const [failed, setFailed] = useState<string[]>([]);
-  const missingIds = new Set([...(missing ?? []), ...failed]);
+  // Key load failures by resolved asset URL so Studio contentVersion refreshes
+  // retry automatically, and clear when `missing` or page/project updates.
+  const [failedUrls, setFailedUrls] = useState<string[]>([]);
+  const missingKey = (missing ?? []).join('\0');
+  useEffect(() => {
+    setFailedUrls((current) => (current.length ? [] : current));
+  }, [missingKey, project.id, page.id]);
+  const missingIds = new Set(missing ?? []);
+  const failedSet = new Set(failedUrls);
+  const assetUrlOf = (id?: string) => (id ? resolveAssetUrl(project, id) : '');
+  const markAssetFailed = (id?: string) => {
+    const url = assetUrlOf(id);
+    if (!url) return;
+    setFailedUrls((current) => (current.includes(url) ? current : [...current, url]));
+  };
   const lost = (id?: string) =>
-    !id || !project.assets.some((a) => a.id === id) || missingIds.has(id);
+    !id ||
+    !project.assets.some((a) => a.id === id) ||
+    missingIds.has(id) ||
+    failedSet.has(assetUrlOf(id));
   // 高级背景与旧底色共用同一个页面盒；图片背景缺失时只留底色，绝不输出
   // 断链 URL。颜色/渐变均来自已校验的十六进制值，不拼接原始 CSS 源。
   const paint = useMemo(() => pageBackgroundPaint(page), [page]);
@@ -265,10 +282,7 @@ export function Scene({
           draggable={false}
           alt=""
           style={{ objectFit: backgroundImage.fit, opacity: backgroundImage.opacity }}
-          onError={() => {
-            const id = backgroundImage.assetId;
-            setFailed((current) => (current.includes(id) ? current : [...current, id]));
-          }}
+          onError={() => markAssetFailed(backgroundImage.assetId)}
         />
       )}
       {page.layers.map((original) => {
@@ -366,10 +380,7 @@ export function Scene({
                       top: cropFrame.top,
                       maxWidth: 'none',
                     }}
-                    onError={() => {
-                      const id = l.assetId;
-                      if (id) setFailed((f) => (f.includes(id) ? f : [...f, id]));
-                    }}
+                    onError={() => markAssetFailed(l.assetId)}
                   />
                 </div>
               ) : (
@@ -377,10 +388,7 @@ export function Scene({
                   src={resolveAssetUrl(project, l.assetId!)}
                   draggable={false}
                   alt={l.name}
-                  onError={() => {
-                    const id = l.assetId;
-                    if (id) setFailed((f) => (f.includes(id) ? f : [...f, id]));
-                  }}
+                  onError={() => markAssetFailed(l.assetId)}
                 />
               )
             ) : editing && textEditor?.layerId === l.id ? (
@@ -496,6 +504,7 @@ export function Player({
     visitTokenRef = useRef(0),
     visitStartedAtRef = useRef(0),
     autoChainRef = useRef(0),
+    autoVisitedRef = useRef<Set<string>>(new Set([startId])),
     autoFiredRef = useRef('');
   elapsedRef.current = elapsed;
   const audioEngine = useRef<AudioPlaybackEngine | null>(null);
@@ -666,7 +675,12 @@ export function Player({
   function openPage(
     id: string,
     nextSession: InteractionSession,
-    options: { restart?: boolean; auto?: boolean; outgoing?: OutgoingSnapshot } = {},
+    options: {
+      restart?: boolean;
+      auto?: boolean;
+      rapid?: boolean;
+      outgoing?: OutgoingSnapshot;
+    } = {},
   ) {
     const target = snapshot.pages.find((p) => p.id === id);
     if (!target) return false;
@@ -676,7 +690,16 @@ export function Player({
     if (!options.restart && outgoing && isPageTransitionActive(target.transition))
       startTransition(target.transition, outgoing);
     else cancelTransition();
-    autoChainRef.current = options.auto ? autoChainRef.current + 1 : 0;
+    if (!options.auto) {
+      autoChainRef.current = 0;
+      autoVisitedRef.current = new Set([id]);
+    } else {
+      const cycle = autoVisitedRef.current.has(id);
+      autoVisitedRef.current.add(id);
+      // Only rapid/zero-wait chains and page cycles count toward the 64-step
+      // circuit breaker; legitimate timed linear stories (>64 pages) keep playing.
+      autoChainRef.current = options.rapid || cycle ? autoChainRef.current + 1 : 0;
+    }
     autoFiredRef.current = '';
     visitTokenRef.current += 1;
     setElapsed(0);
@@ -722,7 +745,11 @@ export function Player({
     applyRuntimeEffects(page, result.effects);
     if (result.pageId) {
       const automatic = trigger.kind === 'page-enter' || trigger.kind === 'timeline-marker';
-      openPage(result.pageId, result.session, { outgoing, auto: automatic });
+      const rapid =
+        trigger.kind === 'page-enter' ||
+        (trigger.kind === 'timeline-marker' && elapsedRef.current <= 0.05);
+      if (automatic && autoChainRef.current >= AUTO_NEXT_CHAIN_LIMIT) return;
+      openPage(result.pageId, result.session, { outgoing, auto: automatic, rapid });
     }
   }
   const dispatchTriggerRef = useRef(dispatchTrigger);
@@ -743,6 +770,7 @@ export function Player({
     }
     // A real reader action ends any zero-time auto-next chain.
     autoChainRef.current = 0;
+    autoVisitedRef.current = new Set([pageId]);
     const nextSession = applyMutations(
       sessionRef.current,
       definitions,
@@ -822,7 +850,8 @@ export function Player({
         chainCount: autoChainRef.current,
       });
       if (plan.kind !== 'navigate') return;
-      if (navigate(plan.exit, false, { auto: true })) autoFiredRef.current = visit;
+      if (navigate(plan.exit, false, { auto: true, rapid: wait <= 0.05 }))
+        autoFiredRef.current = visit;
     };
     const remaining = visitStartedAtRef.current + wait * 1000 - performance.now();
     timer = setTimeout(run, Math.max(0, Math.ceil(remaining)));
@@ -841,7 +870,7 @@ export function Player({
   function navigate(
     destination: string | Page['exits'][number],
     restart = false,
-    options: { auto?: boolean } = {},
+    options: { auto?: boolean; rapid?: boolean } = {},
   ) {
     if (entry !== visitTokenRef.current) return false;
     const result = resolveNavigation(
@@ -859,6 +888,7 @@ export function Player({
     return openPage(result.pageId, result.session, {
       restart,
       auto: options.auto,
+      rapid: options.rapid,
       outgoing,
     });
   }

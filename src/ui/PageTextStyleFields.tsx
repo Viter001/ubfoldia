@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { Layer, LayerPatch } from '../core/project';
 import {
@@ -162,10 +162,13 @@ export function PageTextStyleFields({
   measure,
 }: PageTextStyleFieldsProps) {
   const style = layer.textStyle ?? {};
-  const [customFamily, setCustomFamily] = useState(
+  const isCustomFontStack =
     Boolean(style.fontFamily) &&
-      !PAGE_FONT_FAMILIES.some((item) => item.stack === style.fontFamily),
-  );
+    !PAGE_FONT_FAMILIES.some((item) => item.stack === style.fontFamily);
+  const [customFamily, setCustomFamily] = useState(isCustomFontStack);
+  useEffect(() => {
+    setCustomFamily(isCustomFontStack);
+  }, [layer.id, isCustomFontStack, style.fontFamily]);
   const write = (changes: Partial<PageTextStyle>) =>
     onPatch(textStylePatch(layer, changes, { measure: measure ?? null }));
   const gradient = style.gradient ?? null;
@@ -275,8 +278,8 @@ export function PageTextStyleFields({
             value={style.fontFamily ?? ''}
             disabled={readOnly}
             onChange={(value: string) => {
-              const stack = safeFontFamilyStack(value);
-              const nextFamily = stack || undefined;
+              const trimmed = value.trim();
+              const nextFamily = trimmed ? safeFontFamilyStack(trimmed) : undefined;
               if (nextFamily === style.fontFamily) return;
               write({ fontFamily: nextFamily });
             }}

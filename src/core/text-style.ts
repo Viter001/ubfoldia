@@ -910,7 +910,10 @@ export function layoutPageText(input: PageTextLayoutInput): PageTextLayout {
     return { index, x, height: Math.max(0, offset), lines: tokenLines };
   });
   const longest = rawColumns.reduce((max, column) => Math.max(max, column.height), 0);
-  const alignHeight = innerHeight ?? longest;
+  // Keep empty/newline-only vertical text at least one line tall so point boxes
+  // never collapse to height: 1 and become unclickable on canvas.
+  const effectiveLongest = longest > 0 ? longest : lineHeight;
+  const alignHeight = innerHeight ?? effectiveLongest;
   const columns: PageTextColumn[] = rawColumns.map((column) => {
     const slack = Math.max(0, alignHeight - column.height);
     const colY =
@@ -941,8 +944,8 @@ export function layoutPageText(input: PageTextLayoutInput): PageTextLayout {
     lines: flattened,
     columns,
     contentWidth: columns.length * columnAdvance + padding.x * 2,
-    contentHeight: longest + padding.y * 2,
-    minHeight: longest + padding.y * 2,
+    contentHeight: effectiveLongest + padding.y * 2,
+    minHeight: effectiveLongest + padding.y * 2,
     truncated: clipped || (!isPointVertical && pieces.length > maxColumns),
   };
 }

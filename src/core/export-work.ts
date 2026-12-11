@@ -248,6 +248,7 @@ const VALIDATION_MESSAGES: Record<string, string> = {
   INVALID_HOTSPOT: '画面热区配置无效，无法导出',
   INVALID_GRAPH: '交互逻辑图包含无效引用或连线，无法导出',
   TEXT_ANIMATION_REQUIRES_TEXT: '文字专属的进出场预设只能用于文字图层，无法导出',
+  TEXT_STYLE_REQUIRES_TEXT: '文字样式只能用于文字图层，无法导出',
 };
 
 function describeInvalidProject(error: unknown): string {

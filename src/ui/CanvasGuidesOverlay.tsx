@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   compositionGuideLines,
+  effectiveGridStep,
   gridLinePositions,
   GUIDE_POSITION_LIMIT,
   rulerTickStep,
@@ -82,12 +83,9 @@ export function visibleCanvasGrid(
     0,
     viewportHeight,
   );
-  // Avoid turning tiny grids at low zoom into a solid grey sheet: step up by
-  // powers of 2 until adjacent rendered lines stay at least 6px apart on screen.
-  let renderSize = size;
-  while (renderSize > 0 && renderSize * scale < 6 && renderSize < Math.max(width, height)) {
-    renderSize *= 2;
-  }
+  // Avoid turning tiny grids at low zoom into a solid grey sheet: share the
+  // exact same stepped spacing with PageCanvas grid snapping.
+  const renderSize = effectiveGridStep(size, scale, width, height);
   const segments: CanvasGridSegment[] = [];
   for (const at of gridLinePositions(width, renderSize)) {
     if (segments.length >= MAX_GRID_SEGMENTS) break;

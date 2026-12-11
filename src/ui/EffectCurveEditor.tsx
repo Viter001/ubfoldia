@@ -93,6 +93,7 @@ export type EffectCurveEditorProps = {
   rightWidth: number;
   pxPerSecond: number;
   bypassed: boolean;
+  locked?: boolean;
   selectedKeys: readonly KeyframeSelectionItem[];
   allSnapTimes: readonly number[];
   timeToX: (seconds: number) => number;
@@ -121,6 +122,7 @@ export function EffectCurveEditor({
   rightWidth,
   pxPerSecond,
   bypassed,
+  locked = false,
   selectedKeys,
   allSnapTimes,
   timeToX,
@@ -247,7 +249,7 @@ export function EffectCurveEditor({
     segment: PropertyCurveSegment,
     which: 'p1' | 'p2',
   ) {
-    if (event.button !== 0 || !segment.bezier) return;
+    if (locked || event.button !== 0 || !segment.bezier) return;
     const svg = svgRef.current;
     if (!svg) return;
     event.stopPropagation();
@@ -345,6 +347,7 @@ export function EffectCurveEditor({
       return;
     }
     onSelectKeys([clicked]);
+    if (locked) return;
 
     const win = svg.ownerDocument.defaultView ?? window;
     const svgRect = svg.getBoundingClientRect();
@@ -514,13 +517,13 @@ export function EffectCurveEditor({
               <button
                 key={preset.value}
                 type="button"
-                disabled={presetTargets.length === 0}
+                disabled={locked || presetTargets.length === 0}
                 className={activePresetEasing === preset.value ? 'active' : ''}
                 data-testid={`graph-preset-${property}-${preset.value}`}
                 title={preset.label}
                 aria-label={`${PROPERTY_LABELS[property]}设为${preset.label}`}
                 onClick={() => {
-                  if (presetTargets.length === 0) return;
+                  if (locked || presetTargets.length === 0) return;
                   onPatch(setKeyframesEasing(layer, presetTargets, preset.value));
                 }}
               >

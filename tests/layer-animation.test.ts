@@ -12,12 +12,14 @@ import {
   type Project,
 } from '../src/core/project.ts';
 import {
+  defaultFlyDistance,
   getLayerAnimation,
   getLayerAnimationWindows,
   isTextAnimationPreset,
   LAYER_ANIMATION_PRESET_IDS,
   layerAnimationDuration,
 } from '../src/core/layer-animation.ts';
+import { autoFlyDistance } from '../src/ui/LayerAnimationControls.tsx';
 import { sampleLayerAnimation, sampleLayerEffects } from '../src/core/effects.ts';
 import { layerEffectEnd } from '../src/core/timeline-model.ts';
 import { pagePlaybackDuration } from '../src/core/timeline.ts';
@@ -939,4 +941,27 @@ test('pagePlaybackDuration excludes layers on hidden object tracks to match offl
   project.pages[0].layers.find((item) => item.id === 'layer-visible')!.trackId = 'track-visible';
   project.pages[0].layers.find((item) => item.id === 'layer-hidden')!.trackId = 'track-hidden';
   assert.equal(pagePlaybackDuration(project, project.pages[0]), 2);
+});
+
+test('defaultFlyDistance includes staticScale/staticAngle and stays single-sourced with autoFlyDistance', () => {
+  const rotatedScaled = makeLayer({
+    x: 1000,
+    y: 100,
+    width: 200,
+    height: 800,
+    motion: {
+      delay: 0,
+      duration: 2,
+      staticAngle: 90,
+      staticScale: 1.5,
+      rotation: [],
+      translate: [],
+      scale: [],
+    },
+  });
+  const stage = { width: 1280, height: 720 };
+  const dist = defaultFlyDistance(rotatedScaled, 'left', stage);
+  // 90° rotation swaps width(200) and height(800), scaled by 1.5 => 1200px horizontal extent.
+  assert.equal(dist, 1280 + 1200);
+  assert.equal(autoFlyDistance(rotatedScaled, 'left', stage), Math.round(dist));
 });
