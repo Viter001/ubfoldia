@@ -141,6 +141,7 @@ npm run package
 
 ## 文档入口
 
+- [功能与系统架构](docs/architecture.md)
 - [全局设计与发展规划](docs/product-roadmap.md)
 - [MVP 实施基线 v0.7](docs/product-plan-mvp.md)
 - [外部 Agent 工具说明](docs/agent-tools.md)
