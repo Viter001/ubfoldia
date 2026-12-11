@@ -1,5 +1,20 @@
-import { useState, type PointerEvent as ReactPointerEvent } from 'react';
-import type { Hotspot, Page, Project } from '../core/project';
+import { useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import type { Hotspot, Layer, Page, Project } from '../core/project';
+import { sampleLayerEffects } from '../core/effects';
+import { layerVisualTransform } from '../player/Playback';
+
+function layerOverlayBoxStyle(layer: Layer): CSSProperties {
+  const sampled = sampleLayerEffects(layer, 0);
+  const transform = layerVisualTransform(layer, sampled);
+  return {
+    left: layer.x,
+    top: layer.y,
+    width: layer.width,
+    height: layer.height,
+    transformOrigin: `${layer.pivot.x * 100}% ${layer.pivot.y * 100}%`,
+    ...(transform ? { transform } : {}),
+  };
+}
 
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 const HANDLES: ResizeHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -219,7 +234,7 @@ export function InteractionCanvasOverlay({
                 (linked ? ' is-linked-highlight' : '') +
                 (hotspot.enabled === false ? ' disabled' : '')
               }
-              style={{ left: layer.x, top: layer.y, width: layer.width, height: layer.height }}
+              style={layerOverlayBoxStyle(layer)}
               onClick={(event) => {
                 event.stopPropagation();
                 onSelectHotspot(hotspot.id);
@@ -301,7 +316,7 @@ export function InteractionCanvasOverlay({
               key={'pick-' + layer.id}
               type="button"
               className="interaction-layer-pick"
-              style={{ left: layer.x, top: layer.y, width: layer.width, height: layer.height }}
+              style={layerOverlayBoxStyle(layer)}
               onClick={(event) => {
                 event.stopPropagation();
                 onConvertLayer(layer.id);

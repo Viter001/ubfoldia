@@ -222,8 +222,9 @@ export function PageFlowNav({ project, page, arrival = null, onNavigate }: PageF
   }
 
   function onMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    // Keep editor tool/global shortcuts from firing while the menu has focus.
+    // Keep editor tool/global shortcuts (bound on native `window`) from firing while the menu has focus.
     event.stopPropagation();
+    event.nativeEvent.stopPropagation();
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     const items = Array.from(
       menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ??

@@ -14,6 +14,7 @@ import {
   leafModules,
   makePanel,
   resizePair,
+  resizePairByIds,
   splitPanel,
   type LabNode,
   type LabResizeOptions,
@@ -186,23 +187,30 @@ export function PageRegionTree({
     return null;
   }
 
-  function mapShownSplitIndex(splitId: string, shownIndex: number): number {
-    if (!hideContent || !shownTree) return shownIndex;
+  function resizeVisibleSplit(
+    splitId: string,
+    shownIndex: number,
+    delta: number,
+    options?: LabResizeOptions,
+  ) {
+    if (!hideContent || !shownTree) {
+      update(resizePair(tree, splitId, shownIndex, delta, options));
+      return;
+    }
     const visibleSplit = findSplit(shownTree, splitId);
-    const fullSplit = findSplit(tree, splitId);
-    if (!visibleSplit || !fullSplit) return shownIndex;
-    const childId = visibleSplit.children[shownIndex]?.id;
-    if (!childId) return shownIndex;
-    const mapped = fullSplit.children.findIndex((child) => child.id === childId);
-    return mapped >= 0 ? mapped : shownIndex;
+    const leftId = visibleSplit?.children[shownIndex]?.id;
+    const rightId = visibleSplit?.children[shownIndex + 1]?.id;
+    if (leftId && rightId) {
+      update(resizePairByIds(tree, splitId, leftId, rightId, delta, options));
+      return;
+    }
+    update(resizePair(tree, splitId, shownIndex, delta, options));
   }
 
   return (
     <LocalTree
       node={shownTree}
-      onResize={(id, index, delta, options?: LabResizeOptions) =>
-        update(resizePair(tree, id, mapShownSplitIndex(id, index), delta, options))
-      }
+      onResize={resizeVisibleSplit}
       renderLeaf={(leaf) => {
         const isContent = leaf.id === contentId;
         const modules = isContent ? [] : leafModules(leaf);

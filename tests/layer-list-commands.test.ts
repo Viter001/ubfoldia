@@ -976,4 +976,18 @@ test('lock consistency: direct layer.patch, track.reorder, track delete, paste a
   const bad = service.snapshot();
   bad.pages[0].layers.find((item) => item.id === imgId)!.textStyle = { fontWeight: 'bold' };
   assert.throws(() => validateProject(bad), /TEXT_STYLE_REQUIRES_TEXT/);
+
+  // Reordering a layer off a hidden track onto an overlapping target track keeps it hidden.
+  service.execute({
+    type: 'track.patch',
+    pageId,
+    group: 'object',
+    trackId: middleTrack,
+    patch: { visible: false },
+  });
+  service.execute({ type: 'layer.reorder', pageId, layerId: imgId, targetIndex: 2 });
+  const movedTrack = pageOf(service).objectTracks.find(
+    (track) => track.id === layerOf(service, imgId).trackId,
+  )!;
+  assert.equal(movedTrack.visible, false);
 });

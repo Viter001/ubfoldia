@@ -244,6 +244,66 @@ export type LabResizeOptions = {
   unit?: 'percent' | 'px';
 };
 
+function applySplitResize(
+  root: LabSplit,
+  leftIndex: number,
+  rightIndex: number,
+  delta: number,
+  options?: LabResizeOptions,
+): LabNode {
+  const children = root.children.map((child) => ({ ...child }));
+  const left = children[leftIndex];
+  const right = children[rightIndex];
+  if (!left || !right || leftIndex === rightIndex) return root;
+  const span =
+    typeof options?.spanPx === 'number' && Number.isFinite(options.spanPx) && options.spanPx > 0
+      ? options.spanPx
+      : undefined;
+  const pixelDelta = options?.unit === 'px';
+  const leftFixed = fixedPxOf(left);
+  const rightFixed = fixedPxOf(right);
+  if (leftFixed === undefined && rightFixed === undefined) {
+    const percent = pixelDelta ? (span === undefined ? 0 : (delta / span) * 100) : delta;
+    const amount = Math.max(
+      -Math.max(0, left.size - MIN_SPLIT),
+      Math.min(Math.max(0, right.size - MIN_SPLIT), percent),
+    );
+    left.size += amount;
+    right.size -= amount;
+    return { ...root, children };
+  }
+  const amount = pixelDelta ? delta : span === undefined ? 0 : (delta / 100) * span;
+  if (!Number.isFinite(amount) || amount === 0) return root;
+  if (leftFixed !== undefined && rightFixed !== undefined) {
+    const lower = Math.max(MIN_FIXED_PX - leftFixed, rightFixed - MAX_FIXED_PX);
+    const upper = Math.min(MAX_FIXED_PX - leftFixed, rightFixed - MIN_FIXED_PX);
+    const shift = Math.max(lower, Math.min(upper, amount));
+    left.fixedPx = leftFixed + shift;
+    right.fixedPx = rightFixed - shift;
+    return { ...root, children };
+  }
+  // Every child outside the pair keeps its room, so a fixed split can never eat the bar.
+  const flexibleFloor = (span ?? 0) * (MIN_SPLIT / 100);
+  const reserved = children.reduce((sum, child, childIndex) => {
+    if (childIndex === leftIndex || childIndex === rightIndex) return sum;
+    return sum + (fixedPxOf(child) ?? flexibleFloor);
+  }, 0);
+  const dividerWidth = (children.length - 1) * SPLIT_DIVIDER_PX;
+  const ceiling =
+    span === undefined
+      ? MAX_FIXED_PX
+      : Math.max(
+          MIN_FIXED_PX,
+          Math.min(MAX_FIXED_PX, span - reserved - flexibleFloor - dividerWidth),
+        );
+  if (leftFixed !== undefined) {
+    left.fixedPx = Math.min(ceiling, Math.max(MIN_FIXED_PX, leftFixed + amount));
+  } else if (rightFixed !== undefined) {
+    right.fixedPx = Math.min(ceiling, Math.max(MIN_FIXED_PX, rightFixed - amount));
+  }
+  return { ...root, children };
+}
+
 /**
  * Move one local separator. The two children on either side are the only ones edited:
  * a proportional pair shifts its shares, while a fixed child moves in whole pixels and
@@ -258,64 +318,41 @@ export function resizePair(
   options?: LabResizeOptions,
 ): LabNode {
   if (root.type === 'panel') return root;
-  if (root.id === splitId) {
-    const children = root.children.map((child) => ({ ...child }));
-    const left = children[index];
-    const right = children[index + 1];
-    if (!left || !right) return root;
-    const span =
-      typeof options?.spanPx === 'number' && Number.isFinite(options.spanPx) && options.spanPx > 0
-        ? options.spanPx
-        : undefined;
-    const pixelDelta = options?.unit === 'px';
-    const leftFixed = fixedPxOf(left);
-    const rightFixed = fixedPxOf(right);
-    if (leftFixed === undefined && rightFixed === undefined) {
-      const percent = pixelDelta ? (span === undefined ? 0 : (delta / span) * 100) : delta;
-      const amount = Math.max(
-        -Math.max(0, left.size - MIN_SPLIT),
-        Math.min(Math.max(0, right.size - MIN_SPLIT), percent),
-      );
-      left.size += amount;
-      right.size -= amount;
-      return { ...root, children };
-    }
-    const amount = pixelDelta ? delta : span === undefined ? 0 : (delta / 100) * span;
-    if (!Number.isFinite(amount) || amount === 0) return root;
-    if (leftFixed !== undefined && rightFixed !== undefined) {
-      const lower = Math.max(MIN_FIXED_PX - leftFixed, rightFixed - MAX_FIXED_PX);
-      const upper = Math.min(MAX_FIXED_PX - leftFixed, rightFixed - MIN_FIXED_PX);
-      const shift = Math.max(lower, Math.min(upper, amount));
-      left.fixedPx = leftFixed + shift;
-      right.fixedPx = rightFixed - shift;
-      return { ...root, children };
-    }
-    // Every child outside the pair keeps its room, so a fixed split can never eat the bar.
-    const flexibleFloor = (span ?? 0) * (MIN_SPLIT / 100);
-    const reserved = children.reduce((sum, child, childIndex) => {
-      if (childIndex === index || childIndex === index + 1) return sum;
-      return sum + (fixedPxOf(child) ?? flexibleFloor);
-    }, 0);
-    const dividerWidth = (children.length - 1) * SPLIT_DIVIDER_PX;
-    const ceiling =
-      span === undefined
-        ? MAX_FIXED_PX
-        : Math.max(
-            MIN_FIXED_PX,
-            Math.min(MAX_FIXED_PX, span - reserved - flexibleFloor - dividerWidth),
-          );
-    if (leftFixed !== undefined) {
-      left.fixedPx = Math.min(ceiling, Math.max(MIN_FIXED_PX, leftFixed + amount));
-    } else if (rightFixed !== undefined) {
-      right.fixedPx = Math.min(ceiling, Math.max(MIN_FIXED_PX, rightFixed - amount));
-    }
-    return { ...root, children };
-  }
+  if (root.id === splitId) return applySplitResize(root, index, index + 1, delta, options);
   return {
     ...root,
     children: root.children.map((child) => ({
       ...child,
       node: resizePair(child.node, splitId, index, delta, options),
+    })),
+  };
+}
+
+/**
+ * Resize two specific children inside a split by id. Used when an intermediate
+ * child (e.g. a hidden detached timeline content leaf) sits between the two
+ * currently visible neighbours.
+ */
+export function resizePairByIds(
+  root: LabNode,
+  splitId: string,
+  leftId: string,
+  rightId: string,
+  delta: number,
+  options?: LabResizeOptions,
+): LabNode {
+  if (root.type === 'panel') return root;
+  if (root.id === splitId) {
+    const leftIndex = root.children.findIndex((child) => child.id === leftId);
+    const rightIndex = root.children.findIndex((child) => child.id === rightId);
+    if (leftIndex < 0 || rightIndex < 0 || leftIndex === rightIndex) return root;
+    return applySplitResize(root, leftIndex, rightIndex, delta, options);
+  }
+  return {
+    ...root,
+    children: root.children.map((child) => ({
+      ...child,
+      node: resizePairByIds(child.node, splitId, leftId, rightId, delta, options),
     })),
   };
 }

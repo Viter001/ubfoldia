@@ -19,6 +19,7 @@ import {
   normalizeSizes,
   resizeGrid,
   resizePair,
+  resizePairByIds,
   setLeafPanel,
   splitChildStyle,
   splitPanel,
@@ -439,4 +440,18 @@ test('compact chrome only uses the 10px grip below 72 measured CSS pixels', () =
   assert.equal(compactChromeGrip(44, false), false);
   assert.equal(compactChromeGrip(undefined, true), false);
   assert.equal(compactChromeGrip(Number.NaN, true), false);
+});
+
+test('resizePairByIds resizes the two visible neighbours even when a hidden child sits between them', () => {
+  const split = createSplit('s1', 'x', [
+    { id: 'a', size: 30, node: leaf('a') },
+    { id: 'content-bottom', size: 40, node: leaf('content-bottom') },
+    { id: 'b', size: 30, node: leaf('b') },
+  ]);
+  const next = resizePairByIds(split, 's1', 'a', 'b', 10);
+  assert.equal(next.type, 'split');
+  if (next.type !== 'split') return;
+  assert.equal(next.children[0].size, 40);
+  assert.equal(next.children[1].size, 40, 'hidden middle child stays untouched');
+  assert.equal(next.children[2].size, 20);
 });

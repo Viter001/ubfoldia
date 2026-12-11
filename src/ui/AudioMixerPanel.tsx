@@ -237,6 +237,7 @@ export function AudioMixerPanel({
                     label={label + ' 压低分贝'}
                     testId="mixer-global-duck"
                     disabled={override !== 'duck'}
+                    disabledReason="切换为「压低」后可调节"
                     stops={DUCK_STOPS}
                     step={1}
                     coarseStep={4}

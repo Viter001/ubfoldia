@@ -2582,6 +2582,7 @@ function applyLayerReorder(page: Page, layerId: string, targetIndex: number): bo
   if (canReuse) layer.trackId = targetTrack.id;
   else {
     const track = newObjectTrack();
+    track.visible = sourceTrack.visible;
     const trackIndex = page.objectTracks.findIndex((item) => item.id === targetTrack.id);
     // Front of the target track when moving towards the front, behind it when
     // moving back; never split the target track or its clips.

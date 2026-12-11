@@ -3,6 +3,7 @@ import {
   activateLeafModule,
   addLeafModule,
   collectLeafModules,
+  collectPanels,
   findPanel,
   isLabTree,
   leafActive,
@@ -653,11 +654,14 @@ export function placePanel(
  */
 export function revealPageModule(layout: WorkspaceLayout, id: string): WorkspaceLayout {
   const base = normalizeLayout(layout, 'page');
-  if (layoutHostsModule(base, id)) return base;
+  if (layoutHostsModule(base, id)) return activatePanel(base, 'page', id);
   if (id === 'mixer') {
     const bottomPanels = [...(base.bottomPanels ?? [])];
     if (!bottomPanels.includes('mixer')) bottomPanels.push('mixer');
-    return normalizeLayout({ ...base, bottomPanels, bottomCollapsed: false }, 'page');
+    return normalizeLayout(
+      { ...base, bottomPanels, bottomTab: 'mixer', bottomCollapsed: false },
+      'page',
+    );
   }
   if (id !== 'tools') return base;
   const regionTrees = {
@@ -680,6 +684,26 @@ export function activatePanel(
     return base.bottomTab === id && !base.bottomCollapsed
       ? base
       : { ...base, bottomTab: id, bottomCollapsed: false };
+  }
+  // Modules docked inside H-frame split leaves live in regionTrees; activate
+  // the owning leaf tab and uncollapse its region without relocating it.
+  if (base.regionTrees) {
+    for (const region of H_REGION_ORDER) {
+      const tree = base.regionTrees[region];
+      if (!tree) continue;
+      const leaf = collectPanels(tree).find((panel) => leafModules(panel).includes(id));
+      if (!leaf) continue;
+      const nextTree = activateLeafModule(tree, leaf.id, id);
+      const next: WorkspaceLayout = {
+        ...base,
+        regionTrees: { ...base.regionTrees, [region]: nextTree },
+      };
+      if (region === 'left') next.leftCollapsed = false;
+      else if (region === 'right') next.rightCollapsed = false;
+      else if (region === 'top') next.topCollapsed = false;
+      else if (region === 'bottom') next.bottomCollapsed = false;
+      return next;
+    }
   }
   return base;
 }

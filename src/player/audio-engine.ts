@@ -1107,7 +1107,7 @@ export class AudioPlaybackEngine {
     return sampleAudioClip(
       voice.clip,
       pageTime,
-      voice.nodes ? undefined : { trackGainDb: voice.trackGainDb },
+      voice.nodes ? undefined : { trackGainDb: voice.trackGainDb, maxPreFadeGain: 1 },
     );
   }
 
@@ -1368,14 +1368,18 @@ export class AudioPlaybackEngine {
 
   private rampVoice(voice: Voice, target: number, duration: number): void {
     const now = this.now();
-    const from = this.currentGain(voice, now);
+    // Under HTMLAudio fallback (file://), cap the pre-ramp endpoints to 1.0 so
+    // +15 dB fade-ins/fade-outs/crossfades ramp smoothly across their full span.
+    const rawFrom = this.currentGain(voice, now);
+    const from = voice.nodes ? rawFrom : clamp(rawFrom, 0, 1);
+    const goal = voice.nodes ? Math.max(0, finite(target)) : clamp(finite(target), 0, 1);
     const seconds = Math.max(0, finite(duration));
     if (seconds <= 0.001) {
       voice.ramp = null;
-      this.setVoiceGain(voice, target);
+      this.setVoiceGain(voice, goal);
       return;
     }
-    voice.ramp = { from, to: target, start: now, duration: seconds };
+    voice.ramp = { from, to: goal, start: now, duration: seconds };
     this.scheduleTick();
   }
 

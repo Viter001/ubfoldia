@@ -401,7 +401,7 @@ export function CanvasMenu({
         ref={triggerRef}
         type="button"
         className={
-          'page-canvas-tool-btn canvas-menu-trigger' +
+          'canvas-menu-trigger page-canvas-tool-btn' +
           (triggerClassName ? ' ' + triggerClassName : '')
         }
         data-testid={testId}
@@ -423,7 +423,7 @@ export function CanvasMenu({
             {icon}
           </span>
         ) : null}
-        <span className="page-canvas-tool-label">{label}</span>
+        <span className="canvas-menu-trigger-label page-canvas-tool-label">{label}</span>
         <span className="canvas-menu-caret" aria-hidden="true">
           ▾
         </span>

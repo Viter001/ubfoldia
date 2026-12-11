@@ -1444,3 +1444,26 @@ test('flow and studio never gain page modules or split trees', () => {
     false,
   );
 });
+
+test('activatePanel activates modules inside regionTrees leaves and revealPageModule switches to mixer tab', () => {
+  const base = defaults('page');
+  const closed = placePanel(base, 'page', 'mixer', 'hidden');
+  assert.equal(layoutHostsModule(closed, 'mixer'), false);
+  const revealed = revealPageModule(closed, 'mixer');
+  assert.equal(revealed.bottomTab, 'mixer');
+  assert.equal(Boolean(revealed.bottomCollapsed), false);
+
+  const split = movePanelToLeaf(
+    movePanelToLeaf(base, 'page', 'bottom', PAGE_TOOLS_LEAF_ID, 'effects'),
+    'page',
+    'bottom',
+    PAGE_TOOLS_LEAF_ID,
+    'assets',
+  );
+  const leafBefore = findPanel(split.regionTrees!.bottom!, PAGE_TOOLS_LEAF_ID)!;
+  assert.equal(leafActive(leafBefore), 'assets');
+  const activated = activatePanel({ ...split, bottomCollapsed: true }, 'page', 'effects');
+  const leafAfter = findPanel(activated.regionTrees!.bottom!, PAGE_TOOLS_LEAF_ID)!;
+  assert.equal(leafActive(leafAfter), 'effects');
+  assert.equal(Boolean(activated.bottomCollapsed), false);
+});

@@ -749,28 +749,18 @@ export function LayersPanel({
         title={opacityBypassed ? '不透明度已在效果控件中停用' : '不透明度'}
       >
         <span>不透明度</span>
-        <input
-          type="number"
+        <ScrubInput
+          label="不透明度"
+          value={Math.round(opacity)}
+          unit="%"
           min={0}
           max={100}
           step={1}
-          data-testid="ps-layer-opacity"
-          aria-label="不透明度"
-          key={`${primary.id}:${Math.round(opacity)}`}
-          defaultValue={Math.round(opacity)}
+          decimals={0}
           disabled={primaryLocked || opacityBypassed}
-          onKeyDown={(event) => {
-            event.stopPropagation();
-            if (event.key === 'Enter') event.currentTarget.blur();
-          }}
-          onBlur={(event) => {
-            const value = Number(event.currentTarget.value);
-            if (Number.isFinite(value) && Math.round(value) !== Math.round(opacity)) {
-              commitOpacity(value);
-            }
-          }}
+          testId="ps-layer-opacity"
+          onCommit={commitOpacity}
         />
-        <span>%</span>
       </label>
       {opacityAnimated ? (
         <button
@@ -1083,7 +1073,9 @@ export function LayersPanel({
             data-testid="arrange-flip-x"
             title="水平翻转：围绕各自轴点镜像"
             aria-label="水平翻转"
-            aria-pressed={Boolean(primary?.flipX)}
+            aria-pressed={
+              arrangeTargets.length > 0 && arrangeTargets.every((item) => Boolean(item.flipX))
+            }
             disabled={!canArrange}
             onClick={() => arrangeFlip('horizontal')}
           >
@@ -1094,7 +1086,9 @@ export function LayersPanel({
             data-testid="arrange-flip-y"
             title="垂直翻转：围绕各自轴点镜像"
             aria-label="垂直翻转"
-            aria-pressed={Boolean(primary?.flipY)}
+            aria-pressed={
+              arrangeTargets.length > 0 && arrangeTargets.every((item) => Boolean(item.flipY))
+            }
             disabled={!canArrange}
             onClick={() => arrangeFlip('vertical')}
           >

@@ -440,7 +440,10 @@ export function PageTimeline({
       setSettingsMenu(null);
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setSettingsMenu(null);
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setSettingsMenu(null);
     };
     settingsMenu.doc.addEventListener('pointerdown', close, true);
     settingsMenu.doc.addEventListener('keydown', escape, true);

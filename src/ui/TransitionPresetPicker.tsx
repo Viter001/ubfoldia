@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DragEvent, ReactNode } from 'react';
+import type { DragEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import {
   PAGE_TRANSITION_DIRECTIONS,
   PAGE_TRANSITION_TYPES,
@@ -135,6 +135,48 @@ export function TransitionNumberInput({
   disabled?: boolean;
   onCommit: (value: number) => void;
 }) {
+  const stepDecimals = String(step).includes('.') ? String(step).split('.')[1].length : 0;
+  const roundToStep = (next: number) => {
+    const factor = 10 ** Math.max(stepDecimals, 2);
+    return Math.round(Math.min(max, Math.max(min, next)) * factor) / factor;
+  };
+  function beginScrub(event: ReactPointerEvent<HTMLInputElement>) {
+    if (disabled || event.button !== 0) return;
+    const input = event.currentTarget;
+    if (input.ownerDocument.activeElement === input) return;
+    const win = input.ownerDocument.defaultView ?? window;
+    const startX = event.clientX;
+    const origin = value;
+    let scrubbed = false;
+    let latest = origin;
+    const move = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      if (!scrubbed && Math.abs(dx) < 3) return;
+      if (!scrubbed) {
+        scrubbed = true;
+        input.blur();
+      }
+      const multiplier = moveEvent.shiftKey ? 10 : moveEvent.altKey ? 0.1 : 1;
+      latest = roundToStep(origin + dx * step * 0.5 * multiplier);
+      input.value = String(latest);
+    };
+    const cleanup = () => {
+      win.removeEventListener('pointermove', move);
+      win.removeEventListener('pointerup', end);
+      win.removeEventListener('pointercancel', cancel);
+    };
+    const end = () => {
+      cleanup();
+      if (scrubbed && latest !== origin) onCommit(latest);
+    };
+    const cancel = () => {
+      cleanup();
+      if (scrubbed) input.value = String(origin);
+    };
+    win.addEventListener('pointermove', move);
+    win.addEventListener('pointerup', end);
+    win.addEventListener('pointercancel', cancel);
+  }
   return (
     <input
       key={String(value)}
@@ -146,6 +188,7 @@ export function TransitionNumberInput({
       max={max}
       step={step}
       disabled={disabled}
+      onPointerDown={beginScrub}
       onBlur={(event) => {
         const raw = event.target.value.trim();
         const parsed = Number(raw);
@@ -201,6 +244,8 @@ export type TransitionPresetPickerProps = {
   value: PageTransition;
   onChange: (value: PageTransition) => void;
   onApplyToSelected?: (value: PageTransition) => void;
+  /** Custom label for the apply button (e.g. Flow batch sidebar). */
+  applyLabel?: string;
   draggablePayload?: boolean;
   /** Compact single-select form used by the flow batch sidebar. */
   compact?: boolean;
@@ -219,6 +264,7 @@ export function TransitionPresetPicker({
   value,
   onChange,
   onApplyToSelected,
+  applyLabel = '复用到指定页面…',
   draggablePayload = false,
   compact = false,
   preview,
@@ -499,7 +545,7 @@ export function TransitionPresetPicker({
           data-testid="transition-apply"
           onClick={() => onApplyToSelected(value)}
         >
-          复用到指定页面…
+          {applyLabel}
         </button>
       )}
 

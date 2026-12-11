@@ -361,6 +361,7 @@ export function VerticalGainFader({
   label,
   testId,
   disabled = false,
+  disabledReason = '轨道已锁定',
   stops = GAIN_STOPS,
   step = 0.5,
   coarseStep = 2,
@@ -371,6 +372,7 @@ export function VerticalGainFader({
   label: string;
   testId: string;
   disabled?: boolean;
+  disabledReason?: string;
   stops?: readonly number[];
   step?: number;
   coarseStep?: number;
@@ -492,7 +494,11 @@ export function VerticalGainFader({
       aria-valuenow={roundGainDb(draft)}
       aria-valuetext={gainTextWithUnit(draft)}
       aria-disabled={disabled ? 'true' : undefined}
-      title={disabled ? label + '（轨道已锁定）' : gainTextWithUnit(draft) + ' · 双击复位 0 dB'}
+      title={
+        disabled
+          ? label + '（' + disabledReason + '）'
+          : gainTextWithUnit(draft) + ' · 双击复位 0 dB'
+      }
       onPointerDown={begin}
       onKeyDown={(event) => {
         if (disabled) return;

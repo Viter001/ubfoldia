@@ -2211,3 +2211,34 @@ test('setGlobalChannelDuckPreview keepGain clears sticky preview so reapplyGloba
   );
   engine.dispose();
 });
+
+test('HTMLAudio file:// fallback caps pre-fade +15 dB gain to 1.0 so fade-in ramps smoothly', () => {
+  FakeAudio.created = [];
+  const clock = { value: 0 };
+  const project = meterProject();
+  const page = project.pages[0];
+  page.audioTracks[0].gainDb = 15;
+  page.audioClips[0].fadeIn = { duration: 2, curve: 'linear' };
+  const context = new FakeContext();
+  context.createMediaElementSource = () => {
+    throw new Error('opaque origin');
+  };
+  const engine = new AudioPlaybackEngine({
+    mode: 'webaudio',
+    autoTick: false,
+    now: () => clock.value,
+    resolveAssetUrl: (_project, id) => './assets/' + id + '.wav',
+    createAudio: () => new FakeAudio() as unknown as HTMLAudioElement,
+    createContext: () => context as unknown as AudioContext,
+  });
+  engine.setProject(project);
+  engine.startLocal(page, 1, 1);
+  assert.equal(engine.usingElementFallback, true);
+  approx(
+    FakeAudio.created[0].volume,
+    0.5,
+    '+15 dB linear fade-in at 50% stays 0.5 under file://',
+    1e-2,
+  );
+  engine.dispose();
+});

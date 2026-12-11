@@ -1169,7 +1169,19 @@ export function Player({
               : canExplore && !choices.length
                 ? '点击画面探索'
                 : finished
-                  ? '本页播放完毕 · 停留在此页'
+                  ? planPageAutoNext({
+                      page,
+                      dialogueBlocking: dialogueBlocksAutoNext(
+                        page,
+                        dialogue.phase,
+                        dialogue.index,
+                        choices.length,
+                      ),
+                      choices,
+                      chainCount: autoChainRef.current,
+                    }).kind === 'navigate'
+                    ? '即将自动翻页…'
+                    : '本页播放完毕 · 停留在此页'
                   : '选择一个方向，让故事继续')}
         </span>
         <div className="choices">

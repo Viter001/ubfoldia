@@ -2,6 +2,7 @@ import { WorkspaceControls } from './WorkspaceControls';
 import { WorkspacePanelGroup } from './WorkspacePanelGroup';
 import { WorkspaceFrame } from './WorkspaceFrame';
 import { useWorkspaceLayout } from './useWorkspaceLayout';
+import { layoutHostsModule } from './workspaceLayout';
 import React, {
   useCallback,
   useEffect,
@@ -394,15 +395,19 @@ export function App() {
       pendingAssets.current = true;
       return;
     }
-    const side = workspace.layout.leftPanels.includes('assets')
-      ? 'left'
-      : workspace.layout.rightPanels.includes('assets')
-        ? 'right'
-        : null;
-    if (side) {
+    if (layoutHostsModule(workspace.layout, 'assets')) {
       workspace.selectPanel('assets');
-      workspace.patch({ [side === 'left' ? 'leftCollapsed' : 'rightCollapsed']: false });
-    } else workspace.placePanel('assets', 'left');
+      if (workspace.layout.leftPanels.includes('assets') && workspace.layout.leftCollapsed) {
+        workspace.patch({ leftCollapsed: false });
+      } else if (
+        workspace.layout.rightPanels.includes('assets') &&
+        workspace.layout.rightCollapsed
+      ) {
+        workspace.patch({ rightCollapsed: false });
+      }
+      return;
+    }
+    workspace.placePanel('assets', 'left');
   }
   function addImage() {
     if (!page) return;

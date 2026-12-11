@@ -105,6 +105,12 @@ const GROUPS: readonly ToolGroup[] = [
     ),
     children: [
       {
+        testId: 'page-tool-track-select-all',
+        label: '向前选择轨道',
+        tool: 'track-select',
+        actionId: 'page.tool.track-select',
+      },
+      {
         testId: 'page-tool-track-select-current',
         label: '仅当前轨',
         tool: 'track-select-current',
@@ -147,6 +153,12 @@ const GROUPS: readonly ToolGroup[] = [
       </ToolIcon>
     ),
     children: [
+      {
+        testId: 'page-tool-pen-draw',
+        label: '钢笔轨道',
+        tool: 'pen',
+        actionId: 'page.tool.pen',
+      },
       {
         testId: 'page-tool-pen-convert',
         label: '转换路径点',
@@ -197,6 +209,12 @@ const GROUPS: readonly ToolGroup[] = [
     ),
     children: [
       {
+        testId: 'page-tool-crop-primary',
+        label: '裁剪工具',
+        tool: 'crop',
+        actionId: 'page.tool.crop',
+      },
+      {
         testId: 'page-tool-pivot',
         label: '轴点编辑',
         tool: 'pivot',
@@ -218,6 +236,12 @@ const GROUPS: readonly ToolGroup[] = [
       </ToolIcon>
     ),
     children: [
+      {
+        testId: 'page-tool-hand-primary',
+        label: '抓手平移',
+        tool: 'hand',
+        actionId: 'canvas.hand',
+      },
       {
         testId: 'page-tool-zoom',
         label: '缩放工具',
@@ -438,9 +462,11 @@ export function PageToolsPanel({
   }
 
   function menuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    // Keep open sub-tool menu focus from leaking tool/undo shortcuts to native window listeners.
+    event.stopPropagation();
+    event.nativeEvent.stopPropagation();
     if (event.key === 'Escape') {
       event.preventDefault();
-      event.stopPropagation();
       closeMenu(true);
       return;
     }
@@ -488,7 +514,12 @@ export function PageToolsPanel({
           const baseHint = hints.button(group.actionId, group.label);
           const children = group.children ?? [];
           const childHints = children
-            .filter((child) => !child.disabled && child.actionId)
+            .filter(
+              (child) =>
+                !child.disabled &&
+                child.actionId &&
+                (child.actionId !== group.actionId || Boolean(child.orientation)),
+            )
             .map((child) => hints.button(child.actionId as string, child.label).title);
           const stageChild = children.find((child) => child.stage);
           const stageHint = stageChild ? stageChild.label + '：' + stageChild.stage : null;

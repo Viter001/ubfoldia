@@ -141,7 +141,7 @@ export type SampledAudioClip = {
 export function sampleAudioClip(
   clip: AudioClip,
   pageTime: number,
-  options: { trackGainDb?: number | null } = {},
+  options: { trackGainDb?: number | null; maxPreFadeGain?: number } = {},
 ): SampledAudioClip {
   const localTime = finite(pageTime) - clip.startAt;
   const duration = Math.max(0, finite(clip.duration));
@@ -180,7 +180,11 @@ export function sampleAudioClip(
     options.trackGainDb === undefined || options.trackGainDb === null
       ? 1
       : dbToGain(options.trackGainDb);
-  const gain = inRange ? Math.max(0, baseGain * fadeGain * trackGain) : 0;
+  const preFade =
+    options.maxPreFadeGain !== undefined
+      ? Math.min(options.maxPreFadeGain, baseGain * trackGain)
+      : baseGain * trackGain;
+  const gain = inRange ? Math.max(0, preFade * fadeGain) : 0;
 
   let pan = effects?.panEnabled === false ? 0 : (clip.pan ?? 0);
   if (effects?.panEnabled !== false && effects?.panKeyframes?.length) {

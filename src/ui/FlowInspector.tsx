@@ -87,20 +87,15 @@ function BatchPageEditor({
         compact
         value={transition}
         onChange={(next) => update({ transition: next })}
-      />
-      <button
-        type="button"
-        className="full"
-        onClick={() =>
+        applyLabel={`应用转场到 ${count} 页`}
+        onApplyToSelected={(next) =>
           onCommand({
             type: 'pages.patch',
             pageIds,
-            patch: { transition },
+            patch: { transition: next },
           })
         }
-      >
-        应用转场到 {count} 页
-      </button>
+      />
     </div>
   );
 }
