@@ -622,3 +622,88 @@ test('a freshly mounted player exposes one active scene and no frozen layer', ()
   assert.equal(html.includes('data-testid="page-transition-outgoing"'), false);
   assert.equal(html.includes('data-testid="page-transition-curtain"'), false);
 });
+
+// ── M4 审查回归：非有限数值、失效缓动与未知背景兜底 ──────────────────────────
+
+test('isPageTransitionActive rejects Infinity, NaN, non-positive durations and unknown types', () => {
+  assert.equal(
+    isPageTransitionActive(transition('fade', { duration: Number.POSITIVE_INFINITY })),
+    false,
+  );
+  assert.equal(isPageTransitionActive(transition('fade', { duration: Number.NaN })), false);
+  assert.equal(isPageTransitionActive(transition('fade', { duration: 0 })), false);
+  assert.equal(isPageTransitionActive(transition('fade', { duration: -1 })), false);
+  assert.equal(
+    isPageTransitionActive({ type: 'slide' as PageTransition['type'], duration: 1 }),
+    false,
+  );
+});
+
+test('hold and bezier transition easings safely fall back to ease-in-out instead of freezing', () => {
+  const expected = samplePageTransition(transition('fade-black', { easing: 'ease-in-out' }), 0.5);
+  const holdSample = samplePageTransition(transition('fade-black', { easing: 'hold' }), 0.5);
+  const bezierSample = samplePageTransition(transition('fade-black', { easing: 'bezier' }), 0.5);
+  assert.equal(holdSample.curtain?.opacity, 1);
+  assert.deepEqual(holdSample, expected);
+  assert.deepEqual(bezierSample, expected);
+});
+
+test('pageAutoNextWait clamps out-of-range and non-finite delays and planPageAutoNext guards NaN chainCount', () => {
+  assert.equal(
+    pageAutoNextWait(fakePage('neg', { endBehavior: { mode: 'auto-next', delay: -5 } }), 2),
+    2,
+  );
+  assert.equal(
+    pageAutoNextWait(fakePage('huge', { endBehavior: { mode: 'auto-next', delay: 99 } }), 1),
+    31,
+  );
+  assert.equal(
+    pageAutoNextWait(fakePage('nan', { endBehavior: { mode: 'auto-next', delay: Number.NaN } }), 2),
+    2 + DEFAULT_AUTO_NEXT_DELAY,
+  );
+  assert.equal(
+    pageAutoNextWait(
+      fakePage('inf', { endBehavior: { mode: 'auto-next', delay: Number.POSITIVE_INFINITY } }),
+      2,
+    ),
+    2 + DEFAULT_AUTO_NEXT_DELAY,
+  );
+  assert.deepEqual(
+    planPageAutoNext({
+      page: fakePage('nan-chain', { endBehavior: { mode: 'auto-next', delay: 0 } }),
+      dialogueBlocking: false,
+      choices: [{ exit: fakeExit('exit-a', 'page-b'), locked: false }],
+      chainCount: Number.NaN,
+    }),
+    { kind: 'stop', reason: 'chain' },
+  );
+});
+
+test('pageBackgroundPaint falls back cleanly on unknown kind, invalid fit, empty assetId and NaN opacity', () => {
+  assert.deepEqual(
+    pageBackgroundPaint({
+      background: '#123456',
+      backgroundStyle: { kind: 'video', assetId: 'v-1' } as never,
+    }),
+    { color: '#123456', gradient: null, image: null },
+  );
+  assert.deepEqual(
+    pageBackgroundPaint({
+      background: '#123456',
+      backgroundStyle: { kind: 'image', assetId: '', fit: 'cover' },
+    }),
+    { color: '#123456', gradient: null, image: null },
+  );
+  assert.deepEqual(
+    pageBackgroundPaint({
+      background: '#123456',
+      backgroundStyle: {
+        kind: 'image',
+        assetId: 'img-1',
+        fit: 'stretch' as never,
+        opacity: Number.NaN,
+      },
+    }),
+    { color: '#123456', gradient: null, image: { assetId: 'img-1', fit: 'cover', opacity: 1 } },
+  );
+});

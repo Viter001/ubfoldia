@@ -385,6 +385,50 @@ test('pages.patch reuses presentation handling and commits the batch atomically'
   assert.equal(service.historyVersions.length, history);
 });
 
+test('no-op page.patch and pages.patch skip history writes and preserve redo stack', () => {
+  const service = new CommandService(createProject('空变更判重', 1280, 720));
+  const a = service.execute({ type: 'page.add', name: 'A' }).id!;
+  const b = service.execute({ type: 'page.add', name: 'B' }).id!;
+  service.execute({
+    type: 'pages.patch',
+    pageIds: [a, b],
+    patch: {
+      transition: { type: 'fade-black', duration: 0.8, direction: 'left', easing: 'ease-out' },
+      backgroundStyle: { kind: 'solid', color: '#123456' },
+    },
+  });
+  service.execute({ type: 'page.patch', pageId: a, patch: { name: 'A-新名' } });
+  service.undo();
+  assert.equal(service.canRedo, true);
+
+  const rev = service.project.revision;
+  const past = service.historyVersions.length;
+  // Identical page.patch with different key order must be a pure no-op.
+  service.execute({
+    type: 'page.patch',
+    pageId: a,
+    patch: {
+      transition: { easing: 'ease-out', direction: 'left', duration: 0.8, type: 'fade-black' },
+      backgroundStyle: { color: '#123456', kind: 'solid' },
+    },
+  });
+  assert.equal(service.project.revision, rev);
+  assert.equal(service.historyVersions.length, past);
+  assert.equal(service.canRedo, true);
+
+  // Identical pages.patch across both pages must also be a pure no-op.
+  service.execute({
+    type: 'pages.patch',
+    pageIds: [a, b],
+    patch: {
+      transition: { type: 'fade-black', duration: 0.8, direction: 'left', easing: 'ease-out' },
+    },
+  });
+  assert.equal(service.project.revision, rev);
+  assert.equal(service.historyVersions.length, past);
+  assert.equal(service.canRedo, true);
+});
+
 test('a physically missing page background image blocks export and names page and asset', async () => {
   const base = await mkdtemp(join(tmpdir(), 'page-presentation-export-'));
   try {

@@ -12,11 +12,31 @@ import type { KeyframeEasing, Page, PageTransition } from './project';
 export const DEFAULT_PAGE_TRANSITION_EASING: KeyframeEasing = 'ease-in-out';
 /** auto-next 在页面时间线耗尽后的默认等待秒数（页面与转场 §3.2）。 */
 export const DEFAULT_AUTO_NEXT_DELAY = 0.5;
+/** auto-next 延时上限（秒），与 schema 保持一致以防离线 book.json 传入越界/无穷值。 */
+export const MAX_AUTO_NEXT_DELAY = 30;
 /**
  * 零时长 auto-next 连续链的局部上限。沿用交互图既有的 64 步熔断，
  * 不新增任何持久字段；真实用户翻页或从头重置会重新计数。
  */
 export const AUTO_NEXT_CHAIN_LIMIT = MAX_GRAPH_STEPS;
+
+const ACTIVE_TRANSITION_TYPES = new Set<string>([
+  'fade',
+  'fade-black',
+  'fade-white',
+  'push',
+  'cover',
+  'reveal',
+  'wipe',
+  'zoom',
+]);
+const PAGE_BACKGROUND_FITS = new Set<PageBackgroundImage['fit']>(['cover', 'contain', 'fill']);
+const SUPPORTED_TRANSITION_EASINGS = new Set<KeyframeEasing>([
+  'linear',
+  'ease-in',
+  'ease-out',
+  'ease-in-out',
+]);
 
 const PAGE_COLOR = /^#[0-9a-f]{6}$/i;
 
@@ -76,15 +96,22 @@ export function pageBackgroundPaint(
         : 'linear-gradient(' + angle + 'deg, ' + style.from + ' 0%, ' + style.to + ' 100%)';
     return { color: base.color, gradient, image: null };
   }
-  return {
-    color: base.color,
-    gradient: null,
-    image: {
-      assetId: style.assetId,
-      fit: style.fit,
-      opacity: style.opacity === undefined ? 1 : clamp01(style.opacity),
-    },
-  };
+  if (style.kind === 'image') {
+    if (typeof style.assetId !== 'string' || !style.assetId) return base;
+    const fit = PAGE_BACKGROUND_FITS.has(style.fit) ? style.fit : 'cover';
+    const opacity =
+      style.opacity === undefined || !Number.isFinite(style.opacity) ? 1 : clamp01(style.opacity);
+    return {
+      color: base.color,
+      gradient: null,
+      image: {
+        assetId: style.assetId,
+        fit,
+        opacity,
+      },
+    };
+  }
+  return base;
 }
 
 const DIRECTIONS = ['left', 'right', 'up', 'down'] as const;
@@ -94,14 +121,15 @@ function transitionDirection(transition: PageTransition): PageTransitionDirectio
   return transition.direction ?? 'left';
 }
 
-/** 只有真正会播放的转场才值得创建冻结层；none / enabled:false 立即清除。 */
+/** 只有真正会播放的转场才值得创建冻结层；none / enabled:false / 非法时长立即清除。 */
 export function isPageTransitionActive(
   transition: PageTransition | null | undefined,
 ): transition is PageTransition {
   return Boolean(
     transition &&
     transition.enabled !== false &&
-    transition.type !== 'none' &&
+    ACTIVE_TRANSITION_TYPES.has(transition.type) &&
+    Number.isFinite(transition.duration) &&
     transition.duration > 0,
   );
 }
@@ -136,7 +164,12 @@ export function samplePageTransition(
 ): PageTransitionSample {
   const raw = clamp01(progress);
   if (!isPageTransitionActive(transition)) return { ...IDLE_SAMPLE, progress: raw };
-  const p = clamp01(evaluateEasing(transition.easing ?? DEFAULT_PAGE_TRANSITION_EASING, raw));
+  // 页面转场不支持无控制点的 bezier 或会令幕布/双页卡死的 hold，旧/外部数据统一回退默认缓动。
+  const easing =
+    transition.easing && SUPPORTED_TRANSITION_EASINGS.has(transition.easing)
+      ? transition.easing
+      : DEFAULT_PAGE_TRANSITION_EASING;
+  const p = clamp01(evaluateEasing(easing, raw));
   const direction = transitionDirection(transition);
   const horizontal = direction === 'left' || direction === 'right';
   const negative = direction === 'left' || direction === 'up';
@@ -252,7 +285,11 @@ export function dialogueBlocksAutoNext(
  */
 export function pageAutoNextWait(page: Pick<Page, 'endBehavior'>, duration: number): number | null {
   if (page.endBehavior?.mode !== 'auto-next') return null;
-  const delay = page.endBehavior.delay ?? DEFAULT_AUTO_NEXT_DELAY;
+  const rawDelay = page.endBehavior.delay;
+  const delay =
+    rawDelay === undefined || !Number.isFinite(rawDelay)
+      ? DEFAULT_AUTO_NEXT_DELAY
+      : Math.min(MAX_AUTO_NEXT_DELAY, Math.max(0, rawDelay));
   return Math.max(0, Number.isFinite(duration) ? duration : 0) + delay;
 }
 
@@ -275,7 +312,8 @@ export function planPageAutoNext(input: {
   chainCount: number;
 }): PageAutoNextPlan {
   if (input.page.endBehavior?.mode !== 'auto-next') return { kind: 'stop', reason: 'hold' };
-  if (input.chainCount >= AUTO_NEXT_CHAIN_LIMIT) return { kind: 'stop', reason: 'chain' };
+  if (!Number.isFinite(input.chainCount) || input.chainCount >= AUTO_NEXT_CHAIN_LIMIT)
+    return { kind: 'stop', reason: 'chain' };
   if (input.dialogueBlocking) return { kind: 'wait' };
   const usable = input.choices.filter((choice) => !choice.locked && Boolean(choice.exit.target));
   if (usable.length === 0) return { kind: 'stop', reason: 'no-exit' };

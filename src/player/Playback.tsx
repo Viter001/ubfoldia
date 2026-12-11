@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DialogueBeat, Layer, Page, PageTransition, Project } from '../core/project';
 import { sampleLayerEffects, type SampledLayerEffects } from '../core/effects';
 import { layerVisibleOnTrack, pagePlaybackDuration } from '../core/timeline';
@@ -29,6 +29,8 @@ import {
 import { DialogueOverlay, dialogueChoiceStyle } from './DialogueOverlay';
 import { PageTransitionFrame } from './PageTransitionFrame';
 export type ResolveAsset = (project: Project, id: string) => string;
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 /**
  * Page-local second the reader clock must keep sampling. The shared real page
@@ -179,13 +181,17 @@ export function Scene({
   // 断链 URL。颜色/渐变均来自已校验的十六进制值，不拼接原始 CSS 源。
   const paint = useMemo(() => pageBackgroundPaint(page), [page]);
   const backgroundImage = paint.image;
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (scaleOverride !== undefined) return;
     const el = container.current;
     if (!el) return;
-    const o = new ResizeObserver(() =>
-      setMeasuredScale(Math.min(el.clientWidth / project.width, el.clientHeight / project.height)),
-    );
+    const measure = () => {
+      if (el.clientWidth <= 0 || el.clientHeight <= 0) return;
+      const next = Math.min(el.clientWidth / project.width, el.clientHeight / project.height);
+      setMeasuredScale((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    const o = new ResizeObserver(measure);
     o.observe(el);
     return () => o.disconnect();
   }, [project.width, project.height, scaleOverride]);
@@ -482,7 +488,6 @@ export function Player({
     [finished, setFinished] = useState(false),
     [error, setError] = useState('');
   const [transitionFrame, setTransitionFrame] = useState<TransitionFrameState | null>(null);
-  const [autoTick, setAutoTick] = useState(0);
   const clock = useRef<number | null>(null),
     transitionRaf = useRef<number | null>(null),
     enteredKeyRef = useRef(''),
@@ -639,10 +644,11 @@ export function Player({
    */
   function startTransition(config: PageTransition, outgoing: OutgoingSnapshot) {
     if (transitionRaf.current !== null) cancelAnimationFrame(transitionRaf.current);
-    const startedAt = performance.now();
+    let startedAt: number | null = null;
     const durationMs = Math.max(1, config.duration * 1000);
     setTransitionFrame({ transition: config, progress: 0, outgoing });
     const tick = (now: number) => {
+      if (startedAt === null) startedAt = now;
       const progress = Math.min(1, Math.max(0, (now - startedAt) / durationMs));
       setTransitionFrame((current) =>
         current && current.transition === config ? { ...current, progress } : current,
@@ -664,10 +670,11 @@ export function Player({
   ) {
     const target = snapshot.pages.find((p) => p.id === id);
     if (!target) return false;
-    const outgoing = options.outgoing ?? captureOutgoing();
+    const outgoing = options.restart ? undefined : (options.outgoing ?? captureOutgoing());
     if (options.restart) audio().stopAll();
     audio().stopLocal();
-    if (isPageTransitionActive(target.transition)) startTransition(target.transition, outgoing);
+    if (!options.restart && outgoing && isPageTransitionActive(target.transition))
+      startTransition(target.transition, outgoing);
     else cancelTransition();
     autoChainRef.current = options.auto ? autoChainRef.current + 1 : 0;
     autoFiredRef.current = '';
@@ -713,7 +720,10 @@ export function Player({
     setSession(result.session);
     if (result.notice) setInteractionNotice(result.notice);
     applyRuntimeEffects(page, result.effects);
-    if (result.pageId) openPage(result.pageId, result.session, { outgoing });
+    if (result.pageId) {
+      const automatic = trigger.kind === 'page-enter' || trigger.kind === 'timeline-marker';
+      openPage(result.pageId, result.session, { outgoing, auto: automatic });
+    }
   }
   const dispatchTriggerRef = useRef(dispatchTrigger);
   dispatchTriggerRef.current = dispatchTrigger;
@@ -783,38 +793,50 @@ export function Player({
    */
   const sessionVariablesKey = JSON.stringify(session.variables);
   useEffect(() => {
+    if (entry !== visitTokenRef.current) return;
     const wait = pageAutoNextWait(page, pagePlaybackDuration(snapshot, page));
     if (wait === null) return;
     const visit = pageId + ':' + entry;
     if (autoFiredRef.current === visit) return;
     const token = visitTokenRef.current;
-    const remaining = visitStartedAtRef.current + wait * 1000 - performance.now();
-    if (remaining > 0) {
-      const timer = setTimeout(() => setAutoTick((value) => value + 1), Math.ceil(remaining));
-      return () => clearTimeout(timer);
-    }
-    if (token !== visitTokenRef.current) return;
-    const available = visibleChoices(page.exits, session);
-    const plan = planPageAutoNext({
-      page,
-      dialogueBlocking: dialogueBlocksAutoNext(
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const run = () => {
+      timer = null;
+      if (cancelled || token !== visitTokenRef.current || autoFiredRef.current === visit) return;
+      const left = visitStartedAtRef.current + wait * 1000 - performance.now();
+      if (left > 0) {
+        timer = setTimeout(run, Math.ceil(left));
+        return;
+      }
+      const available = visibleChoices(page.exits, sessionRef.current);
+      const plan = planPageAutoNext({
         page,
-        dialogue.phase,
-        dialogue.index,
-        available.length,
-      ),
-      choices: available,
-      chainCount: autoChainRef.current,
-    });
-    if (plan.kind !== 'navigate') return;
-    if (navigate(plan.exit, false, { auto: true })) autoFiredRef.current = visit;
-    // navigate is recreated with the render; the visit key and token above are
-    // the real guards against a stale schedule. Variables are the only session
+        dialogueBlocking: dialogueBlocksAutoNext(
+          page,
+          dialogue.phase,
+          dialogue.index,
+          available.length,
+        ),
+        choices: available,
+        chainCount: autoChainRef.current,
+      });
+      if (plan.kind !== 'navigate') return;
+      if (navigate(plan.exit, false, { auto: true })) autoFiredRef.current = visit;
+    };
+    const remaining = visitStartedAtRef.current + wait * 1000 - performance.now();
+    timer = setTimeout(run, Math.max(0, Math.ceil(remaining)));
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+    // navigate is recreated with the render; every timer is cancelled on state
+    // change and guarded by visit + visitTokenRef. Variables are the only session
     // field exit conditions read; a failed attempt only changes the trace, so
     // keying on variables avoids retrying a blocked route forever while still
     // re-evaluating a changed availability.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageId, entry, snapshot, page, dialogue, sessionVariablesKey, autoTick]);
+  }, [pageId, entry, snapshot, page, dialogue, sessionVariablesKey]);
 
   function navigate(
     destination: string | Page['exits'][number],
@@ -829,7 +851,7 @@ export function Player({
       restart ? null : pageId,
       destination,
     );
-    const outgoing = result.pageId ? captureOutgoing() : undefined;
+    const outgoing = !restart && result.pageId ? captureOutgoing() : undefined;
     sessionRef.current = result.session;
     setSession(result.session);
     setInteractionNotice(result.notice ?? '');
@@ -1098,6 +1120,7 @@ export function Player({
                   project={snapshot}
                   page={transitionFrame.outgoing.page}
                   animate={false}
+                  exposeLayerIds={false}
                   elapsed={transitionFrame.outgoing.elapsed}
                   missing={missing}
                   layerVisibility={transitionFrame.outgoing.layerVisibility}

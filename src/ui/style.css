@@ -3210,14 +3210,14 @@ input[type='color']::-webkit-color-swatch {
   gap: 4px;
   margin-bottom: 10px;
 }
-.inspector button:not(.primary):not(.danger) {
+.inspector button:not(.primary):not(.danger):not(.transition-preset) {
   border-color: var(--hairline);
   background: var(--raised);
   border-radius: 4px;
   padding: 5px 10px;
   font-size: 12px;
 }
-.inspector button:not(.primary):not(.danger):hover {
+.inspector button:not(.primary):not(.danger):not(.transition-preset):hover {
   background: var(--menu-hover);
   border-color: var(--border-strong);
 }

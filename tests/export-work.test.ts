@@ -785,3 +785,27 @@ test('reachable page backgrounds and end behaviour reach the runtime whitelist',
   assert.equal(failed.issues[0].severity, 'error');
   assert.match(failed.issues[0].message, /页面背景图片/);
 });
+
+test('disabled transitions omit transitions capability and disabled pan suppresses offline audio-effects warning', () => {
+  const source = validateProject(fixture());
+  source.pages[0].transition = { type: 'fade', duration: 0.8, enabled: false };
+  source.pages[1].transition = { type: 'none', duration: 0.5 };
+  const clip = source.pages[0].audioClips[0];
+  assert.ok(clip);
+  clip.pan = 0.7;
+  clip.audioEffects = {
+    volumeEnabled: true,
+    panEnabled: false,
+    panKeyframes: [{ time: 0, value: -0.5 }],
+  };
+  clip.filter = { enabled: false, type: 'muffled', mix: 0.6 };
+
+  const built = buildExportWork(source, '0.3.0');
+  assert.ok(built.book && built.manifest);
+  assert.equal(built.manifest.requiredCapabilities.includes('transitions'), false);
+  assert.equal(
+    built.issues.some((issue) => /声像|滤波/.test(issue.message)),
+    false,
+    JSON.stringify(built.issues),
+  );
+});

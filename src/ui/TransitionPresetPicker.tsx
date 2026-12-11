@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, DragEvent, ReactNode } from 'react';
+import type { DragEvent, ReactNode } from 'react';
 import {
   PAGE_TRANSITION_DIRECTIONS,
   PAGE_TRANSITION_TYPES,
@@ -9,7 +9,7 @@ import {
   type PageTransitionType,
   type Project,
 } from '../core/project';
-import { isPageTransitionActive, pageBackgroundPaint } from '../core/page-presentation';
+import { isPageTransitionActive } from '../core/page-presentation';
 import { PageTransitionFrame } from '../player/PageTransitionFrame';
 import { pageFlowPrevChoices } from './PageFlowNav';
 import { Scene } from './Scene';
@@ -68,10 +68,12 @@ const EASING_OPTIONS: ReadonlyArray<{ value: KeyframeEasing; label: string }> = 
   { value: 'ease-in', label: '渐入' },
   { value: 'ease-out', label: '渐出' },
   { value: 'ease-in-out', label: '柔和缓出' },
-  // Legacy/agent-authored values stay visible instead of silently blanking the select.
-  { value: 'hold', label: '定格' },
-  { value: 'bezier', label: '贝塞尔' },
 ];
+
+const LEGACY_EASING_LABELS: Partial<Record<KeyframeEasing, string>> = {
+  hold: '定格（兼容回退）',
+  bezier: '贝塞尔（兼容回退）',
+};
 
 /** Templates that actually consume a direction; other presets keep theirs untouched. */
 export const PAGE_TRANSITION_DIRECTIONAL: ReadonlySet<PageTransitionType> = new Set([
@@ -190,6 +192,8 @@ function TransitionDurationField({
 export type TransitionPreviewContext = {
   project: Project;
   page: Page;
+  /** Missing physical asset ids forwarded to the preview Scene. */
+  missing?: string[];
   /** Defaults to the real project aspect ratio. */
   aspectRatio?: number;
 };
@@ -294,11 +298,6 @@ export function TransitionPresetPicker({
     return preview.project.pages.find((candidate) => candidate.id === choice.pageId) ?? null;
   }, [preview]);
 
-  const placeholderPaint = useMemo(
-    () => (preview ? pageBackgroundPaint(preview.page) : null),
-    [preview],
-  );
-
   const aspectRatio = preview
     ? (preview.aspectRatio ??
       (preview.project.height > 0 ? preview.project.width / preview.project.height : 16 / 9))
@@ -307,6 +306,11 @@ export function TransitionPresetPicker({
   const direction = value.direction ?? 'left';
   const supportsDirection = transitionSupportsDirection(value.type);
   const easing = value.easing ?? 'ease-in-out';
+  const easingOptions = useMemo(() => {
+    const legacyLabel = LEGACY_EASING_LABELS[easing];
+    if (!legacyLabel) return EASING_OPTIONS;
+    return [...EASING_OPTIONS, { value: easing, label: legacyLabel }];
+  }, [easing]);
   const enabled = value.enabled !== false;
 
   function dragPayload(event: DragEvent<HTMLDivElement>) {
@@ -328,21 +332,25 @@ export function TransitionPresetPicker({
         aspectRatio={aspectRatio}
         incomingPageId={preview.page.id}
         outgoingPageId={upstream?.id}
-        incoming={<Scene project={preview.project} page={preview.page} exposeLayerIds={false} />}
+        incoming={
+          <Scene
+            project={preview.project}
+            page={preview.page}
+            missing={preview.missing}
+            exposeLayerIds={false}
+          />
+        }
         outgoing={
           previewing ? (
             upstream ? (
-              <Scene project={preview.project} page={upstream} exposeLayerIds={false} />
+              <Scene
+                project={preview.project}
+                page={upstream}
+                missing={preview.missing}
+                exposeLayerIds={false}
+              />
             ) : (
-              <div
-                className="transition-preview-placeholder"
-                style={
-                  {
-                    backgroundColor: placeholderPaint?.color,
-                    backgroundImage: placeholderPaint?.gradient ?? undefined,
-                  } as CSSProperties
-                }
-              >
+              <div className="transition-preview-placeholder">
                 <span>上游占位幕</span>
                 <small>本页之前没有已连接的页面</small>
               </div>
@@ -437,19 +445,20 @@ export function TransitionPresetPicker({
               onChange(transitionPresetEasing(value, event.target.value as KeyframeEasing))
             }
           >
-            {EASING_OPTIONS.map((option) => (
+            {easingOptions.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
               </option>
             ))}
           </select>
         </label>
-        {!compact && (
+        {(!compact || value.enabled !== undefined) && (
           <label className="field field-inline" title="关闭后保留模板参数，但本页不播放转场">
             <span>启用转场</span>
             <input
               type="checkbox"
-              data-testid="transition-enabled"
+              data-testid={compact ? undefined : 'transition-enabled'}
+              aria-label={compact ? '批量启用转场' : undefined}
               checked={enabled}
               onChange={(event) => onChange(transitionPresetEnabled(value, event.target.checked))}
             />
@@ -484,7 +493,7 @@ export function TransitionPresetPicker({
         </div>
       )}
 
-      {!compact && onApplyToSelected && (
+      {onApplyToSelected && (
         <button
           type="button"
           className="full"

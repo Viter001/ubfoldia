@@ -26,7 +26,7 @@ export function normalizeHexColor(input: string): string | null {
         .split('')
         .map((part) => part + part)
         .join('');
-  return HEX_COLOR.test(value) ? value : null;
+  return HEX_COLOR.test(value) ? value.toLowerCase() : null;
 }
 
 /** Stored advanced background mode; absent/null keeps the legacy solid colour. */
@@ -51,7 +51,29 @@ function BackgroundColorField({
   onCommit: (value: string) => void;
 }) {
   const [draft, setDraft] = useState(value);
+  const colorInputRef = useRef<HTMLInputElement>(null);
+  const committedRef = useRef(value);
+  const onCommitRef = useRef(onCommit);
+  committedRef.current = value;
+  onCommitRef.current = onCommit;
   useEffect(() => setDraft(value), [value]);
+
+  // React maps `onChange` on <input type="color"> to native `input`, which fires
+  // continuously while dragging the colour wheel. Commit once on native `change`
+  // so dragging never floods the undo stack.
+  useEffect(() => {
+    const input = colorInputRef.current;
+    if (!input) return;
+    const handleNativeChange = () => {
+      const next = normalizeHexColor(input.value);
+      if (!next) return;
+      setDraft(next);
+      if (next.toLowerCase() !== committedRef.current.toLowerCase()) onCommitRef.current(next);
+    };
+    input.addEventListener('change', handleNativeChange);
+    return () => input.removeEventListener('change', handleNativeChange);
+  }, []);
+
   function commit() {
     const next = normalizeHexColor(draft);
     if (!next) {
@@ -59,20 +81,18 @@ function BackgroundColorField({
       return;
     }
     setDraft(next);
-    if (next !== value) onCommit(next);
+    if (next.toLowerCase() !== value.toLowerCase()) onCommit(next);
   }
   return (
     <div className="field">
       <span>{label}</span>
       <div className="background-color-row">
         <input
+          ref={colorInputRef}
           type="color"
           aria-label={label + '色块'}
-          value={normalizeHexColor(value) ?? '#ffffff'}
-          onChange={(event) => {
-            setDraft(event.target.value);
-            onCommit(event.target.value);
-          }}
+          value={normalizeHexColor(draft) ?? normalizeHexColor(value) ?? '#ffffff'}
+          onChange={(event) => setDraft(event.target.value.toLowerCase())}
         />
         <input
           type="text"
@@ -94,6 +114,7 @@ function BackgroundColorField({
 export type PageBackgroundFieldsProps = {
   project: Project;
   page: Page;
+  missing?: string[];
   onPatch: (patch: { backgroundStyle?: PageBackgroundStyle | null }) => void;
 };
 
@@ -104,7 +125,12 @@ export type PageBackgroundFieldsProps = {
  * valid image asset never writes a fake asset id, and the old scene stays
  * visible until a real image is picked. Temporary drafts reset on page change.
  */
-export function PageBackgroundFields({ project, page, onPatch }: PageBackgroundFieldsProps) {
+export function PageBackgroundFields({
+  project,
+  page,
+  missing,
+  onPatch,
+}: PageBackgroundFieldsProps) {
   const stored = page.backgroundStyle ?? null;
   const [pendingMode, setPendingMode] = useState<BackgroundMode | null>(null);
   const [pendingImage, setPendingImage] = useState<{
@@ -124,17 +150,31 @@ export function PageBackgroundFields({ project, page, onPatch }: PageBackgroundF
 
   useEffect(() => {
     if (pendingMode && stored?.kind === pendingMode) setPendingMode(null);
-  }, [pendingMode, stored?.kind]);
+    if (stored?.kind === 'image' && pendingAssetRef.current === stored.assetId) {
+      pendingAssetRef.current = undefined;
+      setPendingImage(null);
+    }
+  }, [pendingMode, stored]);
 
   const mode: BackgroundMode = pendingMode ?? stored?.kind ?? 'solid';
   const imageAssets = useMemo(
     () => project.assets.filter((asset) => asset.kind === 'image'),
     [project.assets],
   );
+  useEffect(() => {
+    if (
+      pendingAssetRef.current &&
+      !imageAssets.some((asset) => asset.id === pendingAssetRef.current)
+    ) {
+      pendingAssetRef.current = undefined;
+      setPendingImage(null);
+    }
+  }, [imageAssets]);
   const storedImage = stored?.kind === 'image' ? stored : null;
   const imageAssetId =
     storedImage?.assetId ?? pendingAssetRef.current ?? pendingImage?.assetId ?? '';
   const selectedAsset = imageAssets.find((asset) => asset.id === imageAssetId) ?? null;
+  const isMissingFile = Boolean(selectedAsset && missing?.includes(selectedAsset.id));
   const fit: BackgroundFit = storedImage?.fit ?? pendingImage?.fit ?? 'cover';
   const opacity = storedImage?.opacity ?? pendingImage?.opacity ?? 1;
   const baseColor = HEX_COLOR.test(page.background) ? page.background : '#ffffff';
@@ -146,9 +186,14 @@ export function PageBackgroundFields({ project, page, onPatch }: PageBackgroundF
 
   function chooseMode(next: BackgroundMode) {
     if (next === mode) return;
-    setPendingMode(next);
     setPendingImage(null);
     pendingAssetRef.current = undefined;
+    const storedMode: BackgroundMode = stored?.kind ?? 'solid';
+    if (next === storedMode) {
+      setPendingMode(null);
+      return;
+    }
+    setPendingMode(next);
     if (next === 'solid') {
       onPatch({ backgroundStyle: { kind: 'solid', color: solidColor } });
       return;
@@ -295,6 +340,7 @@ export function PageBackgroundFields({ project, page, onPatch }: PageBackgroundF
             <select
               data-testid="page-background-fit"
               value={fit}
+              disabled={!imageAssets.length}
               onChange={(event) => commitFit(event.target.value as BackgroundFit)}
             >
               <option value="cover">铺满</option>
@@ -309,10 +355,16 @@ export function PageBackgroundFields({ project, page, onPatch }: PageBackgroundF
               min={0}
               max={1}
               step={0.05}
+              disabled={!imageAssets.length}
               testId="page-background-opacity"
               onCommit={commitOpacity}
             />
           </label>
+          {isMissingFile && (
+            <p className="help" role="status" data-testid="page-background-missing">
+              背景图片文件在磁盘上缺失（{selectedAsset?.name}），画布与播放将回退到底色。
+            </p>
+          )}
           {!selectedAsset && <p className="help">选择有效图片后才会写入背景；当前仍显示旧背景。</p>}
         </>
       )}

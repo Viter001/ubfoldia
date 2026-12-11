@@ -11,6 +11,7 @@
  * - 播放端可用 src/player/book.ts 的 toRuntimeProject(book) 恢复 validateProject 认可的只读运行结构
  *   （补齐 position / markers / music / voice / groupId / locked 等工程 schema 必填项）。
  */
+import { isPageTransitionActive } from './page-presentation';
 import {
   validateProject,
   type Asset,
@@ -642,7 +643,8 @@ export function collectRequiredCapabilities(book: ExportBook): ExportCapability[
     )
   )
     capabilities.push('crop');
-  if (book.pages.some((page) => page.transition.type !== 'none')) capabilities.push('transitions');
+  if (book.pages.some((page) => isPageTransitionActive(page.transition)))
+    capabilities.push('transitions');
   if (book.variables?.length) capabilities.push('variables');
   if (book.pages.some((page) => page.dialogue)) capabilities.push('dialogue');
   if (book.pages.some((page) => page.hotspots?.length || page.interactionGraph?.nodes.length))
@@ -652,12 +654,15 @@ export function collectRequiredCapabilities(book: ExportBook): ExportCapability[
 
 /** True when pan/filter data will be reduced to plain volume under file://. */
 function usesOfflineAudioEffects(page: Pick<ExportPage, 'audioClips'>): boolean {
-  return page.audioClips.some(
-    (clip) =>
-      (clip.pan !== undefined && clip.pan !== 0) ||
-      (clip.audioEffects?.panKeyframes?.length ?? 0) > 0 ||
-      (clip.filter !== undefined && clip.filter.enabled !== false && clip.filter.type !== 'none'),
-  );
+  return page.audioClips.some((clip) => {
+    const panEnabled = clip.audioEffects?.panEnabled !== false;
+    return (
+      (panEnabled &&
+        ((clip.pan !== undefined && clip.pan !== 0) ||
+          (clip.audioEffects?.panKeyframes?.length ?? 0) > 0)) ||
+      (clip.filter !== undefined && clip.filter.enabled !== false && clip.filter.type !== 'none')
+    );
+  });
 }
 
 /** One exported page's retained audio; tracks and interaction graph stay optional for old callers. */

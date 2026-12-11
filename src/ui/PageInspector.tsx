@@ -1,4 +1,13 @@
-import { startTransition, useCallback, useEffect, useOptimistic, useRef, useState } from 'react';
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useMemo,
+  useOptimistic,
+  useRef,
+  useState,
+} from 'react';
+import { createPortal } from 'react-dom';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { Command, Page, PageTransition, Project } from '../core/project';
 import { DEFAULT_AUTO_NEXT_DELAY } from '../core/page-presentation';
@@ -23,8 +32,15 @@ export function TransitionApplyDialog({
   onCancel: () => void;
   onConfirm: (pageIds: string[]) => void;
 }) {
-  const candidates = pages.filter((page) => page.id !== currentPageId);
+  const candidates = useMemo(
+    () => pages.filter((page) => page.id !== currentPageId),
+    [pages, currentPageId],
+  );
   const [selected, setSelected] = useState<string[]>([]);
+  const validSelected = useMemo(() => {
+    const ids = new Set(candidates.map((candidate) => candidate.id));
+    return selected.filter((id) => ids.has(id));
+  }, [candidates, selected]);
   const firstRef = useRef<HTMLInputElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
 
@@ -71,7 +87,7 @@ export function TransitionApplyDialog({
     }
   }
 
-  return (
+  const dialog = (
     <div
       className="modal-backdrop"
       onMouseDown={(event) => {
@@ -98,10 +114,10 @@ export function TransitionApplyDialog({
           >
             全选
           </button>
-          <button type="button" disabled={!selected.length} onClick={() => setSelected([])}>
+          <button type="button" disabled={!validSelected.length} onClick={() => setSelected([])}>
             取消全选
           </button>
-          <span className="muted">已选 {selected.length} 页 · 当前页不在可选目标内</span>
+          <span className="muted">已选 {validSelected.length} 页 · 当前页不在可选目标内</span>
         </div>
         <ul className="transition-apply-list">
           {candidates.map((candidate, index) => (
@@ -111,7 +127,7 @@ export function TransitionApplyDialog({
                   ref={index === 0 ? firstRef : undefined}
                   type="checkbox"
                   aria-label={candidate.name}
-                  checked={selected.includes(candidate.id)}
+                  checked={validSelected.includes(candidate.id)}
                   onChange={(event) => toggle(candidate.id, event.target.checked)}
                 />
                 <span>{candidate.name}</span>
@@ -128,15 +144,17 @@ export function TransitionApplyDialog({
             type="button"
             className="primary"
             data-testid="transition-apply-confirm"
-            disabled={!selected.length || !candidates.length}
-            onClick={() => onConfirm(selected)}
+            disabled={!validSelected.length || !candidates.length}
+            onClick={() => onConfirm(validSelected)}
           >
-            确认复用到 {selected.length} 页
+            确认复用到 {validSelected.length} 页
           </button>
         </div>
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(dialog, document.body) : dialog;
 }
 
 /**
@@ -147,10 +165,12 @@ export function TransitionApplyDialog({
 export function PageInspector({
   project,
   page,
+  missing,
   onCommand,
 }: {
   project: Project;
   page: Page;
+  missing?: string[];
   onCommand: (command: Command) => void | Promise<unknown>;
 }) {
   const [applyValue, setApplyValue] = useState<PageTransition | null>(null);
@@ -218,6 +238,7 @@ export function PageInspector({
       <PageBackgroundFields
         project={project}
         page={{ ...page, backgroundStyle }}
+        missing={missing}
         onPatch={editBackground}
       />
 
@@ -228,7 +249,7 @@ export function PageInspector({
         value={transition}
         onChange={editTransition}
         onApplyToSelected={(transition) => setApplyValue(transition)}
-        preview={{ project, page: { ...page, backgroundStyle } }}
+        preview={{ project, page: { ...page, backgroundStyle }, missing }}
       />
 
       <div className="section-heading">

@@ -278,6 +278,9 @@ async function testReader(host, name) {
     ),
   );
   assert.equal(await layerNode(activeScene, heading.id).locator('linearGradient stop').count(), 2);
+  if (name === 'preview' || name === 'file') {
+    await host.screenshot({ path: join(run, name + '-artwork-settled.png') });
+  }
   const next = reader.getByRole('button', { name: '走到末页', exact: true });
   await next.waitFor();
   await reader.getByRole('button', { name: '读下一幕', exact: true }).waitFor();
@@ -356,6 +359,11 @@ try {
   const beforeImage = (await state()).project.revision;
   await modes.selectOption('image');
   assert.equal((await state()).project.revision, beforeImage);
+  // Switching back to the already-stored mode without picking an image must not dirty the project.
+  await modes.selectOption('gradient');
+  assert.equal((await state()).project.revision, beforeImage);
+  await modes.selectOption('image');
+  assert.equal((await state()).project.revision, beforeImage);
   const backgroundAsset = right.getByTestId('page-background-asset');
   await backgroundAsset.selectOption(picture.id);
   await waitRevision(beforeImage + 1);
@@ -370,9 +378,35 @@ try {
     },
     { id: artwork.id, assetId: backdrop.id },
   );
+  await right.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await page.screenshot({ path: join(run, 'panel-bg-dark.png') });
   const authored = await state();
   await right.getByTestId('transition-preset-fade-black').click();
   await waitRevision(authored.project.revision + 1);
+  const darkCardContrast = await right.evaluate((element) => {
+    const active = element.querySelector('[data-testid="transition-preset-fade-black"]');
+    const idle = element.querySelector('[data-testid="transition-preset-none"]');
+    const a = getComputedStyle(active);
+    const b = getComputedStyle(idle);
+    return {
+      activeBg: a.backgroundColor,
+      idleBg: b.backgroundColor,
+      activeBorder: a.borderColor,
+      idleBorder: b.borderColor,
+    };
+  });
+  assert.notEqual(
+    darkCardContrast.activeBg,
+    darkCardContrast.idleBg,
+    JSON.stringify(darkCardContrast),
+  );
+  assert.notEqual(
+    darkCardContrast.activeBorder,
+    darkCardContrast.idleBorder,
+    JSON.stringify(darkCardContrast),
+  );
   await numberField(right.getByTestId('transition-duration'), 0.6);
   await right.getByTestId('transition-easing').selectOption('ease-out');
   const fade = docPage(await state(), artwork.id).transition;
@@ -392,6 +426,11 @@ try {
   await apply.click();
   const chooser = page.getByTestId('transition-apply-dialog');
   await chooser.waitFor();
+  assert.equal(
+    await chooser.evaluate((element) => element.parentElement?.parentElement === document.body),
+    true,
+    'TransitionApplyDialog portals cleanly to document.body outside .inspector',
+  );
   assert.ok(await chooser.getByTestId('transition-apply-confirm').isDisabled());
   await chooser.getByRole('button', { name: '取消', exact: true }).focus();
   await page.keyboard.press('Tab');
@@ -438,7 +477,33 @@ try {
   assert.equal(await endDelay.inputValue(), '0.3');
   assert.deepEqual(docPage(await state(), artwork.id).endBehavior, autoNext);
   await theme('冰瓷青白', 'porcelain-cyan');
+  const lightCardContrast = await right.evaluate((element) => {
+    const active = element.querySelector('[data-testid="transition-preset-fade-black"]');
+    const idle = element.querySelector('[data-testid="transition-preset-none"]');
+    const a = getComputedStyle(active);
+    const b = getComputedStyle(idle);
+    return {
+      activeBg: a.backgroundColor,
+      idleBg: b.backgroundColor,
+      activeBorder: a.borderColor,
+      idleBorder: b.borderColor,
+    };
+  });
+  assert.notEqual(
+    lightCardContrast.activeBg,
+    lightCardContrast.idleBg,
+    JSON.stringify(lightCardContrast),
+  );
+  assert.notEqual(
+    lightCardContrast.activeBorder,
+    lightCardContrast.idleBorder,
+    JSON.stringify(lightCardContrast),
+  );
   await page.screenshot({ path: join(run, 'panel-light.png') });
+  await right.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await page.screenshot({ path: join(run, 'panel-bg-light.png') });
   await theme('TUI 酸黄', 'tui-lime');
 
   await page.getByRole('button', { name: '返回流程', exact: true }).click();
@@ -558,6 +623,153 @@ try {
     await testReader(tab, protocol);
     await context.close();
   }
+
+  // ── 实时 Player 回归：零延时环路熔断、page-enter 竞态、交替死循环与从头开始清场 ──
+  // 1) 从头开始清场：startPage 自身配置了转场，点击「从头开始」必须立即清场不播离场冻结层。
+  await command({
+    type: 'page.patch',
+    pageId: intro.id,
+    patch: { transition: { type: 'fade-black', duration: 1.5, easing: 'linear' } },
+  });
+  await command({ type: 'exit.delete', pageId: ending.id, exitId: 'm41-exit-end' });
+  await command({ type: 'start.set', pageId: intro.id });
+  await page.getByRole('button', { name: '从头预览', exact: true }).click();
+  const restartPlayer = page.locator('.player');
+  await restartPlayer.getByRole('button', { name: '走进画廊', exact: true }).click();
+  await restartPlayer.getByRole('button', { name: '离开画廊', exact: true }).click();
+  await restartPlayer.getByRole('button', { name: '走到末页', exact: true }).click();
+  const restartBtn = restartPlayer.getByRole('button', { name: '从头开始', exact: true });
+  await restartBtn.waitFor();
+  await restartBtn.click();
+  await restartPlayer.getByRole('button', { name: '走进画廊', exact: true }).waitFor();
+  assert.equal(await restartPlayer.getByTestId('page-transition-outgoing').count(), 0);
+  await page.getByRole('button', { name: '退出预览 Esc' }).click();
+
+  // 2) page-enter 打开对白 + 零时长 delay:0 auto-next 竞态：对白必须先阻塞，推进结束后再自动跳页。
+  await command({
+    type: 'page.patch',
+    pageId: intro.id,
+    patch: {
+      transition: { type: 'none', duration: 0.4 },
+      endBehavior: { mode: 'auto-next', delay: 0 },
+    },
+  });
+  await command({
+    type: 'exit.patch',
+    pageId: intro.id,
+    exitId: 'm41-exit-intro',
+    label: '自动下一幕',
+    target: extra.id,
+  });
+  await command({
+    type: 'dialogue.patch',
+    pageId: intro.id,
+    dialogue: {
+      enabled: true,
+      autoStart: false,
+      beats: [
+        {
+          id: 'race-beat-1',
+          speaker: '旁白',
+          text: '先读完这句话再自动翻页',
+          afterBeat: 'close',
+        },
+      ],
+    },
+  });
+  await command({
+    type: 'interactionGraph.set',
+    pageId: intro.id,
+    graph: {
+      nodes: [
+        { id: 'race-ev', kind: 'event', x: 0, y: 0, trigger: { kind: 'page-enter' } },
+        {
+          id: 'race-act',
+          kind: 'action',
+          x: 120,
+          y: 0,
+          action: { kind: 'jump-beat', beatId: 'race-beat-1' },
+        },
+      ],
+      edges: [{ id: 'race-e1', source: 'race-ev', sourceHandle: 'out', target: 'race-act' }],
+    },
+  });
+  await page.getByRole('button', { name: '从头预览', exact: true }).click();
+  const racePlayer = page.locator('.player');
+  await racePlayer.getByText('先读完这句话再自动翻页').waitFor();
+  await page.waitForTimeout(180);
+  assert.ok(
+    await racePlayer.getByText('先读完这句话再自动翻页').isVisible(),
+    'page-enter jump-beat must block delay:0 auto-next until the reader closes dialogue',
+  );
+  // First Space reveals typewriter text (if needed), second advances and closes dialogue.
+  await page.keyboard.press('Space');
+  await page.waitForTimeout(60);
+  if (await racePlayer.locator('.dialogue-overlay').count()) {
+    await page.keyboard.press('Space');
+  }
+  await racePlayer.getByText('本次阅读结束').waitFor();
+  await page.getByRole('button', { name: '退出预览 Esc' }).click();
+
+  // 3) 零时长 delay:0 双页环路 + page-enter 交替环路：必须走异步 64 步熔断，零 React 更新深度崩溃。
+  await command({ type: 'dialogue.patch', pageId: intro.id, dialogue: null });
+  await command({
+    type: 'interactionGraph.set',
+    pageId: intro.id,
+    graph: { nodes: [], edges: [] },
+  });
+  await command({
+    type: 'exit.add',
+    pageId: extra.id,
+    label: '回 A',
+    target: intro.id,
+  });
+  await command({
+    type: 'page.patch',
+    pageId: extra.id,
+    patch: { endBehavior: { mode: 'auto-next', delay: 0 } },
+  });
+  await page.getByRole('button', { name: '从头预览', exact: true }).click();
+  await page.waitForTimeout(550);
+  const settledCycleTitle = await page.locator('.player header .muted').textContent();
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('.player header .muted').textContent(), settledCycleTitle);
+  assert.equal(await page.locator('.player-stage').count(), 1);
+  await page.getByRole('button', { name: '退出预览 Esc' }).click();
+
+  // 交替环路：intro (auto-next -> extra) <-> extra (page-enter navigate -> intro)
+  const extraLoopExitId = docPage(await state(), extra.id).exits[0].id;
+  await command({ type: 'exit.delete', pageId: extra.id, exitId: extraLoopExitId });
+  await command({
+    type: 'page.patch',
+    pageId: extra.id,
+    patch: { endBehavior: { mode: 'hold' } },
+  });
+  await command({
+    type: 'interactionGraph.set',
+    pageId: extra.id,
+    graph: {
+      nodes: [
+        { id: 'alt-ev', kind: 'event', x: 0, y: 0, trigger: { kind: 'page-enter' } },
+        {
+          id: 'alt-nav',
+          kind: 'navigate',
+          x: 120,
+          y: 0,
+          target: { kind: 'page', pageId: intro.id },
+        },
+      ],
+      edges: [{ id: 'alt-e1', source: 'alt-ev', sourceHandle: 'out', target: 'alt-nav' }],
+    },
+  });
+  await page.getByRole('button', { name: '从头预览', exact: true }).click();
+  await page.waitForTimeout(550);
+  const settledAltTitle = await page.locator('.player header .muted').textContent();
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('.player header .muted').textContent(), settledAltTitle);
+  assert.equal(await page.locator('.player-stage').count(), 1);
+  await page.getByRole('button', { name: '退出预览 Esc' }).click();
+
   assert.deepEqual(errors, []);
   console.log('PASS 页面背景与转场作者工具、批量撤销、三端转场/自动翻页/停留与作品导出', run);
 } catch (error) {

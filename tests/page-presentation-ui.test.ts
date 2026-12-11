@@ -308,3 +308,67 @@ test('the legacy transition alias still resolves to the single page panel', () =
   assert.deepEqual(layout.rightPanels, ['page']);
   assert.equal(layout.rightTab, 'page');
 });
+
+test('easing dropdown hides dead hold/bezier for authored transitions while showing legacy values cleanly', () => {
+  const { project, second } = fixture();
+  const page = pageOf(project, second);
+  const normal = inspector(project, page);
+  const easingSelect =
+    normal.match(/<select[^>]*data-testid="transition-easing"[\s\S]*?<\/select>/)?.[0] ?? '';
+  assert.ok(easingSelect);
+  assert.equal(easingSelect.includes('value="hold"'), false);
+  assert.equal(easingSelect.includes('value="bezier"'), false);
+
+  const legacyHold = inspector(project, {
+    ...page,
+    transition: { ...page.transition, easing: 'hold' },
+  });
+  const legacySelect =
+    legacyHold.match(/<select[^>]*data-testid="transition-easing"[\s\S]*?<\/select>/)?.[0] ?? '';
+  assert.ok(hasSelectedOption(legacySelect, 'hold'), 'legacy hold remains selectable/visible');
+  assert.match(legacySelect, /定格（兼容回退）/);
+});
+
+test('compact transition picker exposes enabled toggle when disabled and keeps onApplyToSelected', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(TransitionPresetPicker, {
+      compact: true,
+      value: { type: 'fade', duration: 0.6, enabled: false },
+      onChange: noop,
+      onApplyToSelected: noop,
+    }),
+  );
+  assert.match(html, /aria-label="批量启用转场"/);
+  assert.match(html, /data-testid="transition-apply"/);
+});
+
+test('page inspector forwards missing asset warnings and disables image fit/opacity when library has no images', () => {
+  const { project, second } = fixture();
+  const page = pageOf(project, second);
+  const missingHtml = renderToStaticMarkup(
+    React.createElement(PageInspector, {
+      project,
+      page,
+      missing: ['img-bg'],
+      onCommand: noop,
+    }),
+  );
+  assert.match(missingHtml, /data-testid="page-background-missing"/);
+  assert.match(missingHtml, /背景图片文件在磁盘上缺失/);
+  assert.equal(missingHtml.includes('scene-background-image'), false);
+
+  const noImagesProject: Project = {
+    ...project,
+    assets: project.assets.filter((asset) => asset.kind !== 'image'),
+  };
+  const emptyImgHtml = renderToStaticMarkup(
+    React.createElement(PageInspector, {
+      project: noImagesProject,
+      page,
+      onCommand: noop,
+    }),
+  );
+  assert.match(emptyImgHtml, /data-testid="page-background-fit"[^>]*disabled=""/);
+  assert.match(emptyImgHtml, /data-testid="page-background-opacity"[^>]*disabled=""/);
+  assert.equal(normalizeHexColor('#AABBCC'), '#aabbcc');
+});
