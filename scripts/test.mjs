@@ -14,15 +14,18 @@ function run(file, ...parameters) {
     windowsHide: true,
   });
   if (result.error) throw result.error;
-  if (result.status !== 0) process.exit(result.status ?? 1);
+  return result.status ?? 1;
 }
 
 if (desktop) {
-  run('test-unit.mjs', '--test-concurrency=4');
-  run('build-app.mjs');
-  run('smoke.mjs');
-  run('integration.mjs');
-  run('asset-studio-acceptance.mjs');
+  if (run('test-unit.mjs', '--test-concurrency=4') || run('build-app.mjs')) process.exit(1);
+  const failed = ['smoke.mjs', 'integration.mjs', 'asset-studio-acceptance.mjs'].filter(
+    (file) => run(file) !== 0,
+  );
+  if (failed.length) {
+    console.error('Desktop checks failed:', failed.join(', '));
+    process.exitCode = 1;
+  }
 } else {
-  run('test-unit.mjs', ...args);
+  process.exitCode = run('test-unit.mjs', ...args);
 }

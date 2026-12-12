@@ -3,6 +3,7 @@ import { resolve, join } from 'node:path';
 import { mkdir, cp, readFile, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
+import { waitForFlowReady } from './lib/electron-harness.mjs';
 const run = resolve('.agent/runs/mvp/host-' + Date.now()),
   projectDir = join(run, 'project'),
   profile = join(run, 'profile'),
@@ -34,7 +35,7 @@ try {
     await new Promise((r) => setTimeout(r, 100));
   }
   assert.ok(page);
-  await page.getByText('流程工作区', { exact: true }).waitFor();
+  await waitForFlowReady(page);
   await app.evaluate(({ dialog }, path) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
   }, input);

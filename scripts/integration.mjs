@@ -2,6 +2,7 @@ import { _electron as electron } from 'playwright';
 import { resolve, join, dirname } from 'node:path';
 import { mkdir, cp, readFile, writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { waitForFlowReady } from './lib/electron-harness.mjs';
 import ffmpeg from 'ffmpeg-static';
 import { spawnSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -35,7 +36,7 @@ try {
   }
   assert.ok(page);
   page.setDefaultTimeout(10000);
-  await page.getByText('流程工作区', { exact: true }).waitFor();
+  await waitForFlowReady(page);
   const invoke = (action, payload) =>
     page.evaluate(
       async ({ action, payload }) => {

@@ -2,6 +2,7 @@ import { _electron as electron } from 'playwright';
 import { resolve } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { waitForFlowReady } from './lib/electron-harness.mjs';
 await mkdir('.agent/runs/mvp/evidence', { recursive: true });
 const userData = resolve('.agent/runs/mvp/electron-profile-' + Date.now());
 await mkdir(userData, { recursive: true });
@@ -53,7 +54,7 @@ try {
     assert.equal(prefs.nodeIntegration, false);
   }
   console.log('Launch isolation', JSON.stringify(isolation));
-  await page.getByText('流程工作区', { exact: true }).waitFor();
+  await waitForFlowReady(page);
   assert.equal(await page.locator('.topbar').count(), 0, 'duplicate topbar removed');
   await page.screenshot({ path: '.agent/runs/mvp/evidence/flow.png' });
   for (const zoom of [1, 1.25, 1.5]) {
