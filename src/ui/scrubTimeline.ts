@@ -1,5 +1,5 @@
 import type { PointerEvent as ReactPointerEvent } from 'react';
-import { PAGE_TIME_LIMIT } from '../core/project';
+import { PAGE_TIME_LIMIT } from '../core/timeline-model';
 
 /** Keep the current zoom while a held playhead approaches either viewport edge. */
 export function scrubTimeline(

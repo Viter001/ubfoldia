@@ -77,6 +77,7 @@ import {
   planClipboardPaste,
   type TimelineClipboard,
 } from './timeline-clipboard';
+import { applyPageBatchPatch, applyPagePresentation, sameJsonValue } from './page-patch';
 export { PAGE_TIME_LIMIT };
 /**
  * Public interaction model types (design §3). They live in
@@ -2596,52 +2597,6 @@ function applyLayerReorder(page: Page, layerId: string, targetIndex: number): bo
   return true;
 }
 
-/**
- * Shared presentation patch for page.patch and pages.patch. Only an explicit
- * `background` write from an existing entry point clears the advanced style;
- * a patch that touches other fields never clears it. A solid style mirrors the
- * legacy `background` colour so old surfaces stay visually in sync.
- */
-/** Deep structural equality for plain JSON-compatible project records, ignoring key order. */
-function sameJsonValue(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    return a.every((item, index) => sameJsonValue(item, b[index]));
-  }
-  const left = a as Record<string, unknown>;
-  const right = b as Record<string, unknown>;
-  const leftKeys = Object.keys(left).filter((key) => left[key] !== undefined);
-  const rightKeys = Object.keys(right).filter((key) => right[key] !== undefined);
-  if (leftKeys.length !== rightKeys.length) return false;
-  return leftKeys.every(
-    (key) =>
-      Object.prototype.hasOwnProperty.call(right, key) && sameJsonValue(left[key], right[key]),
-  );
-}
-
-function applyPagePresentation(
-  page: Page,
-  patch: {
-    background?: string;
-    backgroundStyle?: PageBackgroundStyle | null;
-    endBehavior?: PageEndBehavior | null;
-  },
-): void {
-  if (patch.background !== undefined) page.background = patch.background;
-  if (patch.backgroundStyle !== undefined) {
-    page.backgroundStyle = structuredClone(patch.backgroundStyle);
-    if (page.backgroundStyle?.kind === 'solid') page.background = page.backgroundStyle.color;
-  } else if (patch.background !== undefined && page.backgroundStyle !== undefined) {
-    page.backgroundStyle = null;
-  }
-  if (patch.endBehavior !== undefined) {
-    if (patch.endBehavior === null) delete page.endBehavior;
-    else page.endBehavior = structuredClone(patch.endBehavior);
-  }
-}
-
 /** Removes graph nodes plus every edge touching them (one atomic cascade step). */
 function removeInteractionNodes(
   page: Page,
@@ -3862,21 +3817,7 @@ export class CommandService {
         break;
       }
       case 'pages.patch': {
-        // Validate the whole batch before touching any page so a bad page id
-        // never leaves a partially patched batch behind.
-        const seen = new Set<string>();
-        const targets = command.pageIds.map((pageId) => {
-          if (seen.has(pageId)) throw Error('DUPLICATE_PAGE');
-          seen.add(pageId);
-          return getPage(pageId);
-        });
-        const before = targets.map((pg) => structuredClone(pg));
-        const { transition, background, backgroundStyle, endBehavior } = command.patch;
-        for (const pg of targets) {
-          if (transition !== undefined) pg.transition = structuredClone(transition);
-          applyPagePresentation(pg, { background, backgroundStyle, endBehavior });
-        }
-        if (targets.every((pg, index) => sameJsonValue(before[index], pg))) noChange = true;
+        if (!applyPageBatchPatch(command, getPage)) noChange = true;
         break;
       }
       case 'bin.add': {

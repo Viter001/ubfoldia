@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GlobalAudioChannel, Page, Project } from '../core/project';
-import { PAGE_TIME_LIMIT } from '../core/project';
+import { PAGE_TIME_LIMIT } from '../core/timeline-model';
 import { roundMilliseconds } from '../core/timeline-model';
 import { AudioPlaybackEngine, type AudioMeterSource } from '../player/audio-engine';
 import { assetURL } from './api';

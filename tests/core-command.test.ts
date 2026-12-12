@@ -396,3 +396,91 @@ test('bounded receipts evict stale revisions first and never replay an undone co
   );
   assert.equal(s.project.pages.length, 2);
 });
+
+test('pages.patch batch patch is idempotent, atomic, revisioned and singly undoable', () => {
+  const s = fresh();
+  const a = addPage(s, 'A'),
+    b = addPage(s, 'B');
+  const revision = s.project.revision;
+  const cmd: Command = {
+    type: 'pages.patch',
+    pageIds: [a, b],
+    patch: { background: '#abcdef', endBehavior: { mode: 'auto-next', delay: 1 } },
+  };
+  const request = envelope(s, 'patch-1');
+  const first = s.execute(cmd, request);
+  assert.equal(first.revision, revision + 1);
+  s.execute({ type: 'page.patch', pageId: a, patch: { name: 'A2' } });
+  const afterEdit = JSON.stringify(s.snapshot());
+  assert.deepEqual(s.execute(cmd, request), first);
+  assert.equal(JSON.stringify(s.snapshot()), afterEdit, 'replay returns the original receipt');
+  // Repeating the same patch after an intervening command still reports no change.
+  const repeatBase = s.project.revision;
+  const repeat = s.execute(cmd, envelope(s, 'patch-2'));
+  assert.equal(repeat.revision, repeatBase, 'identical batch patch is a no-op revision');
+  assert.equal(
+    JSON.stringify(s.snapshot()),
+    afterEdit,
+    'no-op batch patch leaves the project untouched',
+  );
+
+  s.undo();
+  assert.equal(
+    s.snapshot().pages.find((page) => page.id === a)?.name,
+    'A',
+    'one undo reverts the intervening page edit, so the no-op patch added no history entry',
+  );
+  s.undo();
+  assert.equal(
+    s.snapshot().pages.find((page) => page.id === a)?.background,
+    '#faf8f2',
+    'the second undo reverts the batch patch',
+  );
+  s.redo();
+  assert.equal(
+    s.snapshot().pages.find((page) => page.id === a)?.background,
+    '#abcdef',
+    'one redo restores the whole batch',
+  );
+  s.redo();
+  assert.equal(
+    s.snapshot().pages.find((page) => page.id === a)?.name,
+    'A2',
+    'redo restores the page edit after the no-op patch',
+  );
+
+  // A bad page id rejects the whole batch before any page is written.
+  const beforeError = s.snapshot();
+  assert.throws(
+    () =>
+      s.execute({
+        type: 'pages.patch',
+        pageIds: [a, 'missing'],
+        patch: { background: '#000000' },
+      }),
+    /页面不存在/,
+  );
+  assert.deepEqual(s.snapshot(), beforeError, 'failed batch patch mutates nothing');
+
+  // A successful second revision change is undone by a single undo.
+  const revisionBefore = s.project.revision;
+  const bumped = s.execute({
+    type: 'pages.patch',
+    pageIds: [a, b],
+    patch: { background: '#fedcba' },
+  });
+  assert.equal(bumped.revision, revisionBefore + 1);
+  assert.deepEqual(
+    s.project.pages.map((page) => page.background),
+    ['#fedcba', '#fedcba'],
+  );
+  const beforeUndo = s.snapshot();
+  s.undo();
+  assert.deepEqual(
+    s.project.pages.map((page) => page.background),
+    ['#abcdef', '#abcdef'],
+    'one undo reverts the whole batch',
+  );
+  s.redo();
+  assert.deepEqual(s.snapshot().pages, beforeUndo.pages, 'one redo restores the whole batch');
+});

@@ -1,5 +1,5 @@
 import type { Layer, Page, Project } from '../core/project';
-import { PAGE_TIME_LIMIT } from '../core/project';
+import { PAGE_TIME_LIMIT } from '../core/timeline-model';
 import { pageExtent } from '../core/timeline-model';
 
 export const MIN_EXTENT_SECONDS = 6;

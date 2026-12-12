@@ -9,7 +9,7 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from 'react';
 import type { AudioClip, Command, Layer, Page, Project } from '../core/project';
-import { PAGE_TIME_LIMIT } from '../core/project';
+import { PAGE_TIME_LIMIT } from '../core/timeline-model';
 import { listLayerKeyframeTimes } from '../core/effects';
 import {
   clampLayerAnimationDuration,

@@ -15,7 +15,7 @@ import type {
   WheelEvent as ReactWheelEvent,
 } from 'react';
 import type { Command, KeyframeEasing, Layer, Page, Project } from '../core/project';
-import { PAGE_TIME_LIMIT } from '../core/project';
+import { PAGE_TIME_LIMIT } from '../core/timeline-model';
 import {
   cropToEdges,
   deleteKeyframes,

@@ -1,5 +1,5 @@
 import type { Page } from '../core/project';
-import { PAGE_TIME_LIMIT } from '../core/project';
+import { PAGE_TIME_LIMIT } from '../core/timeline-model';
 import {
   audioTrackGap,
   layerClipEnd,

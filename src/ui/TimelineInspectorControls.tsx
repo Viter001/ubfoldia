@@ -1,5 +1,5 @@
 import type { AudioClip, Layer } from '../core/project';
-import { PAGE_TIME_LIMIT } from '../core/project';
+import { PAGE_TIME_LIMIT } from '../core/timeline-model';
 import { MIN_AUDIO_SPLIT_SECONDS } from '../core/audio-effects';
 import { Field } from './RibbonControls';
 import { clamp, finite, roundTime } from './timeline-scale';

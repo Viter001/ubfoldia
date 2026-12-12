@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { CommandService, createProject } from '../src/core/project.ts';
 import { confirmLeave, isTrustedSender, type LeaveFlow } from '../src/electron/leave.ts';
 import type { LeaveChoice, LeavePrompt, LeaveResult } from '../src/shared/leave.ts';
 
@@ -139,6 +140,26 @@ function coordinatorHarness(
     },
   };
 }
+
+test('cancelling leave keeps the frozen project version and dirty state', async () => {
+  const service = new CommandService(createProject('未保存', 800, 600));
+  const saved = service.version;
+  service.execute({ type: 'page.add', name: 'A' });
+  const current = service.version;
+  const session = {
+    active: () => service,
+    dirty: () => service.version.revision !== saved.revision,
+    save: async () => assert.fail('unexpected save'),
+  };
+  const coordinator = new LeaveCoordinator({
+    session,
+    sendRequest: ({ id }) => queueMicrotask(() => coordinator.respond(id, 'cancel')),
+    sendResult: () => {},
+  });
+  assert.equal(await coordinator.mayLeave('open'), false);
+  assert.equal(service.version, current);
+  assert.ok(session.dirty());
+});
 
 test('leave coordinator cancels without saving and reopens for the next attempt', async () => {
   const h = coordinatorHarness();
