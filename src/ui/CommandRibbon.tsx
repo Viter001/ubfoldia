@@ -315,7 +315,6 @@ export function CommandRibbon({
                 type="button"
                 className="toolbar-btn accent-soft"
                 onClick={onNewDoc}
-                aria-label="新建处理稿"
                 title="新建一份静态素材处理稿"
               >
                 <Icon name="plus" size={13} />
@@ -393,7 +392,6 @@ export function CommandRibbon({
             type="button"
             className="toolbar-btn"
             disabled={importBusy}
-            aria-label="导入素材"
             title={importBusy ? '导入进行中，请等待本次导入完成' : '导入图片或音频素材'}
             onClick={onImport}
           >
@@ -405,7 +403,6 @@ export function CommandRibbon({
               type="button"
               className="toolbar-btn"
               disabled={importBusy}
-              aria-label="导入文件夹"
               title={importBusy ? '导入进行中，请等待本次导入完成' : '递归导入素材文件夹'}
               onClick={onImportFolder}
             >

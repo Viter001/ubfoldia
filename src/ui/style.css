@@ -3150,7 +3150,12 @@ input[type='color']::-webkit-color-swatch {
 }
 @media (max-width: 780px) {
   .command-tools .toolbar-btn span {
-    display: none;
+    /* Keep icon-only buttons named by their original text. */
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
   }
   .command-tools .toolbar-btn {
     width: 26px;
@@ -3184,7 +3189,11 @@ input[type='color']::-webkit-color-swatch {
 }
 @container studio-tools (max-width: 430px) {
   .toolbar-btn > span {
-    display: none;
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
   }
   .toolbar-btn {
     width: 26px;
