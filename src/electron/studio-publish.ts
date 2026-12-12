@@ -1,11 +1,10 @@
 import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { uid, type Asset } from '../core/project';
-import { parseStudioDocument } from '../core/studio-model';
+import { parseStudioDocument, type StudioDocument } from '../core/studio-model';
 import type { State, StudioDraft, StudioPublishMode, StudioPublishResult } from '../shared/studio';
 import type { ProjectSession } from './session';
 import {
-  saveStudioDocumentMetadata,
   saveStudioDraft,
   pngSizeFromDataUrl,
   versionedAssetPath,
@@ -22,8 +21,11 @@ import {
  *   Asset.id 保持不变，旧路径文件保留，撤销/重做都能恢复像素；
  * - part：写新素材并加进素材库，但不改 linkedAssetId。
  *
- * 发布前先保存完整草稿（doc.json + 蒙版/补色），发布后清媒体缓存并广播一次
- * 完整 State，使素材库、页面画布与阅读预览都按新 contentVersion 刷新。
+ * new / part 先写唯一 PNG，等 `asset.add` 成功后才一次性保存完整草稿
+ * （doc.json + 蒙版/补色，含最终 linkedAssetId）；linkedAssetId 写盘失败时
+ * 回滚命令并删除本次 PNG，旧处理稿在磁盘上原样保留。update 仍先保存草稿，
+ * 再版本化写盘。发布成功后清媒体缓存并广播一次完整 State，使素材库、页面
+ * 画布与阅读预览都按新 contentVersion 刷新。
  */
 export type StudioPublishSession = Pick<
   ProjectSession,
@@ -32,7 +34,8 @@ export type StudioPublishSession = Pick<
 
 export type StudioPublishDeps = {
   session: StudioPublishSession;
-  saveLink?: typeof saveStudioDocumentMetadata;
+  /** 仅测试注入：替代“需要绑定新素材”时的完整草稿保存。 */
+  saveLink?: typeof saveStudioDraft;
   publish: (options?: { broadcast?: boolean; refreshMedia?: boolean }) => Promise<State>;
   /** 成品路径切换后，旧路径的外部监听必须释放。 */
   externalWatch?: { stop(assetId: string): void };
@@ -104,11 +107,10 @@ export class StudioPublishService {
     )
       throw Error('INVALID_ASSET_PATH');
 
-    // 先落盘完整草稿，避免发布成功但蒙版/补字仍留在内存里。
-    let saved = await saveStudioDraft(root, draft);
-    const size = pngSizeFromDataUrl(png);
-
     if (mode === 'update' && linked) {
+      // 更新成品：仍先落盘完整草稿，避免发布成功但蒙版/补字仍留在内存里。
+      const saved = await saveStudioDraft(root, draft);
+      const size = pngSizeFromDataUrl(png);
       // 先停外部监听：版本化写入不应被自己的目录事件当成外部热刷新。
       this.deps.externalWatch?.stop(linked.id);
       const path = versionedAssetPath(linked);
@@ -136,6 +138,9 @@ export class StudioPublishService {
 
     const assetId = uid();
     const path = 'assets/' + assetId + '.png';
+    const bind =
+      mode === 'new' && !project.assets.some((item) => item.id === draft.doc.linkedAssetId);
+    const size = await writePublishedPng(root, path, png);
     const asset: Asset = {
       id: assetId,
       name,
@@ -145,17 +150,19 @@ export class StudioPublishService {
       width: size.width,
       height: size.height,
       contentVersion: 0,
-      sourceDocId: saved.id,
+      sourceDocId: draft.doc.id,
       ...(binId === null ? {} : { binId }),
     };
-    await writePublishedPng(root, path, png);
+    let saved: StudioDocument;
     try {
-      await service.withHistoryRollback(async () => {
+      saved = await service.withHistoryRollback(async () => {
         service.execute({ type: 'asset.add', asset });
-        if (mode === 'new' && !project.assets.some((asset) => asset.id === saved.linkedAssetId)) {
-          const saveLink = this.deps.saveLink ?? saveStudioDocumentMetadata;
-          saved = await saveLink(root, { ...saved, linkedAssetId: assetId });
-        }
+        if (!bind) return saveStudioDraft(root, draft);
+        const saveLink = this.deps.saveLink ?? saveStudioDraft;
+        return saveLink(root, {
+          doc: { ...draft.doc, linkedAssetId: assetId },
+          pixels: draft.pixels,
+        });
       });
     } catch (error) {
       await removeQuietly(join(root, path));

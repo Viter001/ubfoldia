@@ -4,12 +4,16 @@ import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProject, type Asset } from '../src/core/project.ts';
-import { createStudioDocument, type StudioDraft } from '../src/core/studio-model.ts';
+import {
+  createStudioDocument,
+  type StudioDraft,
+  type StudioLayer,
+} from '../src/core/studio-model.ts';
 import { scanUnusedAssets } from '../src/core/assets-cleanup.ts';
 import { ProjectSession } from '../src/electron/session.ts';
 import { saveProject } from '../src/electron/storage.ts';
 import { StudioPublishService } from '../src/electron/studio-publish.ts';
-import { loadStudioDraft } from '../src/electron/studio-storage.ts';
+import { loadStudioDraft, saveStudioDraft } from '../src/electron/studio-storage.ts';
 
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -71,6 +75,45 @@ function draft(
   };
 }
 
+function paintLayer(id: string): StudioLayer {
+  return {
+    id,
+    name: '补色',
+    type: 'paint',
+    visible: true,
+    locked: false,
+    x: 0,
+    y: 0,
+    width: 32,
+    height: 32,
+    rotation: 0,
+    flipX: false,
+    flipY: false,
+    opacity: 1,
+    blendMode: 'normal',
+    adjustments: { brightness: 0, contrast: 0, saturation: 0, temperature: 0 },
+    hasPixels: true,
+  };
+}
+
+/** 先在磁盘上放一份带补色像素的旧处理稿，模拟“已存在的稿”。 */
+async function existingDraft(root: string): Promise<{ draft: StudioDraft; dir: string }> {
+  const old: StudioDraft = {
+    doc: createStudioDocument({
+      id: 'doc-publish',
+      name: '旧稿',
+      width: 32,
+      height: 32,
+      linkedAssetId: null,
+      layers: [paintLayer('paint-old')],
+      updatedAt: '2026-12-02T12:00:00.000Z',
+    }),
+    pixels: { 'paint/paint-old.png': pngDataUrl },
+  };
+  await saveStudioDraft(root, old);
+  return { draft: old, dir: join(root, 'studio', 'doc-publish') };
+}
+
 test('metadata failure restores the exact command history and deletes only the staged PNG', async (t) => {
   const f = await fixture(t);
   const page = f.service.execute({ type: 'page.add', name: '待重做页' });
@@ -99,9 +142,85 @@ test('metadata failure restores the exact command history and deletes only the s
   assert.deepEqual(f.service.historyVersions, history);
   assert.equal(f.session.dirty(), false);
   assert.deepEqual(await readdir(join(f.root, 'assets')), ['source.png']);
+  // 关联写盘失败时不允许把新稿留在磁盘上。
+  await assert.rejects(access(join(f.root, 'studio', 'doc-publish')), /ENOENT/);
   f.service.redo();
   assert.equal(f.service.version.pages[0].id, page.id);
   assert.deepEqual((await f.session.state()).missing, []);
+});
+
+test('linking failure keeps the existing on-disk draft bytes and pixels', async (t) => {
+  const f = await fixture(t);
+  const old = await existingDraft(f.root);
+  const docFile = join(old.dir, 'doc.json');
+  const pixelFile = join(old.dir, 'paint', 'paint-old.png');
+  const docBefore = await readFile(docFile);
+  const pixelBefore = await readFile(pixelFile);
+  const page = f.service.execute({ type: 'page.add', name: '待重做页' });
+  f.service.undo();
+  await f.session.save();
+  const current = f.service.version,
+    history = f.service.historyVersions;
+  const publisher = new StudioPublishService({
+    session: f.session,
+    publish: async () => assert.fail('must not broadcast a failed publish'),
+    saveLink: async () => {
+      throw Error('EIO');
+    },
+  });
+  const fresh: StudioDraft = {
+    doc: { ...old.draft.doc, name: '新稿', layers: [paintLayer('paint-new')] },
+    pixels: { 'paint/paint-new.png': pngDataUrl },
+  };
+  await assert.rejects(
+    publisher.publish({ draft: fresh, png: pngDataUrl, name: '失败', binId: null, mode: 'new' }),
+    /EIO/,
+  );
+  // 旧 doc.json 与补色像素必须逐字节不变，重新打开仍是旧稿。
+  assert.deepEqual(await readFile(docFile), docBefore);
+  assert.deepEqual(await readFile(pixelFile), pixelBefore);
+  assert.deepEqual(await readdir(join(old.dir, 'paint')), ['paint-old.png']);
+  assert.deepEqual(await readdir(join(f.root, 'assets')), ['source.png']);
+  assert.equal(f.service.version, current);
+  assert.deepEqual(f.service.historyVersions, history);
+  assert.equal(f.session.dirty(), false);
+  f.service.redo();
+  assert.equal(f.service.version.pages[0].id, page.id);
+  await f.session.open(f.root);
+  const reopened = await loadStudioDraft(f.root, 'doc-publish');
+  assert.equal(reopened.doc.name, '旧稿');
+  assert.deepEqual(reopened.pixels, old.draft.pixels);
+});
+
+test('successful linking writes the new draft and pixels to disk', async (t) => {
+  const f = await fixture(t);
+  const old = await existingDraft(f.root);
+  const next: StudioDraft = {
+    doc: createStudioDocument({
+      id: 'doc-publish',
+      name: '新稿',
+      width: 32,
+      height: 32,
+      linkedAssetId: null,
+      layers: [paintLayer('paint-old'), paintLayer('paint-new')],
+      updatedAt: '2026-12-03T12:00:00.000Z',
+    }),
+    pixels: { ...old.draft.pixels, 'paint/paint-new.png': pngDataUrl },
+  };
+  const result = await f.publisher.publish({
+    draft: next,
+    png: pngDataUrl,
+    name: '新成品',
+    binId: null,
+    mode: 'new',
+  });
+  const saved = await loadStudioDraft(f.root, 'doc-publish');
+  assert.equal(saved.doc.name, '新稿');
+  assert.equal(saved.doc.linkedAssetId, result.assetId);
+  assert.deepEqual(saved.pixels, next.pixels);
+  assert.equal(result.draft.doc.linkedAssetId, result.assetId);
+  await access(join(f.root, 'assets', result.assetId + '.png'));
+  assert.equal(f.broadcasts.length, 1);
 });
 
 test('publishing a new asset writes the file, links the draft and saves it', async (t) => {
