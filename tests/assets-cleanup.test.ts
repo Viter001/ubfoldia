@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import React from 'react';
@@ -35,6 +35,53 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   });
   return { base, dir, session, assets };
 }
+
+for (const change of ['added', 'replaced', 'referenced', 'reopened', 'wrong-token'] as const) {
+  test('cleanup rejects a stale confirmation: ' + change, async (t) => {
+    const f = await fixture(t);
+    const src = join(f.base, 'first.png');
+    await writeFile(src, png);
+    const [asset] = await f.assets.importMany([src]);
+    await f.session.save();
+    const path = join(f.dir, f.session.active().version.assets[0].path);
+    const preview = await f.assets.previewCleanup();
+    const extra = join(f.dir, 'assets', 'added.png');
+    if (change === 'added') await writeFile(extra, png);
+    if (change === 'replaced') {
+      await rename(path, join(f.base, 'original.png'));
+      await writeFile(path, png);
+    }
+    if (change === 'reopened') await f.session.open(f.dir);
+    const token = change === 'wrong-token' ? 'invalid' : preview.confirmation;
+    await assert.rejects(
+      f.assets.cleanupUnused(token, change === 'referenced' ? [asset.assetId!] : []),
+      /CLEANUP_CHANGED/,
+    );
+    assert.equal(f.session.active().version.assets.length, 1);
+    await stat(path);
+    if (change === 'added') await stat(extra);
+  });
+}
+
+test('failed project save leaves the library, history and files untouched', async (t) => {
+  const f = await fixture(t);
+  const src = join(f.base, 'test.png');
+  await writeFile(src, png);
+  await f.assets.importMany([src]);
+  const service = f.session.active();
+  service.execute({ type: 'page.add', name: 'redo' });
+  service.undo();
+  const before = service.version,
+    history = service.historyVersions;
+  const preview = await f.assets.previewCleanup();
+  f.session.save = async () => {
+    throw Error('EIO');
+  };
+  await assert.rejects(f.assets.cleanupUnused(preview.confirmation), /EIO/);
+  assert.equal(service.version, before);
+  assert.deepEqual(service.historyVersions, history);
+  await stat(join(f.dir, before.assets[0].path));
+});
 
 test('unused asset scan protects active and undo-referenced assets while allowing safe prune', () => {
   const service = new CommandService(createProject('裁剪', 1280, 720));
@@ -130,7 +177,7 @@ test('AssetService previewCleanup and cleanupUnused remove unused assets and dis
   assert.equal(preview.dirty, true);
   assert.equal(preview.totalBytes, png.length * 2 + wav.length);
 
-  const result = await f.assets.cleanupUnused();
+  const result = await f.assets.cleanupUnused(preview.confirmation);
   assert.equal(result.removedAssets, 2);
   assert.equal(result.removedFiles, 3);
   assert.equal(result.freedBytes, png.length * 2 + wav.length);
@@ -148,6 +195,7 @@ test('CleanupAssetsDialog renders empty, preview, dirty and history notices', ()
   const emptyHtml = renderToStaticMarkup(
     React.createElement(CleanupAssetsDialog, {
       preview: {
+        confirmation: 'empty',
         unusedAssets: [],
         orphanFiles: [],
         protectedCount: 0,
@@ -164,6 +212,7 @@ test('CleanupAssetsDialog renders empty, preview, dirty and history notices', ()
   const populatedHtml = renderToStaticMarkup(
     React.createElement(CleanupAssetsDialog, {
       preview: {
+        confirmation: 'populated',
         unusedAssets: [
           { id: 'a1', name: '多余图片.png', path: 'assets/a1.png', kind: 'image', bytes: 2048 },
         ],
@@ -210,7 +259,7 @@ test('a deleted asset keeps its disk file while undo can still restore it', asyn
     'a file still reachable through undo history is not classified as an orphan',
   );
 
-  const result = await f.assets.cleanupUnused();
+  const result = await f.assets.cleanupUnused(preview.confirmation);
   assert.equal(result.removedAssets, 0);
   assert.equal(result.removedFiles, 0);
   assert.equal((await stat(removedPath)).isFile(), true);
@@ -233,7 +282,8 @@ test('cleaning an unused alias preserves the same file for a deleted asset in un
   const asset = service.project.assets.find((a) => a.id === result.assetId)!;
   service.execute({ type: 'asset.add', asset: { ...asset, id: 'unused-alias' } });
   service.execute({ type: 'asset.delete', assetIds: [asset.id] });
-  const cleanup = await f.assets.cleanupUnused();
+  const preview = await f.assets.previewCleanup();
+  const cleanup = await f.assets.cleanupUnused(preview.confirmation);
   assert.equal(cleanup.removedAssets, 1);
   assert.equal(cleanup.removedFiles, 0);
   service.undo();

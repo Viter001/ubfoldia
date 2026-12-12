@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProject } from '../src/core/project.ts';
@@ -9,6 +9,7 @@ import { AssetService } from '../src/electron/assets.ts';
 import { ProjectSession } from '../src/electron/session.ts';
 import { saveProject } from '../src/electron/storage.ts';
 import { deleteStudioDocument, saveStudioDraft } from '../src/electron/studio-storage.ts';
+import { StudioHistory } from '../src/ui/useStudioHistory.ts';
 
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -60,6 +61,48 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   return { base, root, session, assets, assetId: imported.assetId! };
 }
 
+test('unsaved image layers and both sides of the live studio history survive cleanup', async (t) => {
+  const f = await fixture(t);
+  const history = new StudioHistory();
+  const empty = {
+    doc: createStudioDocument({ id: 'draft', name: '草稿', width: 32, height: 32 }),
+    pixels: {},
+  };
+  history.open(empty, false);
+  history.edit({ ...empty, doc: { ...empty.doc, layers: [imageLayer(f.assetId)] } });
+  const check = async () => {
+    const ids = history.referencedAssets();
+    assert.deepEqual(ids, [f.assetId]);
+    const preview = await f.assets.previewCleanup(ids);
+    assert.equal(preview.studioProtectedCount, 1);
+    assert.equal(preview.totalBytes, 0);
+    assert.equal((await f.assets.cleanupUnused(preview.confirmation, ids)).removedFiles, 0);
+    await access(join(f.root, f.session.active().version.assets[0].path));
+  };
+  await check();
+  history.undo();
+  await check();
+  history.redo();
+  history.edit(empty);
+  history.markSaved(empty);
+  await check();
+  history.open(null, true);
+  assert.equal((await f.assets.previewCleanup(history.referencedAssets())).unusedAssets.length, 1);
+});
+
+test('case-only changes on case-insensitive volumes keep the same protected file', async (t) => {
+  const f = await fixture(t);
+  const path = join(f.root, f.session.active().version.assets[0].path);
+  const changed = path.slice(0, -4) + '.PNG';
+  await rename(path, changed);
+  if (!(await stat(path).catch(() => null))) return t.skip('case-sensitive volume');
+  const preview = await f.assets.previewCleanup([f.assetId]);
+  assert.equal(preview.orphanFiles.length, 0);
+  assert.equal(preview.totalBytes, 0);
+  await f.assets.cleanupUnused(preview.confirmation, [f.assetId]);
+  await access(changed);
+});
+
 test('cleanup preview counts studio-referenced originals and never deletes them', async (t) => {
   const f = await fixture(t);
   await saveStudioDraft(f.root, {
@@ -80,7 +123,7 @@ test('cleanup preview counts studio-referenced originals and never deletes them'
   assert.equal(preview.protectedCount, 0);
   const asset = f.session.active().project.assets.find((item) => item.id === f.assetId)!;
 
-  const result = await f.assets.cleanupUnused();
+  const result = await f.assets.cleanupUnused(preview.confirmation);
   assert.equal(result.removedAssets, 0);
   assert.equal(result.removedFiles, 0);
   assert.ok((await stat(join(f.root, asset.path))).isFile());
@@ -104,7 +147,7 @@ test('deleting the draft releases its source image to normal cleanup', async (t)
   assert.equal(preview.unusedAssets.length, 1);
   assert.equal(preview.studioProtectedCount, 0);
   const asset = f.session.active().project.assets.find((item) => item.id === f.assetId)!;
-  const result = await f.assets.cleanupUnused();
+  const result = await f.assets.cleanupUnused(preview.confirmation);
   assert.equal(result.removedAssets, 1);
   assert.equal(result.removedFiles, 1);
   await assert.rejects(access(join(f.root, asset.path)));

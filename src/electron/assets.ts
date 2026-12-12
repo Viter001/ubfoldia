@@ -1,6 +1,16 @@
-import { mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
-import { MAX_PROJECT_ASSETS, type Asset } from '../core/project';
+import { MAX_PROJECT_ASSETS, type Asset, type CommandService } from '../core/project';
 import { scanUnusedAssets } from '../core/assets-cleanup';
 import { binPathKey, planFolderBins } from '../core/assets-model';
 import type {
@@ -14,6 +24,16 @@ import type {
 } from '../shared/studio';
 import type { ProjectSession } from './session';
 import { readStudioReferencedAssetIds } from './studio-storage';
+
+const cleanupChanged = () => Error('CLEANUP_CHANGED：工程或清理清单已变化，请重新预览后确认');
+
+async function diskFile(actual: string) {
+  const info = await lstat(actual, { bigint: true });
+  if (!info.isFile() || !info.ino) throw cleanupChanged();
+  const key = String(info.dev) + ':' + info.ino;
+  const stamp = [key, info.size, info.mtimeNs, info.ctimeNs, info.birthtimeNs].join(':');
+  return { actual, size: Number(info.size), key, stamp };
+}
 
 export type MediaDecoder = {
   decodeImage(bytes: Buffer, mime: string): Promise<{ width: number; height: number }>;
@@ -297,18 +317,21 @@ export class AssetService {
     );
   }
 
-  private async inspectCleanup() {
+  private readonly confirmations = new WeakMap<CommandService, { token: string; plan: string }>();
+
+  private async inspectCleanup(liveIds: readonly string[]) {
     const service = this.deps.session.active();
     const root = this.deps.session.projectRoot;
     // 处理稿图片层引用的原图必须先于清理扫描读取；文档损坏时直接失败，
     // 绝不在无法确认引用关系的情况下删除素材。
     const studioAssetIds = await readStudioReferencedAssetIds(root);
+    for (const id of liveIds) studioAssetIds.add(id);
     const scan = scanUnusedAssets({
       current: service.version,
       history: service.historyVersions,
       studioAssetIds,
     });
-    const diskFiles = new Map<string, { actual: string; size: number }>();
+    const diskFiles = new Map<string, Awaited<ReturnType<typeof diskFile>>>();
     try {
       const rootReal = await realpath(root);
       const assetsReal = await realpath(join(root, 'assets'));
@@ -321,36 +344,63 @@ export class AssetService {
           const actual = await realpath(join(assetsReal, entry.name));
           const relFile = relative(assetsReal, actual);
           if (!relFile || relFile.startsWith('..') || isAbsolute(relFile)) continue;
-          const info = await stat(actual);
-          if (info.isFile()) diskFiles.set(`assets/${entry.name}`, { actual, size: info.size });
+          diskFiles.set(`assets/${entry.name}`, await diskFile(actual));
         }
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
 
+    // Resolve aliases against the actual volume. Lowercasing would conflate distinct
+    // files on case-sensitive volumes. Only a genuinely missing reference is ignored.
+    const keyFor = async (path: string) => {
+      const exact = diskFiles.get(path);
+      if (exact) return exact.key;
+      try {
+        const info = await stat(join(root, path), { bigint: true });
+        if (!info.isFile() || !info.ino) throw cleanupChanged();
+        return String(info.dev) + ':' + info.ino;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+      }
+    };
+    const protectedKeys = new Set<string>();
+    for (const path of scan.protectedAssetPaths) {
+      const key = await keyFor(path);
+      if (key) protectedKeys.add(key);
+    }
     const unusedPaths = new Set<string>();
-    const unusedAssets: UnusedAssetItem[] = scan.unused.map((asset) => {
-      unusedPaths.add(asset.path);
-      return {
+    const names = new Map([...diskFiles].map(([path, file]) => [file.key, path]));
+    const unusedAssets: UnusedAssetItem[] = [];
+    for (const asset of scan.unused) {
+      const key = await keyFor(asset.path);
+      const path = diskFiles.has(asset.path) ? asset.path : (key && names.get(key)) || asset.path;
+      unusedPaths.add(path);
+      unusedAssets.push({
         id: asset.id,
         name: asset.name,
         path: asset.path,
         kind: asset.kind,
-        bytes: diskFiles.get(asset.path)?.size ?? 0,
-      };
-    });
+        bytes: key && !protectedKeys.has(key) ? (diskFiles.get(path)?.size ?? 0) : 0,
+      });
+    }
     const orphanFiles: OrphanAssetFile[] = [];
     for (const [relPath, file] of diskFiles) {
-      if (scan.protectedAssetPaths.has(relPath) || unusedPaths.has(relPath)) continue;
+      if (protectedKeys.has(file.key) || unusedPaths.has(relPath)) continue;
       orphanFiles.push({ path: relPath, bytes: file.size });
     }
-    const targetPaths = [...diskFiles]
-      .filter(([path]) => !scan.protectedAssetPaths.has(path))
-      .map(([, file]) => file);
+    const targetPaths = [...diskFiles.values()].filter((file) => !protectedKeys.has(file.key));
     const totalBytes = targetPaths.reduce((sum, item) => sum + item.size, 0);
     return {
       service,
+      plan: JSON.stringify([
+        root,
+        service.version.revision,
+        unusedAssets,
+        orphanFiles,
+        targetPaths,
+      ]),
       unusedAssets,
       orphanFiles,
       protectedCount: scan.protectedByHistory.length,
@@ -361,30 +411,56 @@ export class AssetService {
     };
   }
 
-  async previewCleanup(): Promise<CleanupAssetsPreview> {
-    const { unusedAssets, orphanFiles, protectedCount, studioProtectedCount, totalBytes, dirty } =
-      await this.inspectCleanup();
-    return { unusedAssets, orphanFiles, protectedCount, studioProtectedCount, totalBytes, dirty };
+  async previewCleanup(liveIds: readonly string[] = []): Promise<CleanupAssetsPreview> {
+    const {
+      service,
+      plan,
+      unusedAssets,
+      orphanFiles,
+      protectedCount,
+      studioProtectedCount,
+      totalBytes,
+      dirty,
+    } = await this.inspectCleanup(liveIds);
+    const confirmation = randomUUID();
+    this.confirmations.set(service, { token: confirmation, plan });
+    return {
+      confirmation,
+      unusedAssets,
+      orphanFiles,
+      protectedCount,
+      studioProtectedCount,
+      totalBytes,
+      dirty,
+    };
   }
 
-  async cleanupUnused(): Promise<{
+  async cleanupUnused(
+    confirmation: string,
+    liveIds: readonly string[] = [],
+  ): Promise<{
     removedAssets: number;
     removedFiles: number;
     freedBytes: number;
   }> {
-    const { service, unusedAssets, targetPaths } = await this.inspectCleanup();
-    let pruned: Asset[] = [];
-    if (unusedAssets.length > 0) {
-      pruned = service.pruneAssets(unusedAssets.map((item) => item.id));
-      this.deps.session.clearMediaCache();
-    }
-    if (pruned.length > 0 || this.deps.session.dirty()) {
-      await this.deps.session.save();
-    }
+    const service = this.deps.session.active();
+    const approved = this.confirmations.get(service);
+    if (!approved || approved.token !== confirmation) throw cleanupChanged();
+    this.confirmations.delete(service);
+    const { plan, unusedAssets, targetPaths } = await this.inspectCleanup(liveIds);
+    if (approved.plan !== plan || service !== this.deps.session.active()) throw cleanupChanged();
+    const pruned = await service.withHistoryRollback(async () => {
+      const removed = service.pruneAssets(unusedAssets.map((item) => item.id));
+      if (removed.length !== unusedAssets.length) throw cleanupChanged();
+      if (removed.length || this.deps.session.dirty()) await this.deps.session.save();
+      return removed;
+    });
+    if (pruned.length) this.deps.session.clearMediaCache();
     let removedFiles = 0;
     let freedBytes = 0;
     for (const target of targetPaths) {
       try {
+        if ((await diskFile(target.actual)).stamp !== target.stamp) throw cleanupChanged();
         await unlink(target.actual);
         removedFiles += 1;
         freedBytes += target.size;

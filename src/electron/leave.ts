@@ -13,7 +13,7 @@ export type LeaveFlow = {
 
 export type LeaveSession = {
   dirty(): boolean;
-  active(): { project: { name: string } };
+  active(): { version: { name: string } };
   save(): Promise<void>;
 };
 
@@ -115,7 +115,7 @@ export class LeaveCoordinator {
         {
           isDirty: () => this.dirty(),
           id: this.options.id ?? (() => crypto.randomUUID()),
-          projectName: () => this.options.session.active().project.name,
+          projectName: () => this.options.session.active().version.name,
           request: (prompt) => {
             if (this.rendererGone) throw Error('窗口不可用，无法确认未保存修改');
             this.options.sendRequest(prompt);

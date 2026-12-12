@@ -36,6 +36,7 @@ async function request<A extends StudioAction>(
   return res.value;
 }
 export interface StudioWorkspaceHandle {
+  referencedAssets(): string[];
   newDoc(): void;
   sendImage(id: string): void;
   save(): Promise<boolean>;
@@ -381,6 +382,7 @@ export const StudioWorkspace = forwardRef<StudioWorkspaceHandle, StudioWorkspace
       });
     }
     useImperativeHandle(ref, () => ({
+      referencedAssets: () => history.referencedAssets(),
       newDoc,
       sendImage,
       save,
@@ -431,6 +433,9 @@ export const StudioWorkspace = forwardRef<StudioWorkspaceHandle, StudioWorkspace
     const opt = <K extends keyof StudioToolOptions>(key: K, value: StudioToolOptions[K]) =>
       setOptions((o) => ({ ...o, [key]: value }));
     const linked = !!doc?.linkedAssetId && project.assets.some((a) => a.id === doc.linkedAssetId);
+    const missingBin =
+      !!doc?.defaultTargetBinId &&
+      !project.assetBins.some((bin) => bin.id === doc.defaultTargetBinId);
     const studioLayers: PsLayerItem[] = [...(doc?.layers ?? [])].reverse().map((item) => {
       const imageAsset =
         item.type === 'image'
@@ -739,7 +744,7 @@ export const StudioWorkspace = forwardRef<StudioWorkspaceHandle, StudioWorkspace
               <h3>发布与拆件</h3>
               <StudioField label="目标素材箱">
                 <select
-                  value={doc.defaultTargetBinId ?? ''}
+                  value={missingBin ? '' : (doc.defaultTargetBinId ?? '')}
                   onChange={(e) => patchDoc({ defaultTargetBinId: e.target.value || null })}
                 >
                   <option value="">素材库根目录</option>
@@ -750,6 +755,9 @@ export const StudioWorkspace = forwardRef<StudioWorkspaceHandle, StudioWorkspace
                   ))}
                 </select>
               </StudioField>
+              {missingBin && (
+                <small role="status">原素材箱已删除，新素材将发布到素材库根目录。</small>
+              )}
               <div className="studio-actions">
                 <button disabled={busy} onClick={() => publish('new')}>
                   发布为新素材

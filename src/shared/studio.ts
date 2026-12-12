@@ -109,6 +109,7 @@ export type OrphanAssetFile = {
 };
 
 export type CleanupAssetsPreview = {
+  confirmation: string;
   unusedAssets: UnusedAssetItem[];
   orphanFiles: OrphanAssetFile[];
   protectedCount: number;
@@ -201,8 +202,11 @@ export type StudioRequests = {
   save: { payload: void; result: State };
   import: { payload: ImportAssetsPayload; result: ImportResultValue | null };
   'import-folder': { payload: ImportAssetsPayload; result: ImportFolderResultValue | null };
-  'cleanup-assets-preview': { payload: void; result: CleanupAssetsPreview };
-  'cleanup-assets': { payload: void; result: CleanupAssetsResult };
+  'cleanup-assets-preview': { payload: { studioAssetIds: string[] }; result: CleanupAssetsPreview };
+  'cleanup-assets': {
+    payload: { confirmation: string; studioAssetIds: string[] };
+    result: CleanupAssetsResult;
+  };
   approve: { payload: void; result: State };
   'studio-list': { payload: void; result: StudioDocumentSummary[] };
   'studio-open': { payload: { id: string }; result: StudioDraft };

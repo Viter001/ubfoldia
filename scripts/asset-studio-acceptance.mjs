@@ -160,6 +160,13 @@ try {
   await imageRow.waitFor();
   const sourceRow = panel.locator('[data-asset-id="' + studioSource.id + '"]');
   await sourceRow.getByLabel('放入当前处理稿').click();
+  // The saved draft is still empty. Exercise the live renderer-to-cleanup path.
+  await leftTab('素材').click();
+  await panel.getByTestId('asset-cleanup').click();
+  const cleanupDialog = page.getByRole('dialog', { name: '清理未引用素材' });
+  await cleanupDialog.getByText(/被「素材处理」处理稿引用/).waitFor();
+  assert.equal(await cleanupDialog.getByText(studioSource.name, { exact: true }).count(), 0);
+  await cleanupDialog.getByRole('button', { name: /取消|关闭/ }).click();
   await leftTab('图层').click();
   const layerRow = studio
     .locator('.studio-left .studio-row')
@@ -357,7 +364,7 @@ try {
   await actions.getByRole('button', { name: '关闭操作' }).click();
 
   // 9. 清理未引用素材保护处理稿引用的原图。
-  const preview = (await invoke('cleanup-assets-preview')).value;
+  const preview = (await invoke('cleanup-assets-preview', { studioAssetIds: [] })).value;
   assert.ok(preview.studioProtectedCount >= 1, 'studio draft references are protected');
   assert.equal(
     preview.unusedAssets.some((item) => item.id === studioSource.id),
@@ -506,9 +513,44 @@ try {
     const afterDelete = await restarted.page.evaluate(async (id) => {
       const deleted = await window.studio.invoke('studio-delete', { id });
       if (!deleted.ok) throw Error(deleted.error);
-      return (await window.studio.invoke('cleanup-assets-preview')).value;
+      return (await window.studio.invoke('cleanup-assets-preview', { studioAssetIds: [] })).value;
     }, summary.id);
     assert.ok(afterDelete.unusedAssets.some((asset) => asset.id === studioSource.id));
+    const reopenedPage = restarted.page;
+    const studioTab = reopenedPage
+      .locator('.workspace-switch')
+      .getByRole('button', { name: '素材处理' });
+    await studioTab.click();
+    const header = reopenedPage.locator('.studio-center header strong');
+    await reopenedPage
+      .locator('.studio-left')
+      .getByRole('button', { name: /新建处理稿/ })
+      .click();
+    const create = reopenedPage.getByRole('dialog', { name: '新建处理稿' });
+    await create.getByLabel('名称').fill('应放弃的稿');
+    await create.getByRole('button', { name: '创建处理稿' }).click();
+    await header.filter({ hasText: '应放弃的稿' }).waitFor();
+    await restarted.app.evaluate(
+      ({ dialog }, filePath) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
+      },
+      join(PROJECT, 'project.json'),
+    );
+    const leavePrompt = reopenedPage.getByRole('dialog', { name: '继续前保存更改？' });
+    await reopenedPage.keyboard.press('Control+o');
+    await leavePrompt.getByRole('button', { name: '取消' }).click();
+    await leavePrompt.waitFor({ state: 'detached' });
+    assert.equal(await header.innerText(), '应放弃的稿');
+    await reopenedPage.keyboard.press('Control+o');
+    await leavePrompt.getByRole('button', { name: '不保存继续' }).click();
+    await reopenedPage.locator('.react-flow__node').first().waitFor();
+    await studioTab.click();
+    await header.filter({ hasText: '素材处理' }).waitFor();
+    await reopenedPage.keyboard.press('Control+s');
+    const remaining = await reopenedPage.evaluate(
+      async () => (await window.studio.invoke('studio-list')).value,
+    );
+    assert.ok(!remaining.some((doc) => doc.name === '应放弃的稿'));
   } finally {
     await restarted.close();
   }

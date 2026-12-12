@@ -113,7 +113,7 @@ function coordinatorHarness(
   const coordinator = new LeaveCoordinator({
     session: {
       dirty: overrides.dirty ?? (() => true),
-      active: () => ({ project: { name: '林间来信' } }),
+      active: () => ({ version: { name: '林间来信' } }),
       save: async () => {
         saves++;
         if (overrides.save) return overrides.save();

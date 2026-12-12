@@ -244,11 +244,16 @@ export function hotspotIsActive(
   return true;
 }
 
-/** True when a page with zero visible exits still has active hotspots/graph actions that can progress the story. */
+export function hasUsableChoice(choices: ReturnType<typeof visibleChoices>): boolean {
+  return choices.some(({ exit, locked }) => !!exit.target && !locked);
+}
+
+/** Only currently reachable hotspots and pending marker events can keep a dead end open. */
 export function hasInteractiveProgress(
   page: Page,
   session: InteractionSession,
   layerIsVisible: (id: string) => boolean = () => true,
+  options: { elapsed?: number; hotspotsBlocked?: boolean } = {},
 ): boolean {
   const graph = page.interactionGraph;
   if (!graph?.nodes.length) return false;
@@ -261,8 +266,12 @@ export function hasInteractiveProgress(
     .filter((node) => {
       if (node.kind !== 'event') return false;
       if (node.trigger.kind === 'hotspot-click' || node.trigger.kind === 'hotspot-hover')
-        return activeHotspotIds.has(node.trigger.hotspotId);
-      return node.trigger.kind === 'timeline-marker';
+        return !options.hotspotsBlocked && activeHotspotIds.has(node.trigger.hotspotId);
+      if (node.trigger.kind !== 'timeline-marker') return false;
+      const { markerId } = node.trigger;
+      return page.markers.some(
+        (marker) => marker.id === markerId && marker.at > (options.elapsed ?? -Infinity) + 0.001,
+      );
     })
     .map((node) => node.id);
   if (!startIds.length) return false;

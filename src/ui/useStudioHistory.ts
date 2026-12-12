@@ -1,5 +1,6 @@
 import { useState, useSyncExternalStore } from 'react';
 import type { StudioDraft } from '../core/studio-model';
+import { referencedAssetIdsInStudioDocs } from '../core/studio-model';
 
 /** Drafts are immutable: unchanged layers and encoded pixel planes are shared by reference. */
 export class StudioHistory {
@@ -22,6 +23,11 @@ export class StudioHistory {
   }
   get draft() {
     return this.current;
+  }
+  referencedAssets(): string[] {
+    const drafts = [...this.past, ...this.future];
+    if (this.current) drafts.push(this.current);
+    return [...referencedAssetIdsInStudioDocs(drafts.map((draft) => draft.doc))];
   }
   get dirty() {
     return this.current !== this.saved;

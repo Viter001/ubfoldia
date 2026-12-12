@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProject, type Asset } from '../src/core/project.ts';
@@ -70,6 +70,39 @@ function draft(
     pixels,
   };
 }
+
+test('metadata failure restores the exact command history and deletes only the staged PNG', async (t) => {
+  const f = await fixture(t);
+  const page = f.service.execute({ type: 'page.add', name: '待重做页' });
+  f.service.undo();
+  await f.session.save();
+  const current = f.service.version,
+    history = f.service.historyVersions;
+  const publisher = new StudioPublishService({
+    session: f.session,
+    publish: async () => assert.fail('must not broadcast a failed publish'),
+    saveLink: async () => {
+      throw Error('EIO');
+    },
+  });
+  await assert.rejects(
+    publisher.publish({
+      draft: draft(),
+      png: pngDataUrl,
+      name: '失败',
+      binId: null,
+      mode: 'new',
+    }),
+    /EIO/,
+  );
+  assert.equal(f.service.version, current);
+  assert.deepEqual(f.service.historyVersions, history);
+  assert.equal(f.session.dirty(), false);
+  assert.deepEqual(await readdir(join(f.root, 'assets')), ['source.png']);
+  f.service.redo();
+  assert.equal(f.service.version.pages[0].id, page.id);
+  assert.deepEqual((await f.session.state()).missing, []);
+});
 
 test('publishing a new asset writes the file, links the draft and saves it', async (t) => {
   const f = await fixture(t);
@@ -161,6 +194,31 @@ test('publishing a part adds an asset without changing the linked target', async
   assert.equal(asset.sourceDocId, 'doc-publish');
   assert.equal(result.draft.doc.linkedAssetId, 'asset-source');
 });
+
+for (const mode of ['new', 'update', 'part'] as const) {
+  test('publish after deletion of the last destination bin: ' + mode, async (t) => {
+    const f = await fixture(t);
+    const binId = f.service.execute({ type: 'bin.add', name: '待删素材箱' }).id!;
+    const input = draft('asset-source');
+    input.doc.defaultTargetBinId = binId;
+    f.service.execute({ type: 'bin.delete', binId });
+    await f.session.save();
+    await f.session.open(f.root);
+    const result = await f.publisher.publish({
+      mode,
+      draft: input,
+      png: pngDataUrl,
+      name: '恢复发布',
+      binId,
+    });
+    assert.equal(result.draft.doc.defaultTargetBinId, null);
+    const asset = f.session.active().version.assets.find((item) => item.id === result.assetId);
+    assert.ok(asset);
+    assert.equal(asset.binId ?? null, null);
+    if (mode === 'update') assert.equal(asset.id, 'asset-source');
+    assert.equal((await loadStudioDraft(f.root, input.doc.id)).doc.defaultTargetBinId, null);
+  });
+}
 
 test('publish rejects an invalid mode, bin or missing linked target before writing', async (t) => {
   const f = await fixture(t);

@@ -2711,6 +2711,23 @@ export class CommandService {
   get historyVersions(): readonly Project[] {
     return [...this.past, ...this.future];
   }
+  /**
+   * For serialized, internal (receipt-free) commands that also need a disk write.
+   * A normal undo would enqueue the failed version and lose the previous redo branch.
+   */
+  async withHistoryRollback<T>(operation: () => Promise<T>): Promise<T> {
+    const current = this.current;
+    const past = [...this.past];
+    const future = [...this.future];
+    try {
+      return await operation();
+    } catch (error) {
+      this.current = current;
+      this.past = past;
+      this.future = future;
+      throw error;
+    }
+  }
   pruneAssets(assetIds: readonly string[]): Asset[] {
     if (!assetIds.length) return [];
     const protectedIds = referencedAssetIdsInPages(

@@ -32,6 +32,7 @@ export type StudioPublishSession = Pick<
 
 export type StudioPublishDeps = {
   session: StudioPublishSession;
+  saveLink?: typeof saveStudioDocumentMetadata;
   publish: (options?: { broadcast?: boolean; refreshMedia?: boolean }) => Promise<State>;
   /** 成品路径切换后，旧路径的外部监听必须释放。 */
   externalWatch?: { stop(assetId: string): void };
@@ -76,11 +77,19 @@ export class StudioPublishService {
   constructor(private readonly deps: StudioPublishDeps) {}
 
   async publish(input: unknown): Promise<StudioPublishResult> {
-    const { draft, png, name, binId, mode } = readPayload(input);
+    const inputData = readPayload(input);
+    const { png, name, mode } = inputData;
+    let { draft, binId } = inputData;
     const session = this.deps.session;
     const service = session.active();
     const root = session.projectRoot;
     const project = service.version;
+    const previous = draft.doc.defaultTargetBinId;
+    if (previous !== null && !project.assetBins.some((bin) => bin.id === previous)) {
+      // The draft can outlive its destination. Do not accept unrelated invalid ids.
+      if (binId === previous) binId = null;
+      draft = { ...draft, doc: { ...draft.doc, defaultTargetBinId: null } };
+    }
     if (binId !== null && !project.assetBins.some((bin) => bin.id === binId))
       throw Error('INVALID_BIN');
     const linked =
@@ -141,25 +150,16 @@ export class StudioPublishService {
     };
     await writePublishedPng(root, path, png);
     try {
-      service.execute({ type: 'asset.add', asset });
+      await service.withHistoryRollback(async () => {
+        service.execute({ type: 'asset.add', asset });
+        if (mode === 'new' && !project.assets.some((asset) => asset.id === saved.linkedAssetId)) {
+          const saveLink = this.deps.saveLink ?? saveStudioDocumentMetadata;
+          saved = await saveLink(root, { ...saved, linkedAssetId: assetId });
+        }
+      });
     } catch (error) {
       await removeQuietly(join(root, path));
       throw error;
-    }
-
-    if (mode === 'new' && !project.assets.some((asset) => asset.id === saved.linkedAssetId)) {
-      try {
-        saved = await saveStudioDocumentMetadata(root, { ...saved, linkedAssetId: assetId });
-      } catch (error) {
-        // 文档落盘失败时回滚素材库条目与文件，避免留下没有来源稿的成品。
-        try {
-          service.undo();
-        } catch {
-          // 回滚失败保留原始错误；文件单独删除。
-        }
-        await removeQuietly(join(root, path));
-        throw error;
-      }
     }
     session.clearMediaCache();
     await this.deps.publish({ broadcast: true, refreshMedia: true });

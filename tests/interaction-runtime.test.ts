@@ -298,4 +298,35 @@ test('hasInteractiveProgress and pointInPolygon detect active exploration puzzle
     runtime.hasInteractiveProgress(puzzlePage, runtime.createInteractionSession()),
     true,
   );
+  const session = runtime.createInteractionSession();
+  assert.equal(
+    runtime.hasInteractiveProgress(puzzlePage, session, undefined, { hotspotsBlocked: true }),
+    false,
+  );
+});
+
+test('a consumed marker or a disabled-only choice must not suppress restart', () => {
+  const session = runtime.createInteractionSession(definitions);
+  const page = {
+    id: 'end',
+    layers: [],
+    exits: [],
+    markers: [{ id: 'm', at: 0.1 }],
+    interactionGraph: {
+      nodes: [
+        { id: 'ev', kind: 'event', trigger: { kind: 'timeline-marker', markerId: 'm' } },
+        { id: 'act', kind: 'action', action: { kind: 'mutate-variable' } },
+      ],
+      edges: [{ source: 'ev', target: 'act' }],
+    },
+  } as unknown as Page;
+  assert.equal(runtime.hasInteractiveProgress(page, session, undefined, { elapsed: 0 }), true);
+  assert.equal(runtime.hasInteractiveProgress(page, session, undefined, { elapsed: 0.1 }), false);
+  const locked = runtime.visibleChoices(
+    [{ ...exit, condition: rule, whenLocked: 'disable' }],
+    session,
+  );
+  assert.equal(locked.length, 1);
+  assert.equal(runtime.hasUsableChoice(locked), false);
+  assert.equal(runtime.hasUsableChoice(runtime.visibleChoices([exit], session)), true);
 });

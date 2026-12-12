@@ -8,6 +8,7 @@ import {
   changeVariable,
   createInteractionSession,
   hasInteractiveProgress,
+  hasUsableChoice,
   hotspotIsActive,
   nextDialogueBeat,
   resolveNavigation,
@@ -945,10 +946,14 @@ export function Player({
   const showDialogueOverlay =
     dialogue.phase !== 'closed' && Boolean((dialogue.phase === 'beat' && beat) || overlayChoices);
   const showFooterChoices = page.dialogue?.enabled !== true || !showDialogueOverlay;
-  const canExplore = hasInteractiveProgress(page, session, (layerId) =>
-    layerBaseVisible(page, layerId, elapsed),
+  const canExplore = hasInteractiveProgress(
+    page,
+    session,
+    (layerId) => layerBaseVisible(page, layerId, elapsed),
+    { elapsed, hotspotsBlocked: showDialogueOverlay },
   );
-  const showRestart = !choices.length && dialogue.phase !== 'beat' && !canExplore;
+  const canChoose = hasUsableChoice(choices);
+  const showRestart = !canChoose && dialogue.phase !== 'beat' && !canExplore;
   const activeHotspots = !showDialogueOverlay
     ? (page.hotspots ?? []).filter((hotspot) =>
         hotspotIsActive(hotspot, session, (layerId) => layerBaseVisible(page, layerId, elapsed)),
@@ -1166,23 +1171,25 @@ export function Player({
           {error ||
             (dialogue.phase === 'beat'
               ? '点击或按空格继续对白'
-              : canExplore && !choices.length
-                ? '点击画面探索'
-                : finished
-                  ? planPageAutoNext({
-                      page,
-                      dialogueBlocking: dialogueBlocksAutoNext(
+              : showRestart
+                ? '可从头开始阅读'
+                : canExplore && !canChoose
+                  ? '点击画面探索'
+                  : finished
+                    ? planPageAutoNext({
                         page,
-                        dialogue.phase,
-                        dialogue.index,
-                        choices.length,
-                      ),
-                      choices,
-                      chainCount: autoChainRef.current,
-                    }).kind === 'navigate'
-                    ? '即将自动翻页…'
-                    : '本页播放完毕 · 停留在此页'
-                  : '选择一个方向，让故事继续')}
+                        dialogueBlocking: dialogueBlocksAutoNext(
+                          page,
+                          dialogue.phase,
+                          dialogue.index,
+                          choices.length,
+                        ),
+                        choices,
+                        chainCount: autoChainRef.current,
+                      }).kind === 'navigate'
+                      ? '即将自动翻页…'
+                      : '本页播放完毕 · 停留在此页'
+                    : '选择一个方向，让故事继续')}
         </span>
         <div className="choices">
           {showFooterChoices && choiceButtons()}

@@ -36,23 +36,18 @@ export function CleanupAssetsDialog({
               <p className="help">当前工程有未保存修改，确认清理时将一并保存工程。</p>
             )}
             <ul className="asset-cleanup-list">
-              {preview.unusedAssets.slice(0, 8).map((item) => (
+              {preview.unusedAssets.map((item) => (
                 <li key={item.id}>
                   <span>{item.name}</span>
                   <small>{formatBytes(item.bytes)}</small>
                 </li>
               ))}
-              {preview.orphanFiles.slice(0, 8).map((file) => (
+              {preview.orphanFiles.map((file) => (
                 <li key={file.path}>
                   <span>{file.path}（孤立文件）</span>
                   <small>{formatBytes(file.bytes)}</small>
                 </li>
               ))}
-              {totalCount > 16 && (
-                <li>
-                  <small>另有 {totalCount - 16} 项未展开…</small>
-                </li>
-              )}
             </ul>
           </>
         )}
@@ -65,7 +60,7 @@ export function CleanupAssetsDialog({
         {!!preview.studioProtectedCount && (
           <p className="help">
             另有 {preview.studioProtectedCount}{' '}
-            个素材被「素材处理」处理稿引用，已自动保留；删除对应处理稿后才会计入可清理范围。
+            个素材被「素材处理」处理稿引用（含撤销、重做历史），已自动保留。
           </p>
         )}
         <div className="row end">

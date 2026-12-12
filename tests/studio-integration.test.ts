@@ -275,6 +275,7 @@ test('cleanup dialog reports assets that only the studio drafts still reference'
   const html = renderToStaticMarkup(
     React.createElement(CleanupAssetsDialog, {
       preview: {
+        confirmation: 'studio',
         unusedAssets: [],
         orphanFiles: [],
         protectedCount: 0,

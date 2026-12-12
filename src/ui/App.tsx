@@ -147,6 +147,19 @@ export function App() {
   const flowRef = useRef<FlowInstance | null>(null);
   // 处理稿独立于工程 CommandService：引用常驻的 StudioWorkspace，模式切换不卸载也不丢草稿。
   const studioRef = useRef<StudioWorkspaceHandle | null>(null);
+  const [studioSession, setStudioSession] = useState(0);
+  const replaceSession = useCallback((opened: Project) => {
+    // Discard applies even if a successful open reuses the path and project id.
+    setStudioSession((value) => value + 1);
+    setCleanupPreview(null);
+    dispatch({ type: 'replace', project: opened });
+  }, []);
+  const previewCleanup = async () => {
+    const studioAssetIds = studioRef.current?.referencedAssets();
+    if (!studioAssetIds) return setError('无法读取处理稿引用，已取消清理');
+    const result = await invoke('cleanup-assets-preview', { studioAssetIds });
+    if (result) setCleanupPreview(result);
+  };
   const [studioStatus, setStudioStatus] = useState({
     dirty: false,
     canUndo: false,
@@ -162,7 +175,7 @@ export function App() {
   // 工程身份变化时处理稿也会重挂载；先清掉旧的脏状态，避免误报离开确认。
   useEffect(() => {
     setStudioStatus({ dirty: false, canUndo: false, canRedo: false });
-  }, [project?.id]);
+  }, [project?.id, studioSession]);
 
   useEffect(
     () => () => {
@@ -334,8 +347,8 @@ export function App() {
   const openProject = useCallback(async () => {
     stopAudition();
     const result = await invoke('open');
-    if (result?.project) dispatch({ type: 'replace', project: result.project });
-  }, [stopAudition, invoke]);
+    if (result?.project) replaceSession(result.project);
+  }, [stopAudition, invoke, replaceSession]);
   async function openRecent(path: string) {
     audition.stop();
     setError('');
@@ -344,14 +357,14 @@ export function App() {
     if (!response.ok) throw Error(response.error || '无法打开最近工程');
     if (!response.value?.project) return false;
     if (response.value.recentWarning) setMessage(response.value.recentWarning);
-    dispatch({ type: 'replace', project: response.value.project });
+    replaceSession(response.value.project);
     return true;
   }
   async function createProject(input: NewProjectInput) {
     audition.stop();
     const result = await invoke('new', input);
     if (!result?.project) return false;
-    dispatch({ type: 'replace', project: result.project });
+    replaceSession(result.project);
     return true;
   }
   async function addPage() {
@@ -780,10 +793,7 @@ export function App() {
                   onImportFolder={(bin) => importAssetFolder(bin, false)}
                   onSendToStudio={sendToStudio}
                   onOpenExternal={openExternalAsset}
-                  onCleanupAssets={async () => {
-                    const previewResult = await invoke('cleanup-assets-preview');
-                    if (previewResult) setCleanupPreview(previewResult);
-                  }}
+                  onCleanupAssets={previewCleanup}
                   importBusy={importView.busy}
                   importHint={importProgressLabel(importView)}
                   importPercent={importProgressPercent(importView)}
@@ -801,7 +811,7 @@ export function App() {
           {project && (
             <StudioFrame workspace={workspace} hidden={!!preview || mode !== 'studio'}>
               <StudioWorkspace
-                key={JSON.stringify([state.root, project.id])}
+                key={JSON.stringify([state.root, project.id, studioSession])}
                 ref={studioRef}
                 project={project}
                 missing={state.missing}
@@ -816,10 +826,7 @@ export function App() {
                     onToggle={() => undefined}
                     onImport={(bin) => importAssets(bin, false)}
                     onImportFolder={(bin) => importAssetFolder(bin, false)}
-                    onCleanupAssets={async () => {
-                      const previewResult = await invoke('cleanup-assets-preview');
-                      if (previewResult) setCleanupPreview(previewResult);
-                    }}
+                    onCleanupAssets={previewCleanup}
                     onAddImage={onAddImage}
                     onAddAudio={() => undefined}
                     onCommand={command}
@@ -887,14 +894,19 @@ export function App() {
           onConfirm={async () => {
             setCleanupBusy(true);
             try {
-              const result = await invoke('cleanup-assets');
+              const studioAssetIds = studioRef.current?.referencedAssets();
+              if (!studioAssetIds) return setError('无法读取处理稿引用，已取消清理');
+              const result = await invoke('cleanup-assets', {
+                confirmation: cleanupPreview.confirmation,
+                studioAssetIds,
+              });
               if (result) {
-                setCleanupPreview(null);
                 setMessage(
                   `已清理 ${result.removedAssets} 个未引用素材与 ${result.removedFiles} 个磁盘文件`,
                 );
               }
             } finally {
+              setCleanupPreview(null);
               setCleanupBusy(false);
             }
           }}

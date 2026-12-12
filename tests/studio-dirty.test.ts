@@ -72,7 +72,7 @@ function leaveHarness(options: Options = {}) {
   const coordinator = new LeaveCoordinator({
     session: {
       dirty: () => options.projectDirty ?? false,
-      active: () => ({ project: { name: '林间来信' } }),
+      active: () => ({ version: { name: '林间来信' } }),
       save: async () => {
         calls.projectSaves += 1;
       },

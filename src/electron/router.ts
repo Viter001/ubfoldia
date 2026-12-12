@@ -107,6 +107,14 @@ function importTargetBin(payload: unknown): string | null {
   return value;
 }
 
+function cleanupReferences(payload: unknown): string[] {
+  const ids = (payload as { studioAssetIds?: unknown } | null)?.studioAssetIds;
+  if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !id)) {
+    throw Error('无法读取处理稿引用，已取消清理');
+  }
+  return ids;
+}
+
 function newProjectInput(payload: unknown): NewProjectInput {
   if (!payload || typeof payload !== 'object') throw Error('INVALID_PROJECT');
   const { name, width, height } = payload as Record<string, unknown>;
@@ -248,11 +256,18 @@ export class StudioRouter {
       }
       case 'cleanup-assets-preview': {
         if (!this.deps.assets.previewCleanup) throw Error('UNSUPPORTED_CLEANUP');
-        return this.deps.assets.previewCleanup();
+        return this.deps.assets.previewCleanup(cleanupReferences(payload));
       }
       case 'cleanup-assets': {
         if (!this.deps.assets.cleanupUnused) throw Error('UNSUPPORTED_CLEANUP');
-        const summary = await this.deps.assets.cleanupUnused();
+        const confirmation = payloadString(payload, 'confirmation');
+        const summary = await this.deps.assets
+          .cleanupUnused(confirmation, cleanupReferences(payload))
+          .catch(async (error: unknown) => {
+            // The library may have been saved successfully before a file operation failed.
+            await this.deps.publish().catch(() => {});
+            throw error;
+          });
         const state = await this.deps.publish();
         return { ...summary, state };
       }
