@@ -3,6 +3,7 @@ import { resolve, join, dirname, basename } from 'node:path';
 import { existsSync } from 'node:fs';
 import { mkdir, cp, writeFile, readFile, rename, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
+import { writePortableHelp } from './portable-help.mjs';
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const root = resolve('.'),
   out = join(root, 'release'),
@@ -29,7 +30,7 @@ const paths = await packager({
     /^\/examples\/林基路在新疆-流程复刻\/assets(?:\/|$)/.test(path) ||
     (Boolean(path) &&
       !/^\/(dist(?:-electron)?|examples|node_modules)(?:\/|$)/.test(path) &&
-      !/^\/(package\.json|README\.md)$/.test(path)),
+      path !== '/package.json'),
 });
 for (const path of paths) {
   await cp(join(path, 'resources/app/dist-electron/build-info.json'), join(path, '构建信息.json'));
@@ -37,16 +38,9 @@ for (const path of paths) {
     recursive: true,
     filter: (source) => resolve(source) !== join(root, 'examples/林基路在新疆-流程复刻/assets'),
   });
-  const bundledStatus = (await readFile(join(root, 'docs/product-status.md'), 'utf8'))
-    .replaceAll('](agent-tools.md)', '](Agent接入说明.md)')
-    .replace(/\[([^\]]+)\]\(product-(?:plan-mvp|roadmap)\.md\)/g, '$1');
-  await writeFile(join(path, '产品版本状态.md'), bundledStatus);
-  const readme = await readFile(join(root, 'README.md'), 'utf8');
-  await writeFile(
-    join(path, '使用说明.md'),
-    readme.replaceAll('](docs/product-status.md)', '](产品版本状态.md)'),
-  );
-  await cp(join(root, 'docs/agent-tools.md'), join(path, 'Agent接入说明.md'));
+  // Portable help set (使用说明 / 产品版本状态 / Agent接入说明 / guide manuals) lives in
+  // portable-help.mjs so it can be exercised without running the packager.
+  await writePortableHelp(root, path);
   await writeFile(
     join(path, '打开示例.cmd'),
     '@echo off\r\nchcp 65001 >nul\r\nstart "" "%~dp0Ubfoldia.exe" "--project=%~dp0示例工程\\林间来信"\r\n',

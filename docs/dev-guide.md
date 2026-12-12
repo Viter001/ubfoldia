@@ -95,10 +95,10 @@ npm run package
 打包脚本（`scripts/package.mjs`）会自动完成：
 
 1. 将应用、`dist/`、`dist-electron/`、`examples/`（排除纯流程复刻示例的本地源素材）打包为 `release/Ubfoldia-win32-x64/`；
-2. 自动生成便携目录内的 `使用说明.md`、`产品版本状态.md`、`Agent接入说明.md` 与一键启动示例脚本 `打开示例.cmd`；
+2. 在便携目录生成 `使用说明.md`、`产品版本状态.md`、`Agent接入说明.md` 与 `打开示例.cmd`，附带 `docs/guide/` 四份手册和许可文件。`构建信息.json` 与包内 `resources/app/dist-electron/build-info.json` 一致。
 3. 使用 PowerShell `Compress-Archive` 生成 `release/ubfoldia-<version>-win32-x64.zip`（ZIP 不携带源工作区的低完整性标签）；
 4. 在 Windows 上如存在目标试用父目录，默认自动安全解压覆盖至本地试用目录；可通过环境变量控制部署行为：
-   - `STUDIO_SKIP_TEST_DEPLOY=1`：仅产出 ZIP，跳过自动部署；
+   - `STUDIO_SKIP_TEST_DEPLOY=1` 仅产出 ZIP，跳过自动部署。推荐先使用此模式，在普通目录解压并校验 EXE、同包 bridge、帮助链接和构建信息。更新固定入口前备份整个旧目录，特别是已编辑的示例工程。
    - `STUDIO_TEST_DIR=<绝对路径>`：覆盖默认本地部署目录。
 
 ---
