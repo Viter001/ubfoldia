@@ -3173,6 +3173,39 @@ input[type='color']::-webkit-color-swatch {
   }
 }
 
+/* The studio has an extra tool. Size its labels by the space left after the menus. */
+.command-tools:has(.studio-compact-action) {
+  container: studio-tools / inline-size;
+}
+@container studio-tools (max-width: 600px) {
+  .studio-compact-action > span {
+    display: none;
+  }
+}
+@container studio-tools (max-width: 430px) {
+  .toolbar-btn > span {
+    display: none;
+  }
+  .toolbar-btn {
+    width: 26px;
+    padding: 0;
+  }
+}
+@container studio-tools (max-width: 220px) {
+  .toolbar-btn,
+  .toolbar-btn.icon-only {
+    width: 23px;
+  }
+}
+@media (max-width: 840px) {
+  .workspace-toolbar:has(.studio-compact-action) .workspace-switch button span {
+    display: none;
+  }
+  .workspace-toolbar:has(.studio-compact-action) .workspace-switch button svg {
+    display: inline-block;
+  }
+}
+
 /* Panel headings, inspector & library de-wireframing */
 .workspace-panel {
   border-color: var(--hairline);
