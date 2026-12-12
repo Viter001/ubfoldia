@@ -35,7 +35,9 @@ npm start
 | `npm run format:check` | Prettier 格式校验（覆盖 `src`、`tests`、`scripts`） |
 | `npm run typecheck` | TypeScript 静态类型检查（`tsc --noEmit`） |
 | `npm run lint` | ESLint 检查 `src/`（0 错误要求） |
-| `npm test` | 运行 `tests/` 下全部纯前端与核心单元测试（`scripts/test-unit.mjs`） |
+| `npm test` | 本地运行单元测试，参数透传给 `scripts/test-unit.mjs`。Windows CI 无参数时执行下面的完整 Windows 检查 |
+| `npm run test:unit` | 仅运行单元测试，包括在 CI 环境下 |
+| `npm run test:windows` | 依次执行 4 并发单测、构建、真实 Electron 冒烟、六工具集成和素材处理专项。使用临时工程，不更新试用目录 |
 | `npm run test:sandbox` | 沙箱隔离模式运行全量单元测试（`scripts/test-sandbox.mjs`） |
 | `npm run build` | 完整生产构建 |
 

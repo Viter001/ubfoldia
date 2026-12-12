@@ -7,7 +7,9 @@
   "type": "module",
   "main": "dist-electron/main.cjs",
   "scripts": {
-    "test": "node scripts/test-unit.mjs",
+    "test": "node scripts/test.mjs",
+    "test:unit": "node scripts/test-unit.mjs",
+    "test:windows": "node scripts/test.mjs --desktop",
     "test:sandbox": "node scripts/test-sandbox.mjs",
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build-app.mjs",

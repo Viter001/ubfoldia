@@ -6,6 +6,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rm,
   symlink,
   unlink,
@@ -142,7 +143,7 @@ async function setup(
   t: { after(fn: () => Promise<void>): void },
   options: { tokenTtlMs?: number; io?: WorkFileIo } = {},
 ) {
-  const base = await mkdtemp(join(tmpdir(), 'work-output-'));
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'work-output-')));
   t.after(() => rm(base, { recursive: true, force: true }));
   const projectRoot = join(base, 'project');
   const template = join(base, 'template');

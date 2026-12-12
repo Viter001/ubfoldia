@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProject } from '../src/core/project.ts';
@@ -105,7 +105,8 @@ test('assets_import requires an authorized root and copies approved files into t
     /SOURCE_NOT_APPROVED/,
   );
 
-  f.session.approveRoot(allowed);
+  // Mirror the directory picker, including the Windows short-name TEMP alias.
+  f.session.approveRoot(await realpath(allowed));
   const result = (await f.agent.call('assets_import', {
     ...envelope(f.session, 'allowed', 0),
     paths: [join(allowed, 'moved.png'), join(allowed, 'cover.png')],

@@ -1,5 +1,5 @@
 import { _electron as electron } from 'playwright';
-import { resolve, join } from 'node:path';
+import { resolve, join, dirname } from 'node:path';
 import { mkdir, cp, readFile, writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import ffmpeg from 'ffmpeg-static';
@@ -135,12 +135,26 @@ try {
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
-      args: [resolve('dist-electron/bridge.mjs')],
+      args: [
+        process.env.STUDIO_EXECUTABLE
+          ? resolve(
+              dirname(process.env.STUDIO_EXECUTABLE),
+              'resources/app/dist-electron/bridge.mjs',
+            )
+          : resolve('dist-electron/bridge.mjs'),
+      ],
       env: { ...process.env, STUDIO_ENDPOINT: join(userData, 'agent-endpoint.json') },
     }),
   );
   const tools = await client.listTools();
-  assert.equal(tools.tools.length, 6);
+  assert.deepEqual(tools.tools.map(({ name }) => name).sort(), [
+    'assets_import',
+    'layers_set_visibility',
+    'pages_add',
+    'pages_connect',
+    'project_get',
+    'project_save',
+  ]);
   async function tool(name, args = {}) {
     const r = await client.callTool({ name, arguments: args });
     return { error: r.isError, data: JSON.parse(r.isError ? 'null' : r.content[0].text), raw: r };

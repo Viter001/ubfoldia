@@ -32,6 +32,7 @@ const paths = await packager({
       !/^\/(package\.json|README\.md)$/.test(path)),
 });
 for (const path of paths) {
+  await cp(join(path, 'resources/app/dist-electron/build-info.json'), join(path, '构建信息.json'));
   await cp(join(root, 'examples'), join(path, '示例工程'), {
     recursive: true,
     filter: (source) => resolve(source) !== join(root, 'examples/林基路在新疆-流程复刻/assets'),
@@ -85,6 +86,7 @@ for (const path of paths) {
     const stageDir = join(deployParent, `.staging-Ubfoldia-${stamp}`);
     const oldDir = join(deployParent, `.old-Ubfoldia-${stamp}`);
     let movedOld = false;
+    let installed = false;
     try {
       await mkdir(stageDir, { recursive: true });
       execFileSync(
@@ -120,6 +122,7 @@ for (const path of paths) {
         }
       }
       await rename(extractedDir, deployDir);
+      installed = true;
       const exePath = join(deployDir, 'Ubfoldia.exe');
       const aclOutput = execFileSync('icacls', [exePath], {
         encoding: 'utf8',
@@ -130,14 +133,19 @@ for (const path of paths) {
           `部署目标 ${exePath} 仍带有 Low Mandatory Level，请将 STUDIO_TEST_DIR 指向低完整性工作区之外的普通目录`,
         );
       }
-      if (movedOld) {
-        await rm(oldDir, { recursive: true, force: true });
-      }
+      if (movedOld)
+        await rm(oldDir, { recursive: true, force: true }).catch(() => {
+          console.warn('旧版本备份仍保留在', oldDir);
+        });
       console.log(`Deployed runnable app: ${deployDir}`);
       console.log(`Executable: ${exePath}`);
     } catch (error) {
+      if (installed) {
+        // Keep the rejected install distinct from the previous known-good copy.
+        await rename(deployDir, join(deployParent, `.failed-Ubfoldia-${stamp}`));
+      }
       if (movedOld && !existsSync(deployDir) && existsSync(oldDir)) {
-        await rename(oldDir, deployDir).catch(() => {});
+        await rename(oldDir, deployDir);
       }
       throw error;
     } finally {
