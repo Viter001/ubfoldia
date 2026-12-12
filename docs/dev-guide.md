@@ -33,6 +33,7 @@ npm start
 | 命令 | 作用 |
 | --- | --- |
 | `npm run format:check` | Prettier 格式校验（覆盖 `src`、`tests`、`scripts`） |
+| `node scripts/check-project.mjs` | 按 Git 跟踪清单检查公开 Markdown 的普通相对链接和标题锚点，检查核心层导入方向与预览共享播放器入口。新增文件先加入 Git 索引 |
 | `npm run typecheck` | TypeScript 静态类型检查（`tsc --noEmit`） |
 | `npm run lint` | ESLint 检查 `src/`（0 错误要求） |
 | `npm test` | 本地运行单元测试，参数透传给 `scripts/test-unit.mjs`。Windows CI 无参数时执行下面的完整 Windows 检查 |

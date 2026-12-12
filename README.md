@@ -25,8 +25,10 @@
 
 1. 将 `release/` 下对应版本的 Windows 便携 ZIP **完整解压到普通应用目录**（例如 `E:/Apps/Ubfoldia`），保留同目录全部文件。
 2. 运行 `Ubfoldia.exe`（或双击同目录 `打开示例.cmd` 直接载入示例工程）。
-3. 点击「打开」，选择 `示例工程/林间来信/project.json` 即可体验完整流程；或点击「新建工程」创建空白作品。
+3. 要编辑示例，先将 `示例工程/林间来信` 整个文件夹复制到应用目录外，再点击「打开」选择副本中的 `project.json`。也可点击「新建工程」创建空白作品。
 4. 完成后通过 **文件 → 导出作品…** 生成独立网页目录或 ZIP 交给读者，读者解压后双击 `index.html` 点击「开始阅读」即可体验。
+
+核对版本时，请查看 `Ubfoldia.exe` 旁的 `构建信息.json`。同一版本号可能对应不同提交，详见[构建来源说明](docs/product-status.md#验收与分发说明)。
 
 > **重要提示（Windows 开发者工作区）**：不要直接运行受低完整性标签（Low Mandatory Level）隔离的开发工作区内的 `.exe`，否则会触发 Electron 沙箱或 GPU 进程初始化失败（无窗口，退出码 `0x80000003`）。请将便携包解压至普通应用目录运行，无需修改工作区 ACL 或关闭系统防护。
 
@@ -54,6 +56,8 @@ npm start
 - [作品导出、部署与常见问题](docs/guide/export-and-faq.md)：导出预检、`file://` 与 HTTP 音频能力差异、静态站点部署与排障 FAQ
 
 ### 技术与集成文档
+
+外部 AI 能用 MCP 在已打开的工程中制作带图分支原型。独立文字排版、音画时间线、条件交互和导出仍需在桌面端完成。详见[六工具能力范围](docs/agent-tools.md#新会话如何核对复刻范围)。
 
 - [功能与系统架构](docs/architecture.md)：六层功能架构、进程隔离、IPC/MCP 数据流与五大架构不变量
 - [工程数据模型与命令参考](docs/data-schema.md)：`project.json`（`schemaVersion: 1`）结构契约与 `CommandService` 命令清册

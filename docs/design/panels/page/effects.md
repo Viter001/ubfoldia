@@ -63,7 +63,7 @@
 
 ### 3.1 中下区多标签宿主规则
 
-现有 [PageRegionTree.tsx](file:///E:/code%20saving/PICTURE-BOOK-STUDIO/src/ui/PageRegionTree.tsx) 将中下区固定为单个不可接收拖放的 `content-bottom` 叶子。本设计升级如下：
+现有 [PageRegionTree.tsx](../../../../src/ui/PageRegionTree.tsx) 将中下区固定为单个不可接收拖放的 `content-bottom` 叶子。本设计升级如下：
 
 1. **模块注册与宿主边界**：在 `PANEL_REGISTRY` 中：
    - 新增 `{ id: 'timeline', title: '时间线', modes: ['page'], defaultSide: 'bottom', pinnedRegion: 'bottom' }`——`timeline` 锚定在中下区（不拖入 240px 窄侧栏、不可通过 `⋯` 销毁关闭，仅通过顶栏「面板」收起/恢复或通过 `⋯` 拆出独立窗口）；

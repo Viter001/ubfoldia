@@ -1,6 +1,6 @@
 # 第 4 工作区「交互设计」、阅读框与隐藏数值设计稿（`interaction-design`）
 
-**状态：方案 A 三阶段已全部实现并完成全量自动与实机桌面回归，待 001 桌面复验（2026-12-04）。** 关联：[FB-011](../../FEEDBACK.md#fb-011) · [Q-011](../../QUESTIONS.md#q-011) · [Q-020](../../QUESTIONS.md#q-020) · [全局四工作区蓝图](next-capabilities-reference.md) · [构想备忘](interaction-and-audio-ideas.md)。
+**状态：方案 A 三阶段已全部实现并完成全量自动与实机桌面回归，待 001 桌面复验（2026-12-04）。** 关联：FB-011 · Q-011 · Q-020 · [全局四工作区蓝图](next-capabilities-reference.md) · [构想备忘](interaction-and-audio-ideas.md)。
 
 本文定义 Ubfoldia 全局四工作区的最后一块主力模块 **`交互设计`（`interaction`）**，统一收口以下 4 块能力：
 1. **书级隐藏数值表、流程出口/页面入口条件门禁与预览数值调试器**；
